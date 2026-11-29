@@ -49,3 +49,18 @@ cargo deny check
 ```
 
 `cargo deny check` fails when a dependency's licence cannot be satisfied from the allow-list in `deny.toml` (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-DFS-2016, Unicode-3.0, Zlib, CC0-1.0). GPL, AGPL, and LGPL are not on that list.
+
+## Documentation
+
+Design documents are under [`docs/`](docs/README.md). **Not legal advice.** Private testnet and local use only: no mainnet, no token issuance, no public release, no live funds, and no real banking integration.
+
+- [Architecture](docs/architecture.md) (node and exchange diagrams; Sentinel PayCheck is proposed)
+- [Conversion](docs/conversion.md) (SCS, GBP, XMR, BTC; testnet only)
+- [In-house exchange](docs/exchange.md)
+- [Treasury stabiliser](docs/treasury-stabiliser.md)
+- [Threat model](docs/threat-model.md)
+- [Transaction format](docs/specs/tx-format.md)
+- [ADRs](docs/adr/README.md)
+- [Design input (TECH-INPUT v4)](docs/TECH-INPUT.md)
+
+Supply is an 18,000,000 emission-curve target: 1,600,000 coins pre-mined at genesis into the SCS treasury, and 16,400,000 mined by proof of work, with 15-decimal `u128` amounts. The tail is **0.3 coins per block** from block 4,134,241 ([ADR 0005](docs/adr/0005-tail-emission.md)). That rate is decided. A 15% discount for paying SCS products in SCS Coin is design only ([ADR 0007](docs/adr/0007-product-payment-discount.md), [#13](https://github.com/FluffyHorizon1/scs-coin/issues/13)) and is not live.
