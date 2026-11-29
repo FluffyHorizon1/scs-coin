@@ -1,0 +1,23 @@
+[package]
+name = "scs-crypto"
+description = "Thin wrappers over audited cryptographic libraries. Testnet only. No new primitives."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+blake2 = { version = "0.11", default-features = false }
+curve25519-dalek = { version = "5.1", default-features = false, features = ["alloc", "digest", "precomputed-tables", "zeroize"] }
+digest = { version = "0.11", default-features = false }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast", "rand_core", "zeroize"] }
+getrandom = { version = "0.4", default-features = false, features = ["sys_rng"] }
+rand_core = "0.10"
+sha2 = { version = "0.11", default-features = false }
+sha3 = { version = "0.11", default-features = false }
+subtle = { version = "2.5", default-features = false }
+zeroize = { version = "1.8", default-features = false }
+
+[lints]
+workspace = true

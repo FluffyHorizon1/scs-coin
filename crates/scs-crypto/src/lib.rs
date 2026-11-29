@@ -1,0 +1,54 @@
+//! Thin wrappers over audited cryptographic libraries for SCS Coin.
+//!
+//! This crate is private testnet and local development software. It has no
+//! mainnet configuration and does not handle real funds.
+//!
+//! # What this crate is
+//!
+//! Every primitive is a call into a reviewed library. The wrapper adds types,
+//! zeroizing secret containers, constant-time compares, and domain separation
+//! over RustCrypto hashes. It does not implement curves, hashes, ring
+//! signatures, range proofs, or random-number generators.
+//!
+//! Direct dependencies, licences, and audit notes are in the repository file
+//! `THIRD_PARTY_LICENSES.md`.
+//!
+//! # Amounts
+//!
+//! [`Amount`] is a `u128` count of atomic units with 15 decimal places
+//! (1 coin = 10^15 atomic units). A `u64` cannot hold a realistic total at
+//! that scale. Checked arithmetic returns [`Option`] on overflow.
+//!
+//! # Range proofs and CLSAG
+//!
+//! The bit width used to range-proof an [`Amount`] is pending TECH-INPUT v4
+//! §2A.7 (64-bit cap, native 128-bit Bulletproofs+, or two 64-bit limbs).
+//! [`range_proof::AmountRangeProof`] is uninhabited until that choice is
+//! confirmed.
+//!
+//! `monero-clsag` and `monero-bulletproofs` 0.1.0 are MIT, and they passed
+//! the licence allow-list. They are not dependencies: that release line pulls
+//! RUSTSEC-2026-0387 (`crypto-bigint` 0.5) and RUSTSEC-2026-0620
+//! (`curve25519-dalek` 4.x on x86_64). [`clsag::ClsagSignature`] and
+//! [`range_proof::BulletproofsPlus`] are uninhabited until a release clears
+//! both advisories. See those modules.
+
+#![forbid(unsafe_code)]
+
+pub mod adaptor;
+pub mod amount;
+pub mod clsag;
+pub mod hash;
+pub mod hash_to_point;
+pub mod key;
+pub mod range_proof;
+
+pub use amount::{Amount, ATOMIC_PER_COIN, DECIMALS};
+pub use clsag::{verify as verify_clsag, ClsagError, ClsagSignature};
+pub use hash::{blake2b_512, domain_separated_sha3_256, sha3_256};
+pub use hash_to_point::{hash_to_ristretto, ristretto_from_uniform_bytes};
+pub use key::{PublicKey, SecretKey, Signature};
+pub use range_proof::{
+    amount_range_proof, prove_bulletproofs_plus, AmountRangeProof, AmountRangeProofError,
+    BulletproofsPlus, BulletproofsPlusError,
+};
