@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/scs-crypto", "crates/scs-node", "crates/scs-wallet"]
+members = [
+    "crates/scs-crypto",
+    "crates/scs-emission",
+    "crates/scs-node",
+    "crates/scs-wallet",
+]
 
 [workspace.package]
 version = "0.0.0"
