@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["crates/scs-crypto", "crates/scs-node", "crates/scs-wallet"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+license = "BSD-3-Clause"
+publish = false
+rust-version = "1.100.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

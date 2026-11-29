@@ -1,0 +1,54 @@
+# Licence, advisory, ban, and source policy for SCS Coin.
+#
+# The allow-list is permissive and compatible with a BSD-3-Clause project.
+# GPL, AGPL, and LGPL are absent from the allow-list, so a dependency that
+# can only be satisfied by those licences fails `cargo deny check`.
+# `xmr-btc-swap` and eigenwallet are GPL-3.0 and are not dependencies.
+
+[graph]
+all-features = false
+no-default-features = false
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+# Kept at "allow" so the policy list can name permissive licences before a
+# dependency uses them. `cargo deny check` still fails a crate whose licence
+# expression cannot be satisfied from `allow`.
+unused-allowed-license = "allow"
+# GPL-*, AGPL-*, and LGPL-* are rejected because they are not listed here.
+# A crate whose licence expression cannot be satisfied from this list fails CI.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-DFS-2016",
+    "Unicode-3.0",
+    "Zlib",
+    "CC0-1.0",
+]
+
+[licenses.private]
+ignore = false
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "simplest-path"
+deny = [
+    { name = "openssl", reason = "the crypto wrapper does not use OpenSSL" },
+    { name = "openssl-sys", reason = "the crypto wrapper does not use OpenSSL" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -1,0 +1,11 @@
+[package]
+name = "scs-node"
+description = "Placeholder for the SCS Coin node. No consensus logic. Testnet only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

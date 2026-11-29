@@ -1,0 +1,43 @@
+# Third-party licences
+
+SCS Coin is BSD-3-Clause. See `LICENSE` and `NOTICE`. `cargo deny check`
+enforces the allow-list in `deny.toml`: MIT, Apache-2.0, BSD-2-Clause,
+BSD-3-Clause, ISC, Unicode-DFS-2016, Unicode-3.0, Zlib, and CC0-1.0.
+GPL, AGPL, and LGPL are absent from that list, so a dependency that can only
+be satisfied by one of them fails the check. The same command checks RustSec
+advisories (the database `cargo-audit` uses), bans, and crate sources.
+
+Versions below are the ones resolved in `Cargo.lock`. Each crate's own
+`LICENSE` file is the notice that must be retained on redistribution.
+
+## Direct dependencies of `scs-crypto`
+
+| Crate | Version | Licence | Review status |
+| --- | --- | --- | --- |
+| `curve25519-dalek` | 5.1.0 | BSD-3-Clause | Dalek curve library. 5.1.0 is the release that patches RUSTSEC-2026-0620 (AVX-512 scalar-multiplication bug on x86_64; affected range 1.1.0 through 5.0.0). No SCS-commissioned audit. |
+| `ed25519-dalek` | 3.0.0 | BSD-3-Clause | Dalek Ed25519 signatures, on `curve25519-dalek` 5.1. No SCS-commissioned audit. |
+| `sha2` | 0.11.2 | MIT OR Apache-2.0 | RustCrypto SHA-512, used by dalek's hash-to-Ristretto. No SCS-commissioned audit. |
+| `sha3` | 0.11.0 | MIT OR Apache-2.0 | RustCrypto SHA3-256 (FIPS 202). No SCS-commissioned audit. |
+| `blake2` | 0.11.0 | MIT OR Apache-2.0 | RustCrypto BLAKE2b-512 (RFC 7693). No SCS-commissioned audit. |
+| `digest` | 0.11.3 | MIT OR Apache-2.0 | RustCrypto digest trait used by the hashes above. No SCS-commissioned audit. |
+| `subtle` | 2.6.1 | BSD-3-Clause | Constant-time comparison. No SCS-commissioned audit. |
+| `zeroize` | 1.9.2 | MIT OR Apache-2.0 | Secret zeroization. `ed25519-dalek` clears the signing seed on drop through this crate. No SCS-commissioned audit. |
+| `rand_core` | 0.10.1 | MIT OR Apache-2.0 | RNG traits. 0.10 removed `OsRng`. No SCS-commissioned audit. |
+| `getrandom` | 0.4.3 | MIT OR Apache-2.0 | `SysRng` reads the operating-system CSPRNG and implements `rand_core::TryCryptoRng`. Wrapped in `rand_core::UnwrapErr` for key generation. No SCS-commissioned audit. |
+
+`fiat-crypto` 0.3.0 (MIT OR Apache-2.0 OR BSD-1-Clause) is a transitive dependency of `curve25519-dalek` 5. The expression is satisfied by MIT or Apache-2.0. It is the formally verified field-arithmetic backend option; this repository does not modify it.
+
+## Evaluated and not linked
+
+| Crate | Version considered | Licence | Decision |
+| --- | --- | --- | --- |
+| `monero-clsag` | 0.1.0 | MIT | Licence matches the allow-list. Not suitable: it depends on `monero-ed25519` 0.1.0. |
+| `monero-bulletproofs` | 0.1.0 | MIT | Licence matches the allow-list. Bulletproofs+ here proves amounts in `[0, 2^64)` only. Not suitable for the same dependency reasons. |
+| `monero-ed25519` | 0.1.0 | MIT | Requires `crypto-bigint` ^0.5, which is RUSTSEC-2026-0387 (constant-time defects; patched in `crypto-bigint` >= 0.7.6). Also requires `curve25519-dalek` ^4, which on x86_64 is RUSTSEC-2026-0620 (patched in >= 5.1.0). A tree that included these crates failed `cargo deny check advisories`. |
+| `monero-oxide` | 0.1.0 | MIT | Umbrella crate over the same 0.1.0 line, including the two crates above. Not linked. The upstream repository publishes a Cypher Stack audit of the Serai `/networks/monero` tree (PDF dated May 2025, published August 2025). SCS has not reviewed that PDF against crates.io 0.1.0, and the advisory failure is enough to keep the crates out. |
+| RandomX | — | BSD-3-Clause | Not linked. A later milestone that borrows it must retain the tevador/RandomX BSD-3-Clause notice. |
+| `xmr-btc-swap`, eigenwallet | — | GPL-3.0 | Design references only. No code is copied. The licence allow-list rejects GPL-3.0. |
+
+CLSAG and 64-bit Bulletproofs+ are typed placeholders in `scs-crypto` until a release clears both advisories. The range-proof bit width for a 15-decimal `u128` amount is separately pending TECH-INPUT v4 §2A.7; this repository does not implement a 128-bit proof or a two-limb composition.
+
+The `multisig` feature of `monero-clsag` (FROSTLASS) was not enabled during the evaluation. A separate FROSTLASS audit folder exists upstream and was not taken as a dependency.

@@ -1,0 +1,11 @@
+[package]
+name = "scs-wallet"
+description = "Placeholder for the SCS Coin wallet. No key logic. Testnet only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
