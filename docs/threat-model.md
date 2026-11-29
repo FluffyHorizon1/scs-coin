@@ -6,7 +6,7 @@ Version 1, built from TECH-INPUT v4 §5. Every adversary has an owner role, a mi
 
 **Review:** [issue #6](https://github.com/FluffyHorizon1/scs-coin/issues/6) asks the SCS Coin Tech Lead to review this document and to record that review on the pull request or the issue. This file does not record that review. It is open until the Tech Lead writes it.
 
-Emission and consensus numbers cited by a mitigation (fee steps, block interval, confirmation depth) are **pending TECH-INPUT v4** ([#4](https://github.com/FluffyHorizon1/scs-coin/issues/4), [#5](https://github.com/FluffyHorizon1/scs-coin/issues/5)). This model does not restate superseded v3 figures.
+The tail rate is decided in [ADR 0005](adr/0005-tail-emission.md) (0.3 coins per block). It is not pending. Fee steps and confirmation depth cited by a mitigation remain open for [#5](https://github.com/FluffyHorizon1/scs-coin/issues/5). This model does not restate superseded v3 figures.
 
 ## 1. Assets
 

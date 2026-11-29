@@ -1,10 +1,17 @@
 # Attribution
 
-SCS Coin is a from-scratch Rust design. It reuses **published designs** and, later, audited libraries. It does not copy Monero source into this repository.
+SCS Coin is a from-scratch Rust design. It follows published designs. Linked crates are dependencies, not copied source.
 
-Where a document in `docs/` follows the structure of a Monero transaction (a prefix separate from prunable proofs, key images, Pedersen commitments, stealth outputs, an `extra` field, CLSAG spend authorisation, Bulletproofs+ range proofs), that structure is used under the Monero Project's BSD-3-Clause licence. The byte codec in [the transaction-format spec](specs/tx-format.md) is SCS's own fixed-width layout, not Monero's portable-storage codec. No Monero, CryptoNote, or Boolberry source file is copied here.
+Two notice files at the repository root already cover the code, and this document does not replace them or add a second licence allow-list:
 
-The name "Monero" and the names of its contributors are used only to identify those published designs. They are not used to endorse or promote SCS Coin.
+- [`LICENSE`](../LICENSE) and [`NOTICE`](../NOTICE): SCS Coin is BSD-3-Clause, Copyright (c) 2026, Secured Cyber Solutions Ltd. `NOTICE` lists the copyright lines for the crates the workspace actually links (curve25519-dalek, ed25519-dalek, subtle, RustCrypto, rand_core, getrandom).
+- [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md): versions, the `cargo deny` allow-list, and the evaluation that kept some crates out. `cargo deny check` is the enforcement. Policy for that allow-list lives in `deny.toml`, from the workspace work, not in `docs/`.
+
+## What this file adds
+
+The transaction documents reuse the **structure** of a published Monero transaction: a prefix separate from prunable proofs, key images, Pedersen commitments, stealth outputs, an `extra` field, CLSAG spend authorisation, and Bulletproofs+ range proofs. That structure is used under the Monero Project's BSD-3-Clause licence. The byte codec in [the transaction-format spec](specs/tx-format.md) is SCS's own fixed-width layout, not Monero's portable-storage codec.
+
+No Monero, CryptoNote, or Boolberry source file is in this repository. `NOTICE` records the same fact for the code. The name "Monero" and the names of its contributors are used only to identify those published designs. They are not used to endorse or promote SCS Coin.
 
 ## BSD-3-Clause licence notice
 
@@ -44,19 +51,21 @@ Parts of the project are originally copyright (c) 2012-2013 The Cryptonote
 developers
 ```
 
-Boolberry components in the Monero tree are MIT (Copyright (c) 2014 The Boolberry developers). This docs pack does not copy those components. When a later crate does, the notice belongs in the third-party licence file owned by [issue #1](https://github.com/FluffyHorizon1/scs-coin/issues/1), not in a second policy invented here.
+Boolberry components in the Monero tree are MIT (Copyright (c) 2014 The Boolberry developers). None of that source is copied here. A dependency that later shipped it would be recorded in `THIRD_PARTY_LICENSES.md` and `NOTICE`, which already exist.
 
-## Other published designs we follow, without copying their code
+## Designs and crates
 
-| Design | How SCS uses it | Licence note |
+| Design or crate | How SCS uses it | Where the notice lives |
 |---|---|---|
-| CLSAG, RingCT, view keys, tail-emission rationale | Protocol shape. Papers and Moneropedia are the references. | Monero code is BSD-3-Clause, as above. Cite the papers; do not paste them. |
-| Carrot addressing | Adopt the published addressing design (key tiers, view tags, Janus protection). Pin a reviewed implementation in the crypto-wrapper work. | Follow the Carrot repository's licence when code is linked. <https://github.com/jeffro256/carrot> |
-| Bulletproofs+ | Aggregated range proofs. | Paper: Chung, Han, Kim, Seo, ePrint 2020/735. <https://eprint.iacr.org/2020/735> |
-| FCMP++ | Later membership proofs, behind a versioned interface. | Paper repository: <https://github.com/kayabaNerve/fcmp-plus-plus-paper>. Do not depend on it until Monero has activated it and published integration audits. |
-| curve25519-dalek, monero-oxide, RandomX | Intended library dependencies, not vendored here. | dalek and RandomX are BSD-3-Clause; monero-oxide is MIT. Retain notices when those crates are wrapped ([issue #1](https://github.com/FluffyHorizon1/scs-coin/issues/1), [issue #2](https://github.com/FluffyHorizon1/scs-coin/issues/2)). |
-| Bitcoin–Monero atomic swap papers, DLEQ (MRL-0010), FROST (RFC 9591) | Design requirements for later swap and threshold work. | `eigenwallet/core` and `xmr-btc-swap` are GPL-3.0. Read the papers. Do not copy that code. |
+| CLSAG, RingCT, view keys, tail-emission rationale | Protocol shape in the docs. The numeric tail rate is SCS's own decision ([ADR 0005](adr/0005-tail-emission.md)), not another chain's rate. | Monero code is BSD-3-Clause, quoted above. Cite the papers. Do not paste them. |
+| Carrot addressing | Published addressing design (key tiers, view tags, Janus protection). Not linked in the workspace. | <https://github.com/jeffro256/carrot>. Follow that repository's licence if code is linked later. |
+| Bulletproofs+ | Specified as the range proof. Not implemented in `scs-crypto`. | Paper: Chung, Han, Kim, Seo, ePrint 2020/735. <https://eprint.iacr.org/2020/735> |
+| FCMP++ | Later membership proofs, behind a versioned interface. Not a dependency. | <https://github.com/kayabaNerve/fcmp-plus-plus-paper>. Do not depend on it until Monero has activated it and published integration audits. |
+| `curve25519-dalek`, `ed25519-dalek`, `subtle`, RustCrypto, `rand_core`, `getrandom` | Linked from `scs-crypto`. Not vendored. | Copyright lines in `NOTICE`. Versions in `THIRD_PARTY_LICENSES.md`. |
+| `monero-oxide`, `monero-clsag`, `monero-bulletproofs`, `monero-ed25519` | Evaluated and **not linked**. The design-input diagrams still say "CLSAG (from monero-oxide)". That label is the sketch, not the Cargo graph. | `THIRD_PARTY_LICENSES.md`: advisory failures (RUSTSEC-2026-0387, RUSTSEC-2026-0620) and 64-bit Bulletproofs+ that cannot cover a 15-decimal `u128`. `scs-crypto` keeps typed placeholders instead. |
+| RandomX | Named as the proof-of-work family. Not linked. | BSD-3-Clause (tevador/RandomX). `NOTICE` already says the notice is added here if RandomX is linked later. |
+| Bitcoin–Monero atomic swap papers, DLEQ (MRL-0010), FROST (RFC 9591) | Design requirements only. | `eigenwallet/core` and `xmr-btc-swap` are GPL-3.0. `deny.toml` rejects GPL. No code is copied. |
 
-## What "borrowed structure" means in this pack
+## Where the borrowed structure appears
 
-[docs/specs/tx-format.md](specs/tx-format.md) is the document that reuses Monero's transaction structure. [docs/architecture.md](architecture.md) describes the same designs at system level. Both point here. The threat model, exchange, conversion, and stabiliser documents are SCS design input; they cite Monero research where a mitigation comes from that work, and they do not reuse Monero source structure.
+[docs/specs/tx-format.md](specs/tx-format.md) is the document that reuses Monero's transaction structure. [docs/architecture.md](architecture.md) describes the same designs at system level. Both point here. The threat model, exchange, conversion, and stabiliser documents are SCS design input. They cite Monero research where a mitigation comes from that work, and they do not reuse Monero source.

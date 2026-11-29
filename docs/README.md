@@ -14,15 +14,17 @@ This directory is the M1 design pack for the private repository. It records arch
 | [Treasury stabiliser](treasury-stabiliser.md) | Soft floor and buybacks from GBP reserves. Not a peg. Testnet only. |
 | [Threat model](threat-model.md) | Assets, adversaries, privacy goals, mitigations, owners, residual risk. |
 | [Transaction format](specs/tx-format.md) | Versioned transactions, proofs, serialisation, non-malleable ids, fees. |
-| [ADRs](adr/README.md) | From-scratch Rust build; fully private; no hard peg; 18M target and 1.6M pre-mine; tail emission; 15 decimals and `u128`. |
+| [ADRs](adr/README.md) | From-scratch Rust build; fully private; no hard peg; 18M target and 1.6M pre-mine; 0.3-coin tail; 15 decimals and `u128`; 15% product-payment discount (design only). |
 | [Attribution](ATTRIBUTION.md) | BSD-3-Clause notice where a published Monero design's structure is reused. |
 | [TECH-INPUT.md](TECH-INPUT.md) | Tech Lead design input, v4 (29 Nov 2026). Source for this pack. |
 
-## Emission and consensus numbers
+## Emission and the product-payment discount
 
-Emission-schedule arithmetic and consensus parameters are **pending TECH-INPUT v4** ([#4](https://github.com/FluffyHorizon1/scs-coin/issues/4), [#5](https://github.com/FluffyHorizon1/scs-coin/issues/5)).
+Supply is an **18,000,000** emission-curve target: **1,600,000** coins pre-mined at genesis into the SCS treasury, and **16,400,000** mined by proof of work. Amounts use **15 decimal places** as `u128`. The tail is **0.3 coins per block** (`300_000_000_000_000` atomic units) from block **4,134,241**. Finnian decided that rate on 29 November 2026 at 22:03 GMT. It is not pending. A 0.6-coin tail was rejected. The figures are in [ADR 0005](adr/0005-tail-emission.md).
 
-This pack records the decisions in the ADRs (18,000,000 emission-curve target, 1,600,000 genesis pre-mine, a perpetual tail, 15 decimal places, `u128` amounts). It does not restate the superseded v3 figures: 12 decimal places, `u64` amounts, a hard 18,000,000 cap, or a schedule with no tail. Proposed arithmetic lives only in [TECH-INPUT.md](TECH-INPUT.md) §2A and becomes normative when #4 and #5 adopt it.
+Paying for SCS products in SCS Coin gets a **15% discount** at checkout or on the invoice ([ADR 0007](adr/0007-product-payment-discount.md)). Design only. Eligibility, application, refunds, VAT, and FCA treatment are open. Nothing goes live before FCA registration.
+
+Difficulty parameters other than the era grid, coinbase maturity, and fee steps remain open for [#5](https://github.com/FluffyHorizon1/scs-coin/issues/5). Superseded v3 figures (12 decimal places, `u64` amounts, a hard 18,000,000 cap, no tail) must not be implemented.
 
 ## Guardrails
 

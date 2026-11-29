@@ -1,10 +1,10 @@
 <!-- Repository note. Not part of the Tech Lead v4 text. -->
 
-> **Repository note.** Committed so the M1 design pack has its source input beside the specs. This banner is not part of the Tech Lead's v4 text.
+> **Repository note, updated 29 Nov 2026, 22:03 GMT.** Finnian decided the tail is **0.3 coins per block** (`TAIL = 300,000,000,000,000` atomic units). The 0.6-coins-per-block alternative is rejected. Sections §2A and §10 below are updated to that decision. The tail is not pending.
 >
 > `OPTIONS.md` (named by issue #7) was not in the workspace and is not reconstructed here. Paths under `research/` cited below are not in this repository; see [docs/README.md](README.md).
 >
-> Normative emission and consensus numbers for implementation are **pending TECH-INPUT v4** (issues #4 and #5). Do not implement the superseded v3 figures (12 decimal places, `u64` amounts, a hard 18,000,000 cap, no tail). The schedule arithmetic in §2A of the text below is design input for those issues, not a second spec.
+> Do not implement superseded v3 figures (12 decimal places, `u64` amounts, a hard 18,000,000 cap, or a schedule with no tail). Difficulty parameters other than the era grid, coinbase maturity, and fee steps remain open for issues #4 and #5.
 
 # SCS Coin — Technical input for Phase 1 options paper, section (c)
 
@@ -38,7 +38,7 @@ Companion Page (same content, with diagrams): see the "SCS Coin Phase 1 technica
 | Spend privacy | Phase 1 prototype: CLSAG-style rings (well-studied) behind a versioned proof interface; plan migration to full-chain membership proofs (FCMP++) once Monero's integration audits complete. FCMP++ has **no mainnet date** as of late Nov 2026. | Medium |
 | Swap support | Design the SCS chain to be "swap-ready": 2-of-2 key aggregation on its spend key, adaptor-signature support, non-malleable txids, and a narrow timelock/refund feature. That lets SCS act as the **scripted side** in SCS↔XMR swaps and either side in SCS↔BTC swaps. | Medium (research needed on adaptor sigs over the chosen spend proof) |
 | Stable value | **Decided (D5): no hard peg.** Floating, fully private coin with a soft treasury stabiliser run through the exchange (§7A). No oracle or peg logic in consensus. | High |
-| Emission | **18M emission-curve target + perpetual tail**: 1.6M public genesis pre-mine + 16.4M on the halving curve, then **0.6 coins/block** forever once the halving reward drops below it (from block 3,445,201, ≈ 13.1 years; ≈ 0.90%/yr then, falling). **2-minute blocks**; halving every **689,040 blocks**; first-era reward **11.900615348891210 coins**; **15 decimals, `u128` amounts**, 128-bit range proofs via two 64-bit limbs; ASERT difficulty; RandomX-family PoW (§2A). | Medium-high (maths exact; security choices open) |
+| Emission | **18M emission-curve target + perpetual tail**: 1.6M public genesis pre-mine + 16.4M on the halving curve, then **0.3 coins/block** from block 4,134,241 (start of era 7, ≈ 15.72 years; ≈ 0.445%/yr at switch-over, falling). **2-minute blocks**; halving every **689,040 blocks**; first-era reward **11.900615348891210 coins** (`R0` = 11,900,615,348,891,210 atomic); **15 decimals, `u128` amounts**. A 0.6-coin tail was rejected (Finnian, 29 Nov 2026, 22:03 GMT). Range-proof width, ASERT parameters, and RandomX-family PoW remain as in §2A. | Medium-high (tail rate decided; some security choices open) |
 | Exchange | Central limit order book (CLOB), custodial, deterministic single-sequencer matching engine with event-sourced double-entry ledger. AMM not recommended. Atomic-swap maker service as a separate, isolated component. | High (architecture), regulatory fit owned by PM |
 | Compliance tooling | Monero-style, user-initiated only (D4): view keys, per-tx proofs, reserve proofs. The exchange discloses only its **own** wallets to auditors. No hybrid mode, no escrow, no backdoor. | High |
 
@@ -129,12 +129,12 @@ Monetary design: D5 (no hard peg, PoW, 957-day halvings), D6 (18M emission-curve
 
 | Parameter | Proposal | Why |
 |---|---|---|
-| Supply | **18,000,000 emission-curve target** (1,600,000 genesis pre-mine + 16,400,000 halving curve) **plus a perpetual tail of 0.6 coins/block**. Supply passes 18M at about block 4,300,201 (≈ 16.4 years) and keeps growing slowly. | D6 + D7. Tail rationale in §2A.4. |
+| Supply | **18,000,000 emission-curve target** (1,600,000 genesis pre-mine + 16,400,000 halving curve) **plus a perpetual tail of 0.3 coins/block**. Supply first exceeds 18M at block 4,988,407 (≈ 18.97 years) and keeps growing slowly. | D6 + D7. Tail rate decided by Finnian, 29 Nov 2026, 22:03 GMT. |
 | Block time | **120 s** | Same as Monero: well-studied orphan rate with ~MB-scale private txs; 10 confirmations in ~20 min; easy to compare with Monero for swaps. 60 s raises orphan/selfish-mining advantage on a small network; 300 s+ slows confirmations and swaps. |
 | Halving interval | **689,040 blocks** (= 957 × 86,400 / 120) | Defined in **blocks**, not wall-clock days (like Bitcoin). Real time drifts with hashrate; the difficulty algorithm keeps it close to 957 days. |
 | Atomic unit | **10⁻¹⁵ coin (15 decimals)**, amounts and all totals `u128` | D8. 18M = 1.8 × 10²² atomic units, far above `u64` max (≈ 1.8447 × 10¹⁹, which is only 18,446.74 coins at 15 decimals). `u128` max ≈ 3.4 × 10³⁸ atomic (≈ 3.4 × 10²³ coins), so the tail can never overflow in any realistic horizon. Range proofs: §2A.7. |
 | First-era reward | **11.900615348891210 coins/block** (11,900,615,348,891,210 atomic) | `floor(16.4M × 10¹⁵ / (2 × 689,040))`. |
-| Reward rule | Block 0: pre-mine only. For `h ≥ 1`: `reward(h) = max(R0 >> floor((h − 1) / 689040), TAIL)` once the halving reward has fallen below `TAIL`, otherwise the halving reward; plus fees. `TAIL = 0.6 coins = 6 × 10¹⁴ atomic`. | Integer right-shift (Bitcoin-style) then a fixed floor (Monero-style). Deterministic, integer-only. |
+| Reward rule | Block 0: pre-mine only. For `h ≥ 1`: `reward(h) = max(R0 >> floor((h − 1) / 689040), TAIL)` once the halving reward has fallen below `TAIL`, otherwise the halving reward; plus fees. `TAIL = 0.3 coins = 300,000,000,000,000 atomic`. | Integer right-shift (Bitcoin-style) then a fixed floor. Deterministic, integer-only. The 0.6-coin alternative was rejected. |
 | Emission check | **Per-block emission check replaces the hard-cap check**: every block's coinbase must equal exactly `reward(h) + fees`. The node also keeps a running `issued = pre-mine + Σ subsidies` and asserts it equals the closed-form schedule for that height. | With a tail there is no fixed cap to compare against; the schedule itself is the invariant. |
 | Coinbase | Amount **public** (cleartext), output to a one-time stealth key, spendable after a maturity window (Monero uses 60 blocks; proposal: same) | Public coinbase amounts make total emission auditable (§2A.5). |
 | Difficulty | **ASERT** (absolutely scheduled exponential rise targets, as Bitcoin Cash `aserti3-2d`), LWMA as fallback | Per-block, stateless, resistant to oscillation and hashrate-switching games that hurt small chains. Monero's 720-block windowed algorithm reacts slowly to sudden hashrate swings. Needs strict timestamp rules: median-time-past and a future-time limit. |
@@ -142,7 +142,7 @@ Monetary design: D5 (no hard peg, PoW, 957-day halvings), D6 (18M emission-curve
 
 ### 2A.2 Emission schedule
 
-Blocks per halving period: `B = 957 × 86,400 / 120 = 689,040`. Halving curve: `2·B·R0 = 16,400,000` gives `R0 = 16,400,000 / (2 × 689,040) = 11.900615348891210 coins/block` (≈ 8,568.44 coins/day in era 1). The tail of 0.6 coins/block takes over at the **start of era 6** (block 3,445,201, ≈ 13.10 years), when the halving reward (0.3719) first falls below 0.6.
+Blocks per halving period: `B = 957 × 86,400 / 120 = 689,040`. Halving curve: `2·B·R0 = 16,400,000` gives `R0 = 16,400,000 / (2 × 689,040) = 11.900615348891210 coins/block` (11,900,615,348,891,210 atomic; ≈ 8,568.44 coins/day in era 1). The tail of **0.3 coins/block** takes over at the **start of era 7** (block 4,134,241, ≈ 15.72 years), when the halving reward (`R0 >> 6` = 0.185947114826425) first falls below 0.3. Era 6 still pays the halving reward (`R0 >> 5` = 0.371894229652850), which is above 0.3.
 
 Total supply includes the 1.6M pre-mine.
 
@@ -154,24 +154,24 @@ Total supply includes the 1.6M pre-mine.
 | 3 | 7.86 | 2.975153837222802 | 15,950,000 |
 | 4 | 10.48 | 1.487576918611401 | 16,975,000 |
 | 5 | 13.10 | 0.743788459305700 | 17,487,500 |
-| 6 | 15.72 | **0.6 (tail)** | 17,900,924 |
-| 7 | 18.34 | 0.6 (tail) | 18,314,348 |
-| 8 | 20.96 | 0.6 (tail) | 18,727,772 |
+| 6 | 15.72 | 0.371894229652850 | 17,743,750 |
+| 7 | 18.34 | **0.3 (tail)** | 17,950,462 |
+| 8 | 20.96 | 0.3 (tail) | 18,157,174 |
 
-Annual new supply (tail = 0.6 × 262,980 blocks/yr ≈ 157,788 coins/yr):
+Annual new supply once the tail is running is 0.3 coins times the blocks in a year. Checkpoints Finnian stated on 29 Nov 2026 at 22:03 GMT:
 
-| Point | Block | Total supply | Inflation over the next year |
-|---|---|---|---|
-| Genesis + 10 years (halving still running) | 2,629,800 | 16,787,030 | 1.725% |
-| **Tail switch-over** (≈ 13.10 years) | 3,445,201 | 17,487,501 | **0.902%** |
-| Switch-over + 10 years | 6,075,001 | 19,065,381 | 0.828% |
-| Genesis + 50 years | 13,149,000 | 23,309,780 | 0.677% |
-| Switch-over + 50 years | 16,594,201 | 25,376,901 | 0.622% |
-| Genesis + 100 years | 26,298,000 | 31,199,180 | 0.506% |
+| Point | Block | What holds |
+|---|---|---|
+| Genesis + 10 years (halving still running; before the tail) | 2,629,800 | Supply 16,787,030; inflation over the next year 1.725% (unchanged by the tail rate, because the tail has not started) |
+| **Tail switch-over** (start of era 7, ≈ 15.72 years) | 4,134,241 | Supply 17,743,750 before the first tail subsidy. Inflation over the next year about **0.445%** |
+| 99% of the 18,000,000 target | 4,388,407 | Issued supply reaches 99% of 18,000,000 |
+| Issued supply first exceeds 18,000,000 | 4,988,407 | About 18.97 years |
+| Genesis + 50 years | — | Inflation over the next year about **0.386%** |
 
-- **50% of the 18M target** is in circulation at block 621,817 (≈ 2.36 years); **99% (17.82M)** at block 3,999,367 (≈ 15.21 years), slightly earlier than without the tail.
-- **Total supply passes 18M** at about block 4,300,201 (≈ 16.4 years). After that, supply is unbounded but the inflation rate falls every year (fixed coins per block over a growing base), as with Monero.
-- **Why 0.6:** it mirrors Monero's tail per 2-minute block on a similar supply size (Monero entered its tail in 2022 at roughly 18.1M XMR), giving a comparable starting rate (~0.9%/yr) and a security budget Monero's community has analysed. **Alternative for Finnian:** 0.3 coins/block switches at era 7 (block 4,134,241, ≈ 15.72 years) at ≈ 0.445%/yr: a smaller dilution but a thinner security budget. Recommendation: **0.6**.
+- **50% of the 18M target** is in circulation at block 621,817 (≈ 2.36 years), still inside the halving curve.
+- **99% of 18M** is reached at block 4,388,407.
+- **Total supply first exceeds 18M** at block 4,988,407 (≈ 18.97 years). After that, supply is unbounded but the inflation rate falls every year (fixed coins per block over a growing base).
+- **Tail rate:** 0.3 coins per block, decided by Finnian. A tail of 0.6 coins per block was the rejected alternative. It is not the SCS rate.
 - Dust/rounding: integer atomic units only; reward truncation is the only rounding. Fees are integers in atomic units, quantised to a fee step so amounts don't fingerprint wallets; a minimum relay fee and per-output fee stop dust outputs (15 decimals makes fee quantisation more important, not less).
 
 ### 2A.3 Mining algorithm and small-chain security
@@ -192,13 +192,13 @@ Risks to state plainly:
 
 ### 2A.4 Tail emission (decided: D7, Finnian directly)
 
-Monero added a permanent tail emission (0.6 XMR per block; see https://www.getmonero.org/resources/moneropedia/tail-emission.html) for two reasons that apply directly to SCS: (1) a long-term **security budget** for miners that doesn't depend on fees; (2) in a private chain **lost coins can't be seen**, so a fixed supply slowly shrinks by an unknown amount, and a small tail offsets that.
+Monero publishes a permanent tail (see https://www.getmonero.org/resources/moneropedia/tail-emission.html) for two reasons that apply directly to SCS: (1) a long-term **security budget** for miners that doesn't depend on fees; (2) in a private chain **lost coins can't be seen**, so a fixed supply slowly shrinks by an unknown amount, and a small tail offsets that. SCS does not copy that chain's rate.
 
-Finnian chose to add a tail. Consequences to state plainly in every public description of SCS Coin:
+Finnian chose a tail, and on 29 Nov 2026 at 22:03 GMT set it at **0.3 coins per block**. Consequences to state plainly in every description of SCS Coin:
 
-- **18M is the emission-curve target, not a hard cap.** Wording everywhere: "18M on the emission curve (1.6M pre-mine + 16.4M mined), plus a perpetual tail of 0.6 coins per block (≈ 0.9%/yr at switch-over, falling)".
-- The tail must be fixed before genesis and never changed; changing emission after launch is a credibility risk.
-- Open sub-decision: tail value (0.6 recommended vs 0.3).
+- **18M is the emission-curve target, not a hard cap.** Wording: "18M on the emission curve (1.6M pre-mine + 16.4M mined), plus a perpetual tail of 0.3 coins per block (about 0.445%/yr at switch-over, falling)".
+- The tail is fixed before genesis and then left alone. Changing it after launch is a credibility risk.
+- The rate is decided. A 0.6-coin tail was rejected. There is no open sub-decision on the rate.
 
 ### 2A.5 Verifying emission despite hidden amounts
 
@@ -562,13 +562,13 @@ Test strategy: unit + property tests (proptest), fuzzing (cargo-fuzz) on all des
 
 ## 10. Decisions
 
-**Recorded (29 Nov 2026):** relayed via the SCS Coin PM and Mort: D1 from-scratch build; D2 conversion between GBP, XMR and BTC; D3 in-house exchange; D4 fully private like Monero (no hybrid view-key mode); D5 no hard peg (resolved), PoW, halving every 957 days, soft treasury stabiliser. From Finnian directly: D6 18M emission-curve target (1.6M genesis pre-mine to the SCS treasury + 16.4M PoW); D7 perpetual tail emission (so supply grows past 18M); D8 15 decimal places; D9 zero-trust treasury key management. M1 approved (via Mort) and private repo created by Mort.
+**Recorded (29 Nov 2026):** relayed via the SCS Coin PM and Mort: D1 from-scratch build; D2 conversion between GBP, XMR and BTC; D3 in-house exchange; D4 fully private like Monero (no hybrid view-key mode); D5 no hard peg (resolved), PoW, halving every 957 days, soft treasury stabiliser. From Finnian directly: D6 18M emission-curve target (1.6M genesis pre-mine to the SCS treasury + 16.4M PoW); D7 perpetual tail emission (so supply grows past 18M), and at 22:03 GMT the tail rate **0.3 coins per block** (a 0.6-coin tail was rejected); D8 15 decimal places; D9 zero-trust treasury key management. At 22:02 GMT, Finnian also decided a **15% discount** when paying for SCS products in SCS Coin (design only; see ADR 0007 in this repo). M1 approved (via Mort) and private repo created by Mort.
 
 **Open, for Finnian:**
 
 1. Treasury threshold (t-of-n), share holders and signer hosting (§7B); pre-mine lock/vesting (none, tranches, or cliff).
-2. Tail value: 0.6 coins/block (recommended) or 0.3.
-3. Confirm 120 s blocks; confirm range-proof option C (two 64-bit limbs) for 15 decimals.
+2. Product-payment discount (15%, decided): eligibility, how it is applied, refunds, VAT, and FCA treatment. Nothing goes live before FCA registration.
+3. Confirm range-proof option C (two 64-bit limbs) for 15 decimals. The 120-second block and 689,040-block era are the grid the decided tail height sits on (ADR 0005).
 4. Mining: merge-mine with Monero vs a RandomX variant, before any public phase.
 5. Stabiliser: floor rule and band, budget caps, and whether bought-back coins are burned (my lean) or held.
 6. Swap scope: SCS↔BTC only first (recommended) or also SCS↔XMR (requires SCS scripted-side features).

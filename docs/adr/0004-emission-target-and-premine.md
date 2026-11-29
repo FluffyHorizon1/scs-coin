@@ -1,12 +1,12 @@
 # ADR 0004: 18,000,000 emission-curve target and 1,600,000 genesis pre-mine
 
-- Status: Accepted (policy). Schedule arithmetic is **pending TECH-INPUT v4**.
+- Status: Accepted. The tail rate and the first-era subsidy are in [ADR 0005](0005-tail-emission.md), not pending.
 - Date: 2026-11-29
 - Decision: D6 in [TECH-INPUT.md](../TECH-INPUT.md), read together with [ADR 0005](0005-tail-emission.md) and [ADR 0006](0006-fifteen-decimals-u128.md)
 
 ## Context
 
-The chain needs a public rule for how many coins exist. An earlier M1 note treated 18,000,000 as a hard cap, with 12 decimal places and no tail. Finnian's later decisions, recorded in TECH-INPUT v4, keep 18,000,000 as the target of the halving curve and add a pre-mine and a tail. [Issue #4](https://github.com/FluffyHorizon1/scs-coin/issues/4) is the normative emission spec and reference implementation. Its issue body still quotes the v3 cap. A comment on that issue marks it **pending TECH-INPUT v4**. This ADR does not replace #4 and does not copy either schedule's block-by-block table.
+The chain needs a public rule for how many coins exist. An earlier M1 note treated 18,000,000 as a hard cap, with 12 decimal places and no tail. Finnian's later decisions keep 18,000,000 as the target of the halving curve, with a pre-mine and a tail. [Issue #4](https://github.com/FluffyHorizon1/scs-coin/issues/4) is the reference implementation. Its issue body still quotes the v3 cap; that body is superseded by this ADR and by [ADR 0005](0005-tail-emission.md). The tail rate is decided. It is not pending.
 
 ## Decision
 
@@ -17,7 +17,7 @@ The chain needs a public rule for how many coins exist. An earlier M1 note treat
 - The pre-mine is not inventory for the stabiliser, and it is not sold into the book to manage price. Selling or pricing it is issuance, which is out of scope.
 - A notional fiat value mentioned alongside the decision is not a protocol parameter.
 
-Block interval, halving length in blocks, the first-era subsidy, and the integer formula are **pending TECH-INPUT v4** ([#4](https://github.com/FluffyHorizon1/scs-coin/issues/4)). Until that spec lands, nodes must not hard-code the v3 reward function (12 decimal atomic units, a hard cap check, a terminal reward of zero).
+The first-era subsidy `R0` and the tail are decided in [ADR 0005](0005-tail-emission.md): `R0` is `11_900_615_348_891_210` atomic units, and the tail is 0.3 coins per block. Nodes must not hard-code the v3 reward function (12 decimal atomic units, a hard cap check, a terminal reward of zero, or a 0.6-coin tail). Difficulty parameters other than that era grid, coinbase maturity, and fee steps remain open for [#5](https://github.com/FluffyHorizon1/scs-coin/issues/5).
 
 The consensus check that #4 must specify is a per-block check against the published schedule, including the public pre-mine, rather than a comparison with a fixed cap. [ADR 0005](0005-tail-emission.md) is why the cap check is the wrong invariant.
 

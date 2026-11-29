@@ -2,9 +2,9 @@
 
 **Design only. Not legal advice.** Private testnet and local use only. No mainnet, no token issuance, no public release, no live funds, and no real banking integration.
 
-This document is the system picture for M1. Decisions are the ADRs. The transaction byte layout is [specs/tx-format.md](specs/tx-format.md). Adversaries are the [threat model](threat-model.md). The source write-up, including proposed numeric schedules, is [TECH-INPUT.md](TECH-INPUT.md) v4.
+This document is the system picture for M1. Decisions are the ADRs. The transaction byte layout is [specs/tx-format.md](specs/tx-format.md). Adversaries are the [threat model](threat-model.md). The source write-up is [TECH-INPUT.md](TECH-INPUT.md) v4, updated where Finnian has since decided the tail rate and a product-payment discount.
 
-Emission-schedule arithmetic and consensus parameters (block interval, halving length, subsidy formula, tail rate, difficulty parameters, coinbase maturity) are **pending TECH-INPUT v4** ([#4](https://github.com/FluffyHorizon1/scs-coin/issues/4), [#5](https://github.com/FluffyHorizon1/scs-coin/issues/5)). This document does not restate the superseded v3 figures (12 decimal places, `u64` amounts, a hard 18,000,000 cap, no tail). Proposed figures stay in TECH-INPUT §2A until those issues adopt them.
+Supply is an 18,000,000 emission-curve target: 1,600,000 coins pre-mined at genesis into the SCS treasury, and 16,400,000 coins mined by proof of work, then a tail of 0.3 coins per block ([ADR 0004](adr/0004-emission-target-and-premine.md), [ADR 0005](adr/0005-tail-emission.md)). Amounts use 15 decimal places as `u128` ([ADR 0006](adr/0006-fifteen-decimals-u128.md)). The tail rate is decided. It is not pending. Difficulty parameters other than the era grid, coinbase maturity, and fee steps remain open for [#5](https://github.com/FluffyHorizon1/scs-coin/issues/5). Superseded v3 figures (12 decimal places, `u64` amounts, a hard 18,000,000 cap, no tail) must not be implemented.
 
 Diagrams below are the ones from TECH-INPUT v4. Sentinel PayCheck is marked **proposed** in both.
 
@@ -18,11 +18,12 @@ Diagrams below are the ones from TECH-INPUT v4. Sentinel PayCheck is marked **pr
 | D4 | Fully private; disclosure is user- or operator-initiated | [ADR 0002](adr/0002-fully-private.md) |
 | D5 | No hard peg; soft stabiliser outside consensus | [ADR 0003](adr/0003-no-hard-peg.md), [Stabiliser](treasury-stabiliser.md) |
 | D6 | 18,000,000 emission-curve target; 1,600,000 genesis pre-mine | [ADR 0004](adr/0004-emission-target-and-premine.md) |
-| D7 | Perpetual tail; supply may pass 18,000,000 | [ADR 0005](adr/0005-tail-emission.md) |
+| D7 | Perpetual tail of 0.3 coins per block from block 4,134,241. Supply may pass 18,000,000. | [ADR 0005](adr/0005-tail-emission.md) |
 | D8 | 15 decimal places; amounts are `u128` | [ADR 0006](adr/0006-fifteen-decimals-u128.md) |
 | D9 | Treasury and custody keys follow a zero-trust design | [Exchange § Custody](exchange.md#5-custody-and-zero-trust-keys) |
+| D10 | 15% discount when paying for SCS products in SCS Coin. Design only. | [ADR 0007](adr/0007-product-payment-discount.md) |
 
-Threshold, key holders, tail rate, range-proof construction, public-phase mining, and Sentinel PayCheck's placement are open. See [the ADR index](adr/README.md).
+Threshold, key holders, range-proof construction, public-phase mining, and Sentinel PayCheck's placement are open. The tail rate is not. The discount's eligibility, application, refunds, VAT, and FCA treatment are open. See [the ADR index](adr/README.md).
 
 ## 2. Node, cryptography, and wallet
 
@@ -64,6 +65,8 @@ flowchart LR
 ```
 
 Sentinel PayCheck is SCS's own product. In this picture it sits on the exchange's GBP back office. It has no connection to the SCS chain and no connection to XMR or BTC. That placement is **proposed** by the Sentinel PM. Finnian has not confirmed it. The product must not be treated as part of consensus, and the node must not call it.
+
+The diagram's "CLSAG (from monero-oxide)" label is the design-input sketch. The workspace does not link `monero-oxide`. `scs-crypto` keeps typed placeholders. See [ATTRIBUTION.md](ATTRIBUTION.md) and `THIRD_PARTY_LICENSES.md`.
 
 | Component | Design choice | Where the numbers live |
 |---|---|---|
@@ -136,7 +139,7 @@ No new primitive is introduced to "bridge the gap". Missing pieces (a range proo
 
 Issued supply is public because the genesis pre-mine is public, every later coinbase is public, and every burn that should reduce supply is a provably unspendable output with a public amount. Ordinary transfers prove `sum(inputs) = sum(outputs) + fee` with Pedersen commitments and carry a range proof so an output cannot be negative. Key images make a second spend of the same output fail.
 
-The numeric schedule those coinbases must match is **pending TECH-INPUT v4** ([#4](https://github.com/FluffyHorizon1/scs-coin/issues/4)). The invariant #4 has to implement is "this block's coinbase equals `reward(height)`", with `reward` including the tail from [ADR 0005](adr/0005-tail-emission.md), not "issued supply is at most 18,000,000".
+The coinbase subsidy is `reward(height)` from [ADR 0005](adr/0005-tail-emission.md): first-era `R0` of `11_900_615_348_891_210` atomic units, then a tail of **0.3 coins per block** (`300_000_000_000_000` atomic units) from block **4,134,241**. Issued supply at that switch, before the first tail subsidy, is 17,743,750. It first exceeds 18,000,000 at block 4,988,407. The invariant is "this block's subsidy equals `reward(height)`", not "issued supply is at most 18,000,000". An alternative tail of 0.6 coins per block was rejected.
 
 What the chain cannot show is how many coins are lost. That is inherent to hidden amounts and is one reason the tail exists.
 
@@ -155,10 +158,16 @@ Disclosure is scoped to a key the holder already has, or to a proof they generat
 | Spend / reserve proof | That the wallet controls outputs totalling at least a stated amount. | The exchange proving reserves to an auditor, in private. |
 | Exchange records | Off-chain identity checks and a deposit subaddress per customer. | The exchange's own books. Not a chain feature. |
 
-## 7. Workspace shape
+## 7. Paying for SCS products in SCS Coin
 
-M1's code workspace is [issue #1](https://github.com/FluffyHorizon1/scs-coin/issues/1): `scs-node`, `scs-crypto`, and `scs-wallet`, with formatting, lint, tests, and `cargo-deny`. This docs PR does not add that workspace, so it does not collide with a branch that does. Licence handling for crates is that issue's third-party file. The notice for protocol structure reused in prose is [ATTRIBUTION.md](ATTRIBUTION.md).
+Finnian decided, on 29 November 2026 at 22:02 GMT, that paying for an SCS product in SCS Coin gets a **15% discount**, applied at checkout or on the invoice. The record is [ADR 0007](adr/0007-product-payment-discount.md).
 
-## 8. Out of scope
+This is design only. The chain does not enforce it, and this repository does not implement a checkout, an invoice, or a payment. Eligibility, how the percentage is applied, and refunds are open. VAT treatment is open. FCA questions are open, because the discount makes the coin a means of payment. Nothing goes live before FCA registration. Testnet coins are not payment for real products.
 
-Mainnet, token issuance, a public release, public nodes, real funds, real banking, a new cryptographic primitive, and FCMP++ before Monero has activated it with published audits.
+## 8. Workspace shape
+
+The Cargo workspace (`scs-node`, `scs-crypto`, `scs-wallet`, formatting, lint, tests, and `cargo-deny`) is in the tree. Crate notices are [`NOTICE`](../NOTICE) and [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md). The notice for protocol structure reused in these documents is [ATTRIBUTION.md](ATTRIBUTION.md). Amounts in `scs-crypto` are already a `u128` with 15 decimal places. The range-proof width for those amounts is still open. The tail rate is not a crate constant yet; the decided value is ADR 0005.
+
+## 9. Out of scope
+
+Mainnet, token issuance, a public release, public nodes, real funds, real banking, a live product checkout, a new cryptographic primitive, and FCMP++ before Monero has activated it with published audits.

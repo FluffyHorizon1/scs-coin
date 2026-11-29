@@ -6,7 +6,7 @@
 - Sources: TECH-INPUT v4 §2.1 (transaction row) and §6 (swap-ready fields). Decisions: [ADR 0002](../adr/0002-fully-private.md), [ADR 0003](../adr/0003-no-hard-peg.md), [ADR 0004](../adr/0004-emission-target-and-premine.md), [ADR 0005](../adr/0005-tail-emission.md), [ADR 0006](../adr/0006-fifteen-decimals-u128.md).
 - Attribution: the prefix / witness split, key images, Pedersen commitments, stealth outputs, CLSAG, Bulletproofs+, and the `extra` concept follow published Monero designs. The BSD-3-Clause notice is [ATTRIBUTION.md](../ATTRIBUTION.md). The byte codec below is SCS's fixed-width layout, not Monero's portable-storage codec, and SCS transaction bytes are not Monero transaction bytes.
 
-Emission-schedule arithmetic and the consensus parameters that sit beside this format (coinbase maturity, fee step, minimum relay fee, ring size, block version timeline) are **pending TECH-INPUT v4** ([#4](https://github.com/FluffyHorizon1/scs-coin/issues/4), [#5](https://github.com/FluffyHorizon1/scs-coin/issues/5)). This spec does not restate superseded v3 figures (12 decimal places, `u64` amounts, a hard 18,000,000 cap, a zero terminal subsidy).
+The proof-of-work subsidy, including the tail of 0.3 coins per block, is decided in [ADR 0005](../adr/0005-tail-emission.md). It is not pending. Coinbase maturity, the fee step, the minimum relay fee, ring size, and the block-version timeline remain open for [#5](https://github.com/FluffyHorizon1/scs-coin/issues/5). This spec does not restate superseded v3 figures (12 decimal places, `u64` amounts, a hard 18,000,000 cap, a zero terminal subsidy, or a 0.6-coin tail).
 
 ## 1. What this specifies
 
@@ -19,16 +19,16 @@ A versioned transaction:
 - reserved fields for a later swap output (shape only);
 - coinbase as a special case with a public amount.
 
-Swap execution, FCMP++ circuits, and the numeric reward function are out of scope. They are listed in §16 so they are not silently filled in.
+Swap execution and FCMP++ circuits are out of scope. They are listed in §16 so they are not silently filled in. The numeric subsidy is [ADR 0005](../adr/0005-tail-emission.md); this spec requires the coinbase to carry that integer and does not re-derive it.
 
 ## 2. Conflicts with the current issue text
 
-The bodies of #4 and #5 still describe a v3 chain: 12 decimal places, amounts that fit in `u64`, a hard cap, and no tail. Comments on both issues mark them **pending TECH-INPUT v4**. This spec follows the ADRs.
+The bodies of #4 and #5 still describe a v3 chain: 12 decimal places, amounts that fit in `u64`, a hard cap, and no tail. Those bodies are superseded for the subsidy by [ADR 0004](../adr/0004-emission-target-and-premine.md), [ADR 0005](../adr/0005-tail-emission.md), and [ADR 0006](../adr/0006-fifteen-decimals-u128.md). The tail rate is decided. It is not pending.
 
 | Topic | This spec | Do not implement from the v3 issue text |
 |---|---|---|
 | Amount width | `u128` atomic units, 15 decimal places | `u64` amounts, 12 decimal places |
-| Supply bound | Per-block coinbase equals `reward(height)` from #4, which includes a tail | `issued <= 18_000_000` as a consensus cap |
+| Supply bound | Per-block subsidy equals `reward(height)` in ADR 0005, including the 0.3-coin tail from block 4,134,241 | `issued <= 18_000_000` as a consensus cap |
 | Range proof | Must cover the amount domain; construction is an open question (§8) | Assume a 64-bit proof is enough because totals use `u128` |
 
 If #4 adopts a formula this layout cannot encode (it can encode any `u128` reward), that is a conflict to flag on #4, not a reason to narrow the type.
@@ -240,7 +240,8 @@ The maturity window is a consensus parameter **pending TECH-INPUT v4** (#5). The
 Rules that are already decided:
 
 - Block 0's coinbase `public_amount` is exactly `1_600_000 * 10^15` atomic units, and there is no proof-of-work subsidy in that block ([ADR 0004](../adr/0004-emission-target-and-premine.md)). The output key is the treasury threshold key's stealth output. Key ceremony and any lock are [issue #8](https://github.com/FluffyHorizon1/scs-coin/issues/8).
-- For every later block, `public_amount` equals `reward(height)` from the emission spec. That function includes the tail ([ADR 0005](../adr/0005-tail-emission.md)) and is **pending TECH-INPUT v4** (#4). Fees in the block are not added into `public_amount`; they are the sum of transaction fees and are checked separately once #4 says how miner fees are paid. Until #4 says so, this spec requires only that the coinbase amount is public and equals the schedule #4 will pin. Do not invent a fee-to-miner split here. Flag: #4 and this section must name the same integer.
+- For every later block, the proof-of-work subsidy in `public_amount` equals `reward(height)` in [ADR 0005](../adr/0005-tail-emission.md): `R0` of `11_900_615_348_891_210` atomic units, halved every `689_040` blocks, and at least `TAIL` = `300_000_000_000_000` atomic units (0.3 coins) from block `4_134_241`. That rate is decided. It is not pending.
+- Fees are not folded into that subsidy by this spec. How miner fees combine with `reward(height)` is still open for #4. The subsidy integer itself is not open. Flag: #4 must use the same `R0` and `TAIL`.
 
 ## 10. Burns
 
@@ -250,7 +251,7 @@ Rules that are already decided:
 - Exactly one output, type 3 (burn). `public_amount` is the burned amount. `fee` is separate and public. Balance: inputs = burned amount + fee, under the commitment equation, with the burn commitment opened (`blinding` published) so `public_amount` is forced.
 - `one_time_key` equals `HashToPoint("scs-coin/burn/v1" || burn_tag)` where `burn_tag` is the 32-byte value of `extra` tag `0x30` (required on a burn). Hash-to-point is the crate's, domain-separated. Nobody knows the discrete log, so the output is unspendable. A verifier recomputes the point and rejects anything else.
 - `view_tag = 0` and `enc_amount` is 16 zero bytes. The public amount is the only amount.
-- Issued supply at a height is `pre-mine + sum of subsidies − sum of public burn amounts`, all `u128`. The subsidy schedule is pending #4; the **shape** of this equation is fixed here.
+- Issued supply at a height is `pre-mine + sum of subsidies − sum of public burn amounts`, all `u128`. The subsidy function is [ADR 0005](../adr/0005-tail-emission.md). The shape of this equation is fixed here.
 
 A burn is distinguishable. That is the point.
 

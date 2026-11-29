@@ -62,3 +62,5 @@ Design documents are under [`docs/`](docs/README.md). **Not legal advice.** Priv
 - [Transaction format](docs/specs/tx-format.md)
 - [ADRs](docs/adr/README.md)
 - [Design input (TECH-INPUT v4)](docs/TECH-INPUT.md)
+
+Supply is an 18,000,000 emission-curve target: 1,600,000 coins pre-mined at genesis into the SCS treasury, and 16,400,000 mined by proof of work, with 15-decimal `u128` amounts. The tail is **0.3 coins per block** from block 4,134,241 ([ADR 0005](docs/adr/0005-tail-emission.md)). That rate is decided. A 15% discount for paying SCS products in SCS Coin is design only ([ADR 0007](docs/adr/0007-product-payment-discount.md)) and is not live.
