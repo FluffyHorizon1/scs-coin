@@ -83,4 +83,4 @@ These figures come from `Schedule::proposed` and are pinned in `tests/pinned.rs`
 
 After one year the mined total is 3,129,623.824451410405800 coins and issued supply is 4,729,623.824451410405800 coins. Early on, the treasury output is most of the issued supply. That concentration is part of the design record even on a testnet, because the same genesis shape is what a later network would inherit.
 
-The tail then dilutes the pre-mine's share further, because issued supply keeps growing. At the first height past 18,000,000 coins (4,299,367) the pre-mine is still the same 1,600,000 coins against a larger total.
+The tail of 0.3 coins per block, decided by Finnian on 29 Nov 2026 at 22:03 GMT, dilutes the pre-mine's share further, because issued supply keeps growing. At the first height past 18,000,000 coins (4,988,407) the pre-mine is still the same 1,600,000 coins against a larger total.

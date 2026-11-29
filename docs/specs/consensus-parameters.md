@@ -12,9 +12,9 @@ Blocks are targeted every **120 seconds**. The halving interval is **689,040 blo
 
 Each block's coinbase equals that height's scheduled issuance plus fees. Block 0's issuance is the public 1,600,000 pre-mine and its PoW subsidy is zero; see [genesis-premine.md](genesis-premine.md). Later blocks pay the halving subsidy or the tail, as `Schedule::proposed` defines.
 
-The node recomputes `pre-mine + Σ subsidies` and requires equality with `Schedule::cumulative_issued(height)`. 18,000,000 coins is the curve target. The check does not treat it as a maximum: the proposed tail carries supply past it at height 4,299,367.
+The node recomputes `pre-mine + Σ subsidies` and requires equality with `Schedule::cumulative_issued(height)`. 18,000,000 coins is the curve target. The check does not treat it as a maximum: the tail carries supply past it at height 4,988,407.
 
-The tail value 0.6 coins per block is **proposed, pending Finnian**. The alternative parameter is 0.3. Implementations read the tail from `Schedule` rather than a second hardcoded path.
+The tail is 0.3 coins per block (`TAIL_EMISSION_ATOMIC` = 300,000,000,000,000). Finnian decided that value on 29 Nov 2026 at 22:03 GMT. It is the only tail constant. The schedule does not offer a way to turn it off.
 
 ## Difficulty: ASERT
 
@@ -102,6 +102,5 @@ The address tags are 16-bit version integers. They sit above Monero's single-byt
 
 ## Open decisions recorded here
 
-- Tail value: 0.6 (proposed, pending Finnian) or 0.3.
-- Treasury threshold, key holders, and any pre-mine lock. See the genesis spec. None of these are given a default in code.
+- Treasury threshold, key holders, and any pre-mine lock. See the genesis spec. None of these are given a default in code. The tail amount is decided (0.3 coins per block) and is not in this list.
 - Before any public phase: merge-mining with Monero, or a RandomX variant. The private testnet uses RandomX with `scs-testnet-v1`.

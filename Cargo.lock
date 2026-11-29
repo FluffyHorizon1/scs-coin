@@ -256,6 +256,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "scs-emission"
+version = "0.0.0"
+
+[[package]]
 name = "scs-node"
 version = "0.0.0"
 

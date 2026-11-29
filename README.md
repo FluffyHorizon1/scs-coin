@@ -24,7 +24,7 @@ Amounts in `scs-crypto` are a `u128` newtype with 15 decimal places and checked 
 - [Consensus parameters](docs/specs/consensus-parameters.md) — 120-second blocks, ASERT, RandomX on the private testnet, testnet network id
 - [Genesis pre-mine](docs/specs/genesis-premine.md) — testnet-only public 1,600,000 output and the FROST treasury design
 
-The reference implementation is `scs-emission`. The tail is 0.6 coins per block, proposed, pending Finnian. There is no mainnet genesis and no mainnet network id.
+The reference implementation is `scs-emission`. The tail is 0.3 coins per block, decided by Finnian on 29 Nov 2026 at 22:03 GMT. There is no mainnet genesis and no mainnet network id.
 
 ```bash
 cargo run -p scs-emission --example emit_vectors > research/emission-vectors.txt

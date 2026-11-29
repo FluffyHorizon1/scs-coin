@@ -1,6 +1,6 @@
 //! Consensus monetary constants for the v4 schedule.
 //!
-//! The tail amount is the one open choice. See [`TAIL_EMISSION_STATUS`].
+//! The tail is fixed. See [`TAIL_EMISSION_STATUS`].
 
 use crate::atomic::Atomic;
 
@@ -43,22 +43,17 @@ pub const R0_ATOMIC: u128 = {
     (CURVE_MINED_COINS * ATOMIC_PER_COIN) / denominator
 };
 
-/// Tail subsidy in atomic units: 0.6 coins.
+/// Tail subsidy in atomic units: 0.3 coins (`0.3 × 10^15`).
 ///
-/// **Status: proposed, pending Finnian.** [`ALTERNATIVE_TAIL_EMISSION_ATOMIC`] is 0.3 coins.
-pub const TAIL_EMISSION_ATOMIC: u128 = 6 * ATOMIC_PER_COIN / 10;
-
-/// Alternative tail, 0.3 coins per block. Not the schedule used by [`crate::Schedule::proposed`].
-pub const ALTERNATIVE_TAIL_EMISSION_ATOMIC: u128 = 3 * ATOMIC_PER_COIN / 10;
+/// **Status: decided by Finnian, 29 Nov 2026 22:03 GMT.** This is the only tail constant.
+pub const TAIL_EMISSION_ATOMIC: u128 = 300_000_000_000_000;
 
 /// Review status of [`TAIL_EMISSION_ATOMIC`].
-pub const TAIL_EMISSION_STATUS: &str = "proposed, pending Finnian";
+pub const TAIL_EMISSION_STATUS: &str = "decided by Finnian, 29 Nov 2026 22:03 GMT";
 
 pub const PREMINE: Atomic = Atomic::new(PREMINE_ATOMIC);
 
 pub const TAIL_EMISSION: Atomic = Atomic::new(TAIL_EMISSION_ATOMIC);
-
-pub const ALTERNATIVE_TAIL_EMISSION: Atomic = Atomic::new(ALTERNATIVE_TAIL_EMISSION_ATOMIC);
 
 pub const EMISSION_CURVE_TARGET: Atomic = Atomic::new(EMISSION_CURVE_TARGET_ATOMIC);
 
@@ -73,8 +68,7 @@ const _: () = assert!(957 * 86_400 / BLOCK_TIME_SECONDS == HALVING_INTERVAL);
 const _: () = assert!((365 * 86_400 + 86_400 / 4) / BLOCK_TIME_SECONDS == BLOCKS_PER_YEAR);
 const _: () = assert!(PREMINE_COINS + CURVE_MINED_COINS == EMISSION_CURVE_TARGET_COINS);
 const _: () = assert!(R0_ATOMIC == 11_900_615_348_891_210);
-const _: () = assert!(TAIL_EMISSION_ATOMIC == 600_000_000_000_000);
-const _: () = assert!(ALTERNATIVE_TAIL_EMISSION_ATOMIC == 300_000_000_000_000);
+const _: () = assert!(TAIL_EMISSION_ATOMIC == 3 * ATOMIC_PER_COIN / 10);
 const _: () = assert!(PREMINE_ATOMIC == 1_600_000_000_000_000_000_000);
 const _: () = assert!(PREMINE_ATOMIC > u64::MAX as u128);
-const _: () = assert!(5 * HALVING_INTERVAL + 1 == 3_445_201);
+const _: () = assert!(6 * HALVING_INTERVAL + 1 == 4_134_241);

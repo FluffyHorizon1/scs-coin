@@ -9,33 +9,18 @@ use crate::atomic::Atomic;
 use crate::params::{HALVING_INTERVAL, PREMINE, R0_ATOMIC, TAIL_EMISSION};
 use std::fmt;
 
-/// A halving schedule with an explicit tail subsidy.
+/// The emission schedule. The tail is [`TAIL_EMISSION`] and cannot be disabled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Schedule {
-    tail: Atomic,
-}
+pub struct Schedule;
 
 impl Schedule {
-    /// Schedule whose tail is [`TAIL_EMISSION`] (0.6 coins), proposed, pending Finnian.
+    /// Schedule using [`TAIL_EMISSION`] (0.3 coins), decided by Finnian.
     pub fn proposed() -> Self {
-        Self {
-            tail: TAIL_EMISSION,
-        }
-    }
-
-    /// Schedule whose tail is 0.3 coins per block.
-    pub fn alternative_tail() -> Self {
-        Self {
-            tail: crate::params::ALTERNATIVE_TAIL_EMISSION,
-        }
-    }
-
-    pub fn with_tail(tail: Atomic) -> Self {
-        Self { tail }
+        Self
     }
 
     pub fn tail(self) -> Atomic {
-        self.tail
+        TAIL_EMISSION
     }
 
     /// PoW subsidy at `height`. Height 0 is zero; the pre-mine is [`Self::scheduled_issuance`].
@@ -58,21 +43,21 @@ impl Schedule {
 
     /// First height at which the halving subsidy is strictly below the tail.
     ///
-    /// `None` when the tail is zero. Equal halving and tail values stay on the
-    /// halving branch; the paid amount is the same either way.
-    pub fn tail_switch_height(self) -> Option<u64> {
-        if self.tail.get() == 0 {
-            return None;
-        }
+    /// An equal halving value stays on the halving branch. The tail is the
+    /// decided constant, so this height exists.
+    pub fn tail_switch_height(self) -> u64 {
         let mut era = 0u64;
         while era <= 128 {
             let halving = halving_subsidy(era);
-            if halving < self.tail.get() {
-                return era.checked_mul(HALVING_INTERVAL)?.checked_add(1);
+            if halving < TAIL_EMISSION.get() {
+                return era
+                    .checked_mul(HALVING_INTERVAL)
+                    .and_then(|start| start.checked_add(1))
+                    .expect("tail switch height fits in u64");
             }
             era += 1;
         }
-        None
+        unreachable!("the decided tail is below R0 inside 128 eras");
     }
 
     /// Pre-mine plus every subsidy from block 1 through `height`, inclusive.
@@ -215,8 +200,8 @@ impl Schedule {
 
     fn era_reward(self, era: u64) -> Result<Atomic, EmissionError> {
         let halving = halving_subsidy(era);
-        if halving < self.tail.get() {
-            Ok(self.tail)
+        if halving < TAIL_EMISSION.get() {
+            Ok(TAIL_EMISSION)
         } else {
             Ok(Atomic::new(halving))
         }

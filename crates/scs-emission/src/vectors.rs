@@ -6,8 +6,8 @@
 
 use crate::atomic::format_coins;
 use crate::params::{
-    ALTERNATIVE_TAIL_EMISSION_ATOMIC, BLOCKS_PER_YEAR, EMISSION_CURVE_TARGET_COINS,
-    HALVING_INTERVAL, PREMINE_COINS, R0_ATOMIC, TAIL_EMISSION_ATOMIC, TAIL_EMISSION_STATUS,
+    BLOCKS_PER_YEAR, EMISSION_CURVE_TARGET_COINS, HALVING_INTERVAL, PREMINE_COINS, R0_ATOMIC,
+    TAIL_EMISSION_ATOMIC, TAIL_EMISSION_STATUS,
 };
 use crate::schedule::Schedule;
 use std::fmt::Write as _;
@@ -15,9 +15,7 @@ use std::fmt::Write as _;
 /// Render the canonical vector file.
 pub fn render() -> String {
     let schedule = Schedule::proposed();
-    let tail_switch = schedule
-        .tail_switch_height()
-        .expect("proposed tail switches");
+    let tail_switch = schedule.tail_switch_height();
     let half = schedule
         .first_height_issued_exceeds(coins(EMISSION_CURVE_TARGET_COINS / 2))
         .expect("half target")
@@ -47,10 +45,6 @@ pub fn render() -> String {
     let _ = writeln!(
         out,
         "# tail_atomic={TAIL_EMISSION_ATOMIC} status={TAIL_EMISSION_STATUS}"
-    );
-    let _ = writeln!(
-        out,
-        "# alternative_tail_atomic={ALTERNATIVE_TAIL_EMISSION_ATOMIC}"
     );
     let _ = writeln!(
         out,
@@ -88,7 +82,6 @@ pub fn render() -> String {
     rows.push((ninety_nine, "ninety_nine_pct_curve_target"));
     rows.push((exceeds_target - 1, "block_before_exceeds_18m"));
     rows.push((exceeds_target, "exceeds_18m"));
-    rows.push((4_300_201, "later_height_from_text_file"));
     rows.push((BLOCKS_PER_YEAR, "year_1"));
     rows.push((10 * BLOCKS_PER_YEAR, "year_10"));
     rows.push((50 * BLOCKS_PER_YEAR, "year_50"));
@@ -99,20 +92,6 @@ pub fn render() -> String {
     for (height, label) in rows {
         push_row(&mut out, schedule, height, label);
     }
-
-    let _ = writeln!(out, "# alternative tail 0.3 coins/block");
-    let alternative = Schedule::alternative_tail();
-    let alt_switch = alternative
-        .tail_switch_height()
-        .expect("alternative tail switches");
-    let _ = writeln!(out, "alternative_tail_switch_height={alt_switch}");
-    push_row(
-        &mut out,
-        alternative,
-        alt_switch - 1,
-        "alt_block_before_switch",
-    );
-    push_row(&mut out, alternative, alt_switch, "alt_tail_switch");
     out
 }
 

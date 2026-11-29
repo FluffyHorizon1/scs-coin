@@ -3,8 +3,9 @@
 //! Amounts are `u128` atomic units. One coin is `10^15` atomic units.
 //! Arithmetic is checked and does not use floating point.
 //!
-//! The tail amount is a named parameter. The value 0.6 coins per block is
-//! **proposed, pending Finnian**. The alternative is 0.3 coins per block.
+//! The tail is [`params::TAIL_EMISSION_ATOMIC`]: 0.3 coins per block, decided
+//! by Finnian on 29 Nov 2026 at 22:03 GMT. There is no second tail value and
+//! no switch that turns the tail off.
 //!
 //! This crate defines the private testnet only. It has no mainnet genesis
 //! and no mainnet network id.
