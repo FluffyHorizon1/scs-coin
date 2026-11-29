@@ -49,3 +49,16 @@ cargo deny check
 ```
 
 `cargo deny check` fails when a dependency's licence cannot be satisfied from the allow-list in `deny.toml` (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-DFS-2016, Unicode-3.0, Zlib, CC0-1.0). GPL, AGPL, and LGPL are not on that list.
+
+## Documentation
+
+Design documents are under [`docs/`](docs/README.md). **Not legal advice.** Private testnet and local use only: no mainnet, no token issuance, no public release, no live funds, and no real banking integration.
+
+- [Architecture](docs/architecture.md) (node and exchange diagrams; Sentinel PayCheck is proposed)
+- [Conversion](docs/conversion.md) (SCS, GBP, XMR, BTC; testnet only)
+- [In-house exchange](docs/exchange.md)
+- [Treasury stabiliser](docs/treasury-stabiliser.md)
+- [Threat model](docs/threat-model.md)
+- [Transaction format](docs/specs/tx-format.md)
+- [ADRs](docs/adr/README.md)
+- [Design input (TECH-INPUT v4)](docs/TECH-INPUT.md)
