@@ -1,0 +1,9 @@
+[package]
+name = "scs-emission"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Integer reference schedule for SCS Coin emission and the testnet genesis record."
+
+[[example]]
+name = "emit_vectors"

@@ -9,6 +9,7 @@ The code is a Cargo workspace on the stable toolchain pinned in `rust-toolchain.
 | Path | Role |
 | --- | --- |
 | `crates/scs-crypto` | Wrappers over dalek, RustCrypto, `subtle`, `zeroize`, and the OS CSPRNG. No cryptographic primitives are implemented here. |
+| `crates/scs-emission` | Integer emission schedule and the testnet genesis record. No floating point. |
 | `crates/scs-node` | Placeholder for the node. No consensus logic. |
 | `crates/scs-wallet` | Placeholder for the wallet. No key logic. |
 | `deny.toml` | Licence allow-list, RustSec advisories, bans, and source policy. |
@@ -16,6 +17,18 @@ The code is a Cargo workspace on the stable toolchain pinned in `rust-toolchain.
 | `SECURITY.md` | Testnet-only security note. |
 
 Amounts in `scs-crypto` are a `u128` newtype with 15 decimal places and checked arithmetic. The bit width of the range proof for those amounts is pending TECH-INPUT v4.
+
+## Specs
+
+- [Emission](docs/specs/emission.md) — 15-decimal `u128` schedule, halving, and the tail
+- [Consensus parameters](docs/specs/consensus-parameters.md) — 120-second blocks, ASERT, RandomX on the private testnet, testnet network id
+- [Genesis pre-mine](docs/specs/genesis-premine.md) — testnet-only public 1,600,000 output and the FROST treasury design
+
+The reference implementation is `scs-emission`. The tail is 0.6 coins per block, proposed, pending Finnian. There is no mainnet genesis and no mainnet network id.
+
+```bash
+cargo run -p scs-emission --example emit_vectors > research/emission-vectors.txt
+```
 
 ## Build and test
 
