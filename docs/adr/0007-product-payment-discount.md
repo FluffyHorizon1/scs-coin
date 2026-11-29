@@ -3,6 +3,7 @@
 - Status: Accepted as a design decision. Not implemented. Nothing in this decision is live.
 - Date: 2026-11-29 (22:02 GMT)
 - Decision: Finnian, directly
+- Backlog: [#13](https://github.com/FluffyHorizon1/scs-coin/issues/13)
 
 ## Context
 
@@ -26,7 +27,7 @@ The chain does not encode the discount. A later billing system, if one is built 
 
 ## Open
 
-The decision is the rate and the fact of the discount. The spec is not written.
+The decision is the rate and the fact of the discount. The spec is not written. The open rows below are tracked in [#13](https://github.com/FluffyHorizon1/scs-coin/issues/13).
 
 | Topic | What is unset |
 |---|---|

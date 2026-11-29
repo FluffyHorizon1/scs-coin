@@ -4,7 +4,7 @@
 
 Version 1, built from TECH-INPUT v4 §5. Every adversary has an owner role, a mitigation, and a residual risk. Mitigations that land after M1 point at that later work. This document does not specify the exchange build.
 
-**Review:** [issue #6](https://github.com/FluffyHorizon1/scs-coin/issues/6) asks the SCS Coin Tech Lead to review this document and to record that review on the pull request or the issue. This file does not record that review. It is open until the Tech Lead writes it.
+**Review:** The SCS Coin Tech Lead reviewed this document on [pull request #10](https://github.com/FluffyHorizon1/scs-coin/pull/10#pullrequestreview-6105081593) on 29 November 2026 and signed it off as v1. The five updates from that review are in this revision.
 
 The tail rate is decided in [ADR 0005](adr/0005-tail-emission.md) (0.3 coins per block). It is not pending. Fee steps and confirmation depth cited by a mitigation remain open for [#5](https://github.com/FluffyHorizon1/scs-coin/issues/5). This model does not restate superseded v3 figures.
 
@@ -77,14 +77,14 @@ The adversary table in §4 is the normative list. The classes below are only a m
 
 - **Capability.** Invalid blocks (the design input cites the Haven 2021 miner-reward bug), selfish mining, and a majority of hash power.
 - **Owner.** Consensus validation, M2 and M3. A public-phase response to rented hash power is explicitly later (the design input's small-chain security study). It is not decided here.
-- **Mitigation.** Strict validation, differential fuzzing of the verifier, and checkpoints only on the private testnet where the operators already trust the genesis they created. Public-phase mining (merge-mining versus a RandomX-family variant) is an open decision and is **pending TECH-INPUT v4** for the parameter write-up in #5.
+- **Mitigation.** Strict validation, differential fuzzing of the verifier, and checkpoints only on the private testnet where the operators already trust the genesis they created. Private-testnet consensus parameters are published in [consensus-parameters.md](specs/consensus-parameters.md) (#12, `95a7c35`). Merge-mining versus a RandomX-family variant stays an open decision for Finnian, before any public phase.
 - **Residual risk.** If the chain were ever public with little hash power, a majority attack is realistic. This phase does not run a public chain, which is the actual mitigation in force today.
 
 ### 4.5 Inflation-bug exploiter
 
 - **Capability.** A transaction that passes a wrong range or balance check and creates coins the ledger then hides.
 - **Owner.** Cryptography wrappers ([issue #2](https://github.com/FluffyHorizon1/scs-coin/issues/2)) and consensus validation (M2). The supply monitor follows the emission spec ([issue #4](https://github.com/FluffyHorizon1/scs-coin/issues/4)).
-- **Mitigation.** Only audited proof crates. No in-house curve, range-proof, or ring-signature code. A second verifier or differential tests. A per-block supply check against `reward(height)` once #4 publishes it. Public coinbase and public burns. The 15-decimal width makes a 64-bit proof insufficient; the transaction spec lists the options and forbids a silent default.
+- **Mitigation.** Only audited proof crates. No in-house curve, range-proof, or ring-signature code. A second verifier or differential tests. A per-block supply check against `reward(height)` in `crates/scs-emission` (`Schedule::subsidy` and `Schedule::scheduled_issuance`, merged in #12). Public coinbase and public burns. The 15-decimal width makes a 64-bit proof insufficient; the transaction spec lists the options and forbids a silent default.
 - **Residual risk.** Hidden inflation is the catastrophic case (Haven 2024, as summarised in the design input). Privacy then prevents listing the bad outputs. Detection has to happen at verification time, not by inspecting amounts afterwards.
 
 ### 4.6 Oracle manipulators
@@ -112,7 +112,7 @@ The adversary table in §4 is the normative list. The classes below are only a m
 
 - **Capability.** A malicious crate, a tampered build, a signed release that is not the reviewed tree.
 - **Owner.** [Issue #1](https://github.com/FluffyHorizon1/scs-coin/issues/1) (workspace and CI). This threat model does not define a second licence or pinning policy.
-- **Mitigation.** The controls #1 already requires: `cargo-deny` with a licence allow-list aligned to TECH-INPUT §8, pinned dependencies, and the third-party licence file that issue adds. Signed commits and reproducible builds are part of that same issue's supply-chain story when it lands them. Until #1 merges, this repository has no CI enforcing any of that. Do not invent an allow-list in `docs/`.
+- **Mitigation.** [#1](https://github.com/FluffyHorizon1/scs-coin/issues/1) is merged (`9589296`). CI (`.github/workflows/ci.yml`) enforces `rustfmt`, `clippy`, tests, and `cargo-deny` (licence allow-list, bans, sources, and RustSec advisories). Pinned dependencies and `THIRD_PARTY_LICENSES.md` are in the tree. This threat model does not add a second allow-list.
 - **Residual risk.** A compromised upstream of an allowed crate. `cargo-deny` does not detect a malicious update inside a still-allowed licence.
 
 ### 4.10 A future discrete-log breaker
@@ -128,4 +128,4 @@ M1, including this docs PR, reduces risk only by writing the rules down: private
 
 ## 6. Out of scope
 
-Building the exchange, choosing a tail rate, choosing a range-proof option, and any mainnet or real-funds control.
+Building the exchange, choosing a range-proof option, and any mainnet or real-funds control. The tail rate is decided (0.3 coins per block, [ADR 0005](adr/0005-tail-emission.md)).
