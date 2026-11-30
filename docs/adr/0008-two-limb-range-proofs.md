@@ -96,7 +96,7 @@ Verification is about twice the range-proof multi-exponentiation of a 64-bit agg
 
 `scs-crypto` splits an `Amount`, recombines the limbs, and checks the integer balance both ways. [`AmountRangeProof`](../../crates/scs-crypto/src/range_proof.rs) and [`BulletproofsPlus`](../../crates/scs-crypto/src/range_proof.rs) stay uninhabited. `amount_range_proof` splits the amount and returns an error. Nothing is proved. No Bulletproofs+ code is added. `monero-bulletproofs` is not a dependency, and `deny.toml` does not ignore RUSTSEC-2026-0387 or RUSTSEC-2026-0620.
 
-A node must still refuse a confidential output until an advisory-clean 64-bit prover is wrapped and the combination check is in the verifier. That follow-up is [issue #2](https://github.com/FluffyHorizon1/scs-coin/issues/2).
+A node must still refuse a confidential output until an advisory-clean 64-bit prover is wrapped and the combination check is in the verifier. That follow-up is [issue #15](https://github.com/FluffyHorizon1/scs-coin/issues/15).
 
 ## Alternatives
 

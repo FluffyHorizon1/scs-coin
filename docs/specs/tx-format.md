@@ -219,7 +219,7 @@ A 64-bit Bulletproofs+ proves `v ∈ [0, 2^64)`. At 15 decimal places, `2^64 - 1
 | B. Native 128-bit | 2 | Generalise the prover and verifier to `n = 128`. | Larger proof and roughly twice the multi-exponentiation (design-input estimate; benchmark in M2). | New proof code. The audited Monero and `monero-oxide` provers are 64-bit. New code is a new audit, which [ADR 0001](../adr/0001-from-scratch-rust.md) forbids us to skip. |
 | C. Two limbs | 3 | `v = v_lo + 2^64 · v_hi`, commit `C = C_lo + 2^64 · C_hi`, blinding split the same way, and prove both limbs with one aggregated **64-bit** Bulletproofs+. | Same size class as B. The limb-combination check is a small extra equation. | Reuses the audited 64-bit prover. The new code is the combination check, which still needs review, but it is not a new range proof. **Provisionally accepted in [ADR 0008](../adr/0008-two-limb-range-proofs.md) (CTO, 29 Nov 2026), flagged for external audit.** |
 
-Kind **3** is the provisional rule. A node must still refuse a confidential output until an advisory-clean 64-bit prover is linked and the limb-combination check is in the verifier. That follow-up is [#2](https://github.com/FluffyHorizon1/scs-coin/issues/2). `scs-crypto` has the integer split only. Shipping kind 1 because it is the only crate on hand would make the genesis output unspendable as a single output and would hide that fact behind a wallet workaround. Kind 2, and kind 3's prover, must not be implemented by rewriting the prover in SCS code.
+Kind **3** is the provisional rule. A node must still refuse a confidential output until an advisory-clean 64-bit prover is linked and the limb-combination check is in the verifier. That follow-up is [#15](https://github.com/FluffyHorizon1/scs-coin/issues/15). `scs-crypto` has the integer split only. Shipping kind 1 because it is the only crate on hand would make the genesis output unspendable as a single output and would hide that fact behind a wallet workaround. Kind 2, and kind 3's prover, must not be implemented by rewriting the prover in SCS code.
 
 Public coinbase and burn outputs do not wait on this question: their amounts are opened in cleartext (§9, §10).
 
@@ -344,7 +344,7 @@ A version-1 standard transaction is valid only if all of the following hold.
 
 | Question | Why it is open | Where it closes |
 |---|---|---|
-| External audit of `range_proof_kind` 3, and the prover | Kind 3 is provisionally accepted ([ADR 0008](../adr/0008-two-limb-range-proofs.md)). The limb-combination argument is not audited. `monero-bulletproofs` 0.1.0 still pulls RUSTSEC-2026-0387 and RUSTSEC-2026-0620. | ADR 0008. #2 links a release that clears both advisories. Not an in-house prover. |
+| External audit of `range_proof_kind` 3, and the prover | Kind 3 is provisionally accepted ([ADR 0008](../adr/0008-two-limb-range-proofs.md)). The limb-combination argument is not audited. `monero-bulletproofs` 0.1.0 still pulls RUSTSEC-2026-0387 and RUSTSEC-2026-0620. | ADR 0008. #15 links a release that clears both advisories. Not an in-house prover. |
 | `RING_SIZE` | Fixed size is required; the integer is not decided. 16 is Monero's published size and is only a candidate. | #5, **pending TECH-INPUT v4** |
 | `FEE_STEP`, relay minimum, per-output weight, stable swap-fee floor | Policy numbers. A copied Monero fee would be wrong at 15 decimals. | #5 |
 | Coinbase maturity | Design input proposes Monero's published window and does not record an acceptance. | #5 |
