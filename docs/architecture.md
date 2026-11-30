@@ -23,7 +23,7 @@ Diagrams below are the ones from TECH-INPUT v4. Sentinel PayCheck is marked **pr
 | D9 | Treasury and custody keys follow a zero-trust design | [Exchange § Custody](exchange.md#5-custody-and-zero-trust-keys) |
 | D10 | 15% discount when paying for SCS products in SCS Coin. Design only. | [ADR 0007](adr/0007-product-payment-discount.md) |
 
-Threshold, key holders, range-proof construction, public-phase mining, and Sentinel PayCheck's placement are open. The tail rate is not. The discount's eligibility, application, refunds, VAT, and FCA treatment are open. See [the ADR index](adr/README.md).
+Threshold, key holders, the external audit of the provisional two-limb range proof ([ADR 0008](adr/0008-two-limb-range-proofs.md)), public-phase mining, and Sentinel PayCheck's placement are open. The tail rate is not. The discount's eligibility, application, refunds, VAT, and FCA treatment are open. See [the ADR index](adr/README.md).
 
 ## 2. Node, cryptography, and wallet
 
@@ -133,7 +133,7 @@ Status below is the design input's reading as of 29 November 2026, not a fresh c
 - **Seraphis.** The earlier research line. The migration repository now hosts the FCMP++/Carrot work. Treat Seraphis itself as superseded unless research-meeting notes say otherwise. That check is still open.
 - **Implication.** Prototype with CLSAG. Keep the proof-system field so FCMP++ is a hard-fork switch. Do not ship a build whose consensus depends on FCMP++ before Monero has activated it and the audits are public.
 
-No new primitive is introduced to "bridge the gap". Missing pieces (a range proof that covers `u128`, adaptor signatures on a spend proof) are open questions in the transaction spec and the conversion document.
+No new primitive is introduced to "bridge the gap". The provisional `u128` range proof is two 64-bit limbs ([ADR 0008](adr/0008-two-limb-range-proofs.md)); the prover is not linked. Adaptor signatures on a spend proof stay an open question in the conversion document.
 
 ## 5. Supply, without putting a peg in the node
 
@@ -166,7 +166,7 @@ This is design only. The chain does not enforce it, and this repository does not
 
 ## 8. Workspace shape
 
-The Cargo workspace (`scs-node`, `scs-crypto`, `scs-wallet`, formatting, lint, tests, and `cargo-deny`) is in the tree. Crate notices are [`NOTICE`](../NOTICE) and [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md). The notice for protocol structure reused in these documents is [ATTRIBUTION.md](ATTRIBUTION.md). Amounts in `scs-crypto` are already a `u128` with 15 decimal places. The range-proof width for those amounts is still open. The tail rate is not a crate constant yet; the decided value is ADR 0005.
+The Cargo workspace (`scs-node`, `scs-crypto`, `scs-wallet`, formatting, lint, tests, and `cargo-deny`) is in the tree. Crate notices are [`NOTICE`](../NOTICE) and [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md). The notice for protocol structure reused in these documents is [ATTRIBUTION.md](ATTRIBUTION.md). Amounts in `scs-crypto` are already a `u128` with 15 decimal places. The provisional range proof is two 64-bit limbs ([ADR 0008](adr/0008-two-limb-range-proofs.md)). The prover is not linked. The tail rate is not a crate constant yet; the decided value is ADR 0005.
 
 ## 9. Out of scope
 

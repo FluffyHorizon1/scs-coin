@@ -12,11 +12,12 @@ The code is a Cargo workspace on the stable toolchain pinned in `rust-toolchain.
 | `crates/scs-emission` | Integer emission schedule and the testnet genesis record. No floating point. |
 | `crates/scs-node` | Placeholder for the node. No consensus logic. |
 | `crates/scs-wallet` | Placeholder for the wallet. No key logic. |
-| `deny.toml` | Licence allow-list, RustSec advisories, bans, and source policy. |
+| `deny.toml` | Licence allow-list, RustSec advisories, bans, and source policy. The advisory ignore list is empty. |
+| `.gitleaks.toml` | Secret scan. Default rules, plus an allowlist for the testnet placeholder treasury fixture. |
 | `THIRD_PARTY_LICENSES.md` | Dependency licences and the monero-oxide evaluation. |
 | `SECURITY.md` | Testnet-only security note. |
 
-Amounts in `scs-crypto` are a `u128` newtype with 15 decimal places and checked arithmetic. The bit width of the range proof for those amounts is pending TECH-INPUT v4.
+Amounts in `scs-crypto` are a `u128` newtype with 15 decimal places and checked arithmetic. The provisional range proof splits each amount into two 64-bit limbs ([ADR 0008](docs/adr/0008-two-limb-range-proofs.md)). The prover is not linked.
 
 ## Specs
 
@@ -38,7 +39,7 @@ cargo test --workspace
 
 ## Run the same checks as CI
 
-CI is `.github/workflows/ci.yml`. It runs formatting, clippy with warnings denied, tests, and `cargo deny check` (licences, bans, sources, and the RustSec advisory database that `cargo-audit` also uses).
+CI is `.github/workflows/ci.yml`. It runs formatting, clippy with warnings denied, tests, `cargo deny check` (licences, bans, sources, and the RustSec advisory database that `cargo-audit` also uses), and a gitleaks secret scan. Every action is pinned to a commit SHA. What is in force, and what is only planned, is [docs/supply-chain.md](docs/supply-chain.md).
 
 ```bash
 cargo fmt --all -- --check
@@ -46,9 +47,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo install cargo-deny --locked --version 0.22.2
 cargo deny check
+gitleaks detect --source . --config .gitleaks.toml --redact
 ```
 
-`cargo deny check` fails when a dependency's licence cannot be satisfied from the allow-list in `deny.toml` (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-DFS-2016, Unicode-3.0, Zlib, CC0-1.0). GPL, AGPL, and LGPL are not on that list.
+`cargo deny check` fails when a dependency's licence cannot be satisfied from the allow-list in `deny.toml` (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-DFS-2016, Unicode-3.0, Zlib, CC0-1.0). GPL, AGPL, and LGPL are not on that list. It also fails if a dependency pulls RUSTSEC-2026-0387 or RUSTSEC-2026-0620. Those advisories are not ignored.
+
+The gitleaks command needs the `gitleaks` binary (CI uses 8.30.1). `.gitleaks.toml` keeps the default rules and allowlists only the testnet placeholder treasury fixture.
 
 ## Documentation
 

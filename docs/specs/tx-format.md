@@ -3,7 +3,7 @@
 **Design only. Not legal advice.** Private testnet and local use only. No mainnet, no token issuance, no public release, no live funds, and no real banking integration.
 
 - Status: M1 specification. Version 1 of the format.
-- Sources: TECH-INPUT v4 §2.1 (transaction row) and §6 (swap-ready fields). Decisions: [ADR 0002](../adr/0002-fully-private.md), [ADR 0003](../adr/0003-no-hard-peg.md), [ADR 0004](../adr/0004-emission-target-and-premine.md), [ADR 0005](../adr/0005-tail-emission.md), [ADR 0006](../adr/0006-fifteen-decimals-u128.md).
+- Sources: TECH-INPUT v4 §2.1 (transaction row) and §6 (swap-ready fields). Decisions: [ADR 0002](../adr/0002-fully-private.md), [ADR 0003](../adr/0003-no-hard-peg.md), [ADR 0004](../adr/0004-emission-target-and-premine.md), [ADR 0005](../adr/0005-tail-emission.md), [ADR 0006](../adr/0006-fifteen-decimals-u128.md), [ADR 0008](../adr/0008-two-limb-range-proofs.md) (provisional).
 - Attribution: the prefix / witness split, key images, Pedersen commitments, stealth outputs, CLSAG, Bulletproofs+, and the `extra` concept follow published Monero designs. The BSD-3-Clause notice is [ATTRIBUTION.md](../ATTRIBUTION.md). The byte codec below is SCS's fixed-width layout, not Monero's portable-storage codec, and SCS transaction bytes are not Monero transaction bytes.
 
 The proof-of-work subsidy, including the tail of 0.3 coins per block, is decided in [ADR 0005](../adr/0005-tail-emission.md). It is not pending. Coinbase maturity, the fee step, the minimum relay fee, ring size, and the block-version timeline remain open for [#5](https://github.com/FluffyHorizon1/scs-coin/issues/5). This spec does not restate superseded v3 figures (12 decimal places, `u64` amounts, a hard 18,000,000 cap, a zero terminal subsidy, or a 0.6-coin tail).
@@ -29,7 +29,7 @@ The bodies of #4 and #5 still describe a v3 chain: 12 decimal places, amounts th
 |---|---|---|
 | Amount width | `u128` atomic units, 15 decimal places | `u64` amounts, 12 decimal places |
 | Supply bound | Per-block subsidy equals `reward(height)` in ADR 0005, including the 0.3-coin tail from block 4,134,241 | `issued <= 18_000_000` as a consensus cap |
-| Range proof | Must cover the amount domain; construction is an open question (§8) | Assume a 64-bit proof is enough because totals use `u128` |
+| Range proof | Two 64-bit limbs, one aggregated Bulletproofs+ ([ADR 0008](../adr/0008-two-limb-range-proofs.md), provisional). The prover is not linked (§8) | Assume a single 64-bit proof is enough because totals use `u128` |
 
 If #4 adopts a formula this layout cannot encode (it can encode any `u128` reward), that is a conflict to flag on #4, not a reason to narrow the type.
 
@@ -217,9 +217,9 @@ A 64-bit Bulletproofs+ proves `v ∈ [0, 2^64)`. At 15 decimal places, `2^64 - 1
 |---|---|---|---|---|
 | A. Cap outputs | 1 | Consensus rule: each confidential output is `< 2^64` atomic units. Large values split across outputs. Proofs stay the audited 64-bit aggregate. | Proof size unchanged from a 64-bit aggregate. The 1,600,000 treasury needs on the order of ninety outputs, which **exceeds the 16-output cap**. So a treasury move would be many transactions, with a distinctive shape. | Fingerprints the treasury. Fights the output cap. |
 | B. Native 128-bit | 2 | Generalise the prover and verifier to `n = 128`. | Larger proof and roughly twice the multi-exponentiation (design-input estimate; benchmark in M2). | New proof code. The audited Monero and `monero-oxide` provers are 64-bit. New code is a new audit, which [ADR 0001](../adr/0001-from-scratch-rust.md) forbids us to skip. |
-| C. Two limbs | 3 | `v = v_lo + 2^64 · v_hi`, commit `C = C_lo + 2^64 · C_hi`, blinding split the same way, and prove both limbs with one aggregated **64-bit** Bulletproofs+. | Same size class as B. The limb-combination check is a small extra equation. | Reuses the audited 64-bit prover. The new code is the combination check, which still needs review, but it is not a new range proof. **This is the Tech Lead's recommendation in TECH-INPUT §2A.7. This spec does not adopt it.** |
+| C. Two limbs | 3 | `v = v_lo + 2^64 · v_hi`, commit `C = C_lo + 2^64 · C_hi`, blinding split the same way, and prove both limbs with one aggregated **64-bit** Bulletproofs+. | Same size class as B. The limb-combination check is a small extra equation. | Reuses the audited 64-bit prover. The new code is the combination check, which still needs review, but it is not a new range proof. **Provisionally accepted in [ADR 0008](../adr/0008-two-limb-range-proofs.md) (CTO, 29 Nov 2026), flagged for external audit.** |
 
-**No kind is the default.** A node must refuse a confidential output until a follow-up, reviewed with #2, sets `range_proof_kind` for the testnet. Shipping kind 1 because it is the only crate on hand would make the genesis output unspendable as a single output and would hide that fact behind a wallet workaround. Kind 2 or 3 must not be implemented by rewriting the prover in SCS code.
+Kind **3** is the provisional rule. A node must still refuse a confidential output until an advisory-clean 64-bit prover is linked and the limb-combination check is in the verifier. That follow-up is [#2](https://github.com/FluffyHorizon1/scs-coin/issues/2). `scs-crypto` has the integer split only. Shipping kind 1 because it is the only crate on hand would make the genesis output unspendable as a single output and would hide that fact behind a wallet workaround. Kind 2, and kind 3's prover, must not be implemented by rewriting the prover in SCS code.
 
 Public coinbase and burn outputs do not wait on this question: their amounts are opened in cleartext (§9, §10).
 
@@ -344,7 +344,7 @@ A version-1 standard transaction is valid only if all of the following hold.
 
 | Question | Why it is open | Where it closes |
 |---|---|---|
-| Which `range_proof_kind` (A, B, or C in §8.3) | 64-bit proofs cannot cover 15-decimal amounts of realistic size. C is recommended, not adopted. | #2 plus a written confirmation. Not a silent crate default. |
+| External audit of `range_proof_kind` 3, and the prover | Kind 3 is provisionally accepted ([ADR 0008](../adr/0008-two-limb-range-proofs.md)). The limb-combination argument is not audited. `monero-bulletproofs` 0.1.0 still pulls RUSTSEC-2026-0387 and RUSTSEC-2026-0620. | ADR 0008. #2 links a release that clears both advisories. Not an in-house prover. |
 | `RING_SIZE` | Fixed size is required; the integer is not decided. 16 is Monero's published size and is only a candidate. | #5, **pending TECH-INPUT v4** |
 | `FEE_STEP`, relay minimum, per-output weight, stable swap-fee floor | Policy numbers. A copied Monero fee would be wrong at 15 decimals. | #5 |
 | Coinbase maturity | Design input proposes Monero's published window and does not record an acceptance. | #5 |

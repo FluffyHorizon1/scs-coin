@@ -130,4 +130,4 @@ cargo run -p scs-emission --example emit_vectors > research/emission-vectors.txt
 
 ## Range proofs
 
-Fifteen decimals do not fit a 64-bit range. TECH-INPUT v4 §2A.7 recommends two 64-bit limbs (option C). This crate does not implement proofs. It only fixes the amount width the proofs have to cover.
+Fifteen decimals do not fit a 64-bit range. [ADR 0008](../adr/0008-two-limb-range-proofs.md) provisionally accepts two 64-bit limbs (TECH-INPUT v4 §2A.7 option C). This crate does not implement proofs. It only fixes the amount width the proofs have to cover.
