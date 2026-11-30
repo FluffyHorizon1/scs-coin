@@ -1,0 +1,15 @@
+title = "SCS Coin"
+
+# Default rules stay on. This file does not replace them and does not
+# ignore a path. A finding is skipped only when the captured secret
+# contains one of the fixture markers below.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Clearly fake testnet fixtures. A real secret that does not contain these markers still fails the scan."
+regexTarget = "secret"
+regexes = [
+    '''TESTNET-PLACEHOLDER-NOT-A-KEY!!!''',
+    '''FAKEKEY!''',
+]

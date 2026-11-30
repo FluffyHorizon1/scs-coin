@@ -18,13 +18,15 @@
 //! [`Amount`] is a `u128` count of atomic units with 15 decimal places
 //! (1 coin = 10^15 atomic units). A `u64` cannot hold a realistic total at
 //! that scale. Checked arithmetic returns [`Option`] on overflow.
+//! [`Amount::split_limbs`](Amount::split_limbs) splits one amount into two
+//! 64-bit limbs. That split is integer arithmetic, not a proof.
 //!
 //! # Range proofs and CLSAG
 //!
-//! The bit width used to range-proof an [`Amount`] is pending TECH-INPUT v4
-//! §2A.7 (64-bit cap, native 128-bit Bulletproofs+, or two 64-bit limbs).
-//! [`range_proof::AmountRangeProof`] is uninhabited until that choice is
-//! confirmed.
+//! The provisional range proof for an [`Amount`] is one aggregated 64-bit
+//! Bulletproofs+ over both limbs (ADR 0008). [`range_proof::AmountRangeProof`]
+//! is uninhabited until that prover is linked. This crate does not implement
+//! Bulletproofs+ and does not fork `monero-oxide`.
 //!
 //! `monero-clsag` and `monero-bulletproofs` 0.1.0 are MIT, and they passed
 //! the licence allow-list. They are not dependencies: that release line pulls
@@ -41,6 +43,7 @@ pub mod clsag;
 pub mod hash;
 pub mod hash_to_point;
 pub mod key;
+pub mod limbs;
 pub mod range_proof;
 
 pub use amount::{Amount, ATOMIC_PER_COIN, DECIMALS};
@@ -48,6 +51,7 @@ pub use clsag::{verify as verify_clsag, ClsagError, ClsagSignature};
 pub use hash::{blake2b_512, domain_separated_sha3_256, sha3_256};
 pub use hash_to_point::{hash_to_ristretto, ristretto_from_uniform_bytes};
 pub use key::{PublicKey, SecretKey, Signature};
+pub use limbs::{amounts_balance, limbs_balance, AmountLimbs, LIMB_BASE};
 pub use range_proof::{
     amount_range_proof, prove_bulletproofs_plus, AmountRangeProof, AmountRangeProofError,
     BulletproofsPlus, BulletproofsPlusError,

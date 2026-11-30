@@ -38,6 +38,6 @@ Versions below are the ones resolved in `Cargo.lock`. Each crate's own
 | RandomX | — | BSD-3-Clause | Not linked. A later milestone that borrows it must retain the tevador/RandomX BSD-3-Clause notice. |
 | `xmr-btc-swap`, eigenwallet | — | GPL-3.0 | Design references only. No code is copied. The licence allow-list rejects GPL-3.0. |
 
-CLSAG and 64-bit Bulletproofs+ are typed placeholders in `scs-crypto` until a release clears both advisories. The range-proof bit width for a 15-decimal `u128` amount is separately pending TECH-INPUT v4 §2A.7; this repository does not implement a 128-bit proof or a two-limb composition.
+CLSAG and 64-bit Bulletproofs+ are typed placeholders in `scs-crypto` until a release clears both advisories. [ADR 0008](docs/adr/0008-two-limb-range-proofs.md) provisionally range-proofs a 15-decimal `u128` as two 64-bit limbs under one aggregated 64-bit Bulletproofs+. `scs-crypto` implements the integer split and the carry-aware balance check only. It does not implement Bulletproofs+, it does not implement a native 128-bit proof, and it does not fork `monero-oxide`.
 
 The `multisig` feature of `monero-clsag` (FROSTLASS) was not enabled during the evaluation. A separate FROSTLASS audit folder exists upstream and was not taken as a dependency.

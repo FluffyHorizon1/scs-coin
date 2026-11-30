@@ -1,27 +1,31 @@
 //! Range proofs.
 //!
-//! [`AmountRangeProof`] is uninhabited because the bit width for an
-//! [`Amount`](crate::Amount) is pending TECH-INPUT v4 §2A.7 (64-bit cap,
-//! native 128-bit Bulletproofs+, or two 64-bit limbs). This module does not
-//! implement any of those options.
+//! An [`Amount`](crate::Amount) is proved as two 64-bit limbs
+//! ([`Amount::split_limbs`](crate::Amount::split_limbs)), under one aggregated
+//! Bulletproofs+ proof. That construction is provisional (ADR 0008). This
+//! module does not implement it. The integer split and the carry-aware
+//! balance check live in [`crate::limbs`].
 //!
-//! [`BulletproofsPlus`] is also uninhabited. `monero-bulletproofs` 0.1.0 is
-//! the MIT Bulletproofs+ implementation that proves `u64` amounts in
-//! `[0, 2^64)`, and it passed the licence allow-list, but it is not suitable
-//! to depend on yet: it pulls `curve25519-dalek` ^4 (RUSTSEC-2026-0620 on
-//! x86_64, patched in >= 5.1.0) and, through `monero-ed25519`, `crypto-bigint`
-//! ^0.5 (RUSTSEC-2026-0387, patched in >= 0.7.6).
+//! [`BulletproofsPlus`] is uninhabited. `monero-bulletproofs` 0.1.0 is the
+//! MIT Bulletproofs+ implementation that proves `u64` values in `[0, 2^64)`,
+//! and it passed the licence allow-list, but it is not suitable to depend on
+//! yet: it pulls `curve25519-dalek` ^4 (RUSTSEC-2026-0620 on x86_64, patched
+//! in >= 5.1.0) and, through `monero-ed25519`, `crypto-bigint` ^0.5
+//! (RUSTSEC-2026-0387, patched in >= 0.7.6). We are tracking `monero-oxide`
+//! for a release that clears both advisories. This crate does not fork that
+//! tree and does not implement Bulletproofs+.
 //!
 //! TODO: wrap `Bulletproof::prove_plus` and `Bulletproof::verify` when a
-//! release clears those advisories, still only for `u64` values, until the
-//! amount bit width is confirmed.
+//! release clears those advisories, and call it on both limbs of each
+//! amount.
 
 use crate::Amount;
 
-/// A Bulletproofs+ proof over `u64` amounts.
+/// A Bulletproofs+ proof over `u64` values.
 ///
 /// Uninhabited until an advisory-clean `monero-bulletproofs` can be wrapped.
-/// Even then, this is not the range proof for [`Amount`](crate::Amount).
+/// An [`Amount`](crate::Amount) proof is this proof, aggregated over both
+/// limbs. The wrapper still does not produce one.
 #[derive(Debug)]
 pub enum BulletproofsPlus {}
 
@@ -41,25 +45,35 @@ pub fn prove_bulletproofs_plus(amounts: &[u64]) -> Result<BulletproofsPlus, Bull
     Err(BulletproofsPlusError::DependencyAdvisories)
 }
 
-/// Why an [`Amount`] range proof cannot be produced yet.
+/// Why an [`Amount`] range proof was not produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmountRangeProofError {
-    /// TECH-INPUT v4 §2A.7 has not been confirmed, so no bit width is selected.
-    BitWidthPending,
+    /// The two-limb construction is accepted, but the 64-bit Bulletproofs+
+    /// prover is not linked. `monero-bulletproofs` 0.1.0 still pulls
+    /// RUSTSEC-2026-0387 and RUSTSEC-2026-0620.
+    ProverNotLinked,
 }
 
 /// Range proof for an [`Amount`].
 ///
-/// Uninhabited until the bit width in TECH-INPUT v4 §2A.7 is confirmed.
+/// Uninhabited until an advisory-clean 64-bit Bulletproofs+ prover can be
+/// wrapped over both limbs.
 #[derive(Debug)]
 pub enum AmountRangeProof {}
 
 /// Placeholder for an [`Amount`] range proof.
 ///
-/// Always returns [`AmountRangeProofError::BitWidthPending`].
+/// Splits `amount` into two 64-bit limbs and would pass both to one
+/// aggregated Bulletproofs+. Always returns
+/// [`AmountRangeProofError::ProverNotLinked`].
 pub fn amount_range_proof(amount: Amount) -> Result<AmountRangeProof, AmountRangeProofError> {
-    let _ = amount;
-    Err(AmountRangeProofError::BitWidthPending)
+    let limbs = amount.split_limbs();
+    match prove_bulletproofs_plus(&[limbs.lo, limbs.hi]) {
+        Ok(proof) => match proof {},
+        Err(BulletproofsPlusError::DependencyAdvisories) => {
+            Err(AmountRangeProofError::ProverNotLinked)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -78,11 +92,16 @@ mod tests {
     }
 
     #[test]
-    fn amount_range_proof_stays_pending() {
-        let premine = Amount::from_coins(1_600_000).expect("premine");
+    fn amount_range_proof_stays_unlinked() {
+        let supply = Amount::from_coins(18_000_000).expect("18_000_000 coins");
+        let limbs = supply.split_limbs();
         assert_eq!(
-            amount_range_proof(premine).expect_err("pending"),
-            AmountRangeProofError::BitWidthPending
+            u128::from(limbs.lo) + (u128::from(limbs.hi) << 64),
+            supply.atomic()
+        );
+        assert_eq!(
+            amount_range_proof(supply).expect_err("unlinked"),
+            AmountRangeProofError::ProverNotLinked
         );
     }
 }

@@ -82,7 +82,7 @@ Trivial difficulty (the easiest target above) is acceptable on the private testn
 
 Genesis is the exception: one public 1,600,000 output and no PoW subsidy. Details are in [genesis-premine.md](genesis-premine.md).
 
-Amount range proofs at 15 decimals follow TECH-INPUT v4 §2A.7 option C (two 64-bit limbs aggregated in one 64-bit Bulletproofs+). That proof construction is outside this spec; the amount width it has to cover is the `u128` defined by the emission crate.
+Amount range proofs at 15 decimals follow TECH-INPUT v4 §2A.7 option C (two 64-bit limbs aggregated in one 64-bit Bulletproofs+), provisionally accepted in [ADR 0008](../adr/0008-two-limb-range-proofs.md). That proof is outside this spec; the amount width it has to cover is the `u128` defined by the emission crate. The prover is not linked.
 
 ## Network identifiers
 

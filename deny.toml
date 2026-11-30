@@ -12,6 +12,10 @@ no-default-features = false
 [advisories]
 version = 2
 yanked = "deny"
+# Empty on purpose. Do not ignore RUSTSEC-2026-0387 (`crypto-bigint` before
+# 0.7.6) or RUSTSEC-2026-0620 (`curve25519-dalek` 4.x on x86_64, patched in
+# >= 5.1.0). A dependency that pulls either affected release must fail
+# `cargo deny check`.
 ignore = []
 
 [licenses]

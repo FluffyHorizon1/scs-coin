@@ -4,9 +4,9 @@
 //! units, stored in a [`u128`]. At 15 decimals, `u64::MAX` atomic units are
 //! about 18,446.74 coins, so totals and large outputs do not fit in a `u64`.
 //!
-//! The bit width of the range proof that will cover an [`Amount`] is pending
-//! TECH-INPUT v4 §2A.7. This type does not select that width. See
-//! [`crate::range_proof`].
+//! The provisional range proof splits each amount into two 64-bit limbs
+//! ([`crate::limbs`]) and proves both with one aggregated Bulletproofs+.
+//! The prover is not linked. See [`crate::range_proof`].
 
 use core::fmt;
 
