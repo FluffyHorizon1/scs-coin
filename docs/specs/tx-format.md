@@ -64,10 +64,10 @@ C = r·G + v·H
 The balance a verifier checks for a standard transaction is an explicit consensus predicate, not an implicit side effect of CLSAG:
 
 ```text
-sum(pseudo_out) - sum(C_out) - fee·H  =  r_net·G
+sum(pseudo_out) = sum(C_out) + fee·H
 ```
 
-`pseudo_out` is on the ring input (§6.1). `C_out` is the combined output commitment. `fee` is the public `u128` in the prefix. `r_net` is the scalar the spend authorisation shows, together with the real spend key. CLSAG is still a placeholder. The group equation is implemented as `group_balance_holds` and does not depend on that placeholder. No output amount is negative, and no amount wraps the field, because of the range proof (§8) and the output cap.
+`pseudo_out` is on the ring input (§6.1). `C_out` is the combined output commitment. `fee` is the public `u128` in the prefix. The sender chooses the pseudo-out blindings so they cancel the output blindings. There is no net blinding on the wire, and CLSAG does not reveal one. The equation is `group_balance_holds`. No output amount is negative, and no amount wraps the field, because of the range proof (§8) and the output cap.
 
 At most **8** confidential outputs per transaction. Monero's audited Bulletproofs+ aggregates at most 16 values. Two limbs per output is 16 values at 8 outputs ([ADR 0008](../adr/0008-two-limb-range-proofs.md)). A verifier rejects a transaction over the cap before it verifies proofs. Eight full-width `u128` amounts sum to less than `2^131`, far under the subgroup order (about `2^252`).
 
@@ -142,7 +142,7 @@ offsets = offset:u64 × ring_size
 - The first `offset` is an absolute output index. Each later offset is a delta strictly greater than zero. Reconstructed indexes are strictly increasing. Duplicate members are invalid. Indexes that do not exist are invalid. Relative offsets follow Monero's published ring-member encoding; the BSD-3-Clause notice is in [ATTRIBUTION.md](../ATTRIBUTION.md).
 - The one-time key and the commitment are loaded from chain state. They are not repeated in the input. Repeating them would let the two copies disagree.
 
-The CLSAG signature for this input is **not** here. It is in the witness (§7). The message it signs is `txid`.
+The CLSAG signature for this input is **not** here. It is in the witness (§7). The message it signs is `txid || H(range_proof_blob)` (§11). It is not `witness_id`.
 
 ### 6.2 Coinbase input (`input_type = 3`)
 
@@ -170,7 +170,7 @@ clsag_len    = u32
 clsag_blob   = bytes[clsag_len]
 ```
 
-`clsag_blob` is the concatenation, in input order, of one canonical CLSAG encoding per ring input, as produced by the crate. Consensus checks the count, then calls the crate's verifier on each slice with message `txid || witness_id` (§11). A blob the crate rejects, including a non-canonical scalar, is an invalid transaction. This spec does not restate the scalar layout; the crate's documented encoding is the encoding. Pin the crate version in #2 and cite it here when it is pinned.
+`clsag_blob` is the concatenation, in input order, of one canonical CLSAG encoding per ring input, as produced by the crate. Consensus checks the count, then calls the crate's verifier on each slice with the message in §11: `txid` concatenated with a domain-separated hash of `range_proof_blob`. The witness, and therefore `clsag_blob`, is not part of that message. A blob the crate rejects, including a non-canonical scalar, is an invalid transaction. This spec does not restate the scalar layout; the crate's documented encoding is the encoding. Pin the crate version in #2 and cite it here when it is pinned.
 
 ### Later: FCMP++
 
@@ -241,10 +241,12 @@ A node cannot decrypt `enc_amount`. Consensus checks that the field is 16 bytes 
 | `amount` | 6 | Monero 8-byte ecdh prefix, tested, not the version-1 mask |
 | `commitment_mask` | 15 | Monero `genCommitmentMask`, tested, not the version-1 blinding |
 | `SubAddr` plus NUL | 8 | Monero subaddress scalar |
-| `scs-coin/amount/v1` | 17 | Version-1 16-byte mask |
-| `scs-coin/amount-blinding/v1` | 26 | Version-1 combined blinding |
+| `scs-coin/amount/v1` | 18 | Version-1 16-byte mask |
+| `scs-coin/amount-blinding/v1` | 27 | Version-1 combined blinding |
 | `scs-coin/txid/v1` | 16 | Transaction id, BLAKE2b-256 |
-| `scs-coin/witness/v1` | 19 | Witness id |
+| `scs-coin/witness/v1` | 19 | Witness id, for the block leaf only |
+| `scs-coin/range-proof/v1` | 23 | Hash of `range_proof_blob` inside the CLSAG message |
+| `scs-coin/clsag-msg/v1` | 21 | CLSAG message over `txid` and that hash |
 | `scs-coin/leaf/v1` | 16 | Block leaf |
 | `scs-coin/burn/v1` | 16 | Burn point domain. The point is not computed in this crate |
 | `scs-coin/domain-sep/v1` | 22 | Frame inside `domain_separated_sha3_256`, not the amount path |
@@ -335,8 +337,16 @@ BLAKE2b-256 is unkeyed, 32-byte digest, RFC 7693. It is a standard hash, not a n
 
 Consequences:
 
-- The spend signature's message is `txid || witness_id`. A third party who changes the prefix invalidates the signature. A third party who swaps the range proof changes `witness_id` and invalidates the signature as well. The block leaf still binds both ids (§11, the leaf preimage below). That is the binding Monero gets by hashing the range proof into the signed message. It is intentional.
-- A third party who changes the witness either fails verification or, if a second valid witness existed, still leaves `txid` the same. Canonical scalar checks from the audited crate are required so a malleable second witness is rejected where the scheme allows one.
+- The spend signature's message is `clsag_message` below. It is `txid` plus a hash of the range-proof blob. It is not `witness_id`. `witness_id` hashes the whole witness, and the witness contains `clsag_blob`, so a signature over `witness_id` would commit to itself and could not be produced.
+- A third party who changes the prefix changes `txid` and invalidates the signature. A third party who changes the range-proof blob changes the message and invalidates the signature. A third party who changes a CLSAG byte does not change `txid` or the range-proof hash. The block leaf still binds `witness_id`, so the included signature bytes cannot be swapped after the block commits to the leaf.
+- Canonical scalar checks from the audited crate are required so a malleable second witness is rejected where the scheme allows one.
+
+```text
+range_binding = BLAKE2b-256( utf8("scs-coin/range-proof/v1") || 0x00 || range_proof_blob )
+clsag_message = BLAKE2b-256( utf8("scs-coin/clsag-msg/v1") || 0x00 || txid || range_binding )
+```
+
+A burn has no range proof. Its `range_proof_blob` is empty, so `range_binding` is still defined and still excludes `clsag_blob`. `scs-crypto` computes this as `clsag_message`. The same `0x00` framing as `txid` is used so these hashes are not the length-prefixed SHA3 frame.
 - Pre-signed refunds **must** reference `txid`, never `witness_id`.
 - The block's commitment to a transaction binds both, so a witness cannot be swapped after inclusion while the header still checks out. The leaf is `BLAKE2b-256( utf8("scs-coin/leaf/v1") || 0x00 || txid || witness_id )`. The rest of the block header and the Merkle construction are #5. This spec only requires that whatever #5 defines, the leaf preimage includes both ids. Flag that dependency; do not invent the header here.
 
@@ -353,8 +363,8 @@ Tags in one transaction are unique and stored in ascending tag order. Unknown ta
 | Tag | Name | Value | Rule |
 |---|---|---|---|
 | `0x01` | Transaction public key | 32-byte point | Required on standard and coinbase. One key. Additional recipients use `0x02`, not a second `0x01`. |
-| `0x02` | Additional transaction public keys | `count:u8 \|\| point × count`, `count ≥ 1` | Optional. Carrot may need these; the pinned spec wins if it uses a different channel. |
-| `0x10` | Encrypted payment id | 8 bytes | Optional. A cleartext payment id is forbidden. Prefer subaddresses, as in the published Carrot / Monero direction, over payment ids. |
+| `0x02` | Additional transaction public keys | `count:u8 \|\| point × count`, `count ≥ 1` | Optional. A second recipient uses this tag, as Monero does for additional transaction public keys. Version 1 is classic RingCT ([ADR 0009](../adr/0009-v1-classic-ringct.md)). Carrot does not define this tag. |
+| `0x10` | Encrypted payment id | 8 bytes | Optional. A cleartext payment id is forbidden. Prefer subaddresses, as Monero does, over payment ids. |
 | `0x20` | Swap adaptor hint | reserved | Invalid in version 1. Layout in §14. |
 | `0x30` | Burn tag | 32 bytes | Required on burns, forbidden otherwise. Input to the unspendable hash-to-point. |
 
@@ -403,8 +413,9 @@ A version-1 standard transaction is valid only if all of the following hold.
 - `extra` canonical, with tag `0x01` present.
 - The group balance in §4 holds. CLSAG, when linked, shows each input matches its `pseudo_out`. The balance check does not wait on that link.
 - `enc_amount` is 16 bytes. Consensus does not decrypt it.
-- Each ring input carries a `pseudo_out`. `group_balance_holds` accepts `sum(pseudo_out) = sum(C) + fee·H + r_net·G`.
-- Each confidential output carries `C_lo` and `C_hi`, and `C = C_lo + 2^64·C_hi`. All of those points pass `validate_tx_point`.
+- Each ring input carries a `pseudo_out`. `group_balance_holds` accepts `sum(pseudo_out) = sum(C) + fee·H`.
+- `one_time_key`, `commitment`, `C_lo`, `C_hi`, `pseudo_out`, `key_image`, and every transaction public key pass `validate_tx_point` (canonical ed25519, prime-order subgroup, not the identity).
+- Each confidential output carries `C_lo` and `C_hi`, and `C = C_lo + 2^64·C_hi`.
 - At most 8 confidential outputs. `range_proof_kind = 3` ([ADR 0008](../adr/0008-two-limb-range-proofs.md)), and the crate accepts the blob. Until that prover is linked, a node rejects the transaction.
 - Encodings are canonical, and the byte string is fully consumed.
 

@@ -46,8 +46,11 @@ pub fn derivation_to_scalar(derivation: &[u8; 32], output_index: u64) -> Scalar 
 }
 
 fn decompress(bytes: &[u8; 32]) -> Result<EdwardsPoint, PointError> {
+    // Canonical y, matching the transaction-point rule. Torsion is still
+    // accepted here so a caller can add a scalar to a point the test vectors
+    // use; consensus uses `validate_tx_point`.
     CompressedEdwardsY(*bytes)
-        .decompress()
+        .decompress_rfc8032()
         .ok_or(PointError::NotCanonical)
 }
 
@@ -190,6 +193,8 @@ mod tests {
         let major_zero = subaddress_scalar(&view, 0, 0);
         let major_one = subaddress_scalar(&view, 1, 0);
         assert_ne!(major_zero.to_bytes(), major_one.to_bytes());
+        assert_eq!(crate::domains::MONERO_SUBADDRESS, b"SubAddr\0");
+        assert_eq!(crate::domains::MONERO_SUBADDRESS.len(), 8);
     }
 
     #[test]

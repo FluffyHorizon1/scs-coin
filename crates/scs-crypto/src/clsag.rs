@@ -14,6 +14,35 @@
 //!
 //! TODO: wrap `monero_clsag::Clsag::verify` when a release clears both
 //! advisories. This module does not implement CLSAG.
+//!
+//! The message a later wrapper verifies is [`clsag_message`]: `txid` and a
+//! domain-separated hash of the range-proof blob. It does not include the
+//! CLSAG bytes. `witness_id` covers the whole witness and is only for the
+//! block leaf.
+
+use crate::domains::{CLSAG_MSG, RANGE_PROOF};
+use crate::hash::blake2b_256;
+
+fn domain_blake2b_256(domain: &[u8], message: &[u8]) -> [u8; 32] {
+    let mut input = Vec::with_capacity(domain.len() + 1 + message.len());
+    input.extend_from_slice(domain);
+    input.push(0x00);
+    input.extend_from_slice(message);
+    blake2b_256(&input)
+}
+
+/// Message hash CLSAG signs: `H("scs-coin/clsag-msg/v1" || txid || range_binding)`.
+///
+/// `range_binding` is `H("scs-coin/range-proof/v1" || range_proof_blob)`.
+/// A burn has an empty blob. The witness, including `clsag_blob`, is not an input.
+#[must_use]
+pub fn clsag_message(txid: &[u8; 32], range_proof_blob: &[u8]) -> [u8; 32] {
+    let range_binding = domain_blake2b_256(RANGE_PROOF, range_proof_blob);
+    let mut body = [0u8; 64];
+    body[..32].copy_from_slice(txid);
+    body[32..].copy_from_slice(&range_binding);
+    domain_blake2b_256(CLSAG_MSG, &body)
+}
 
 /// A CLSAG signature. Uninhabited until an advisory-clean release is wrapped.
 #[derive(Debug)]
@@ -28,10 +57,7 @@ pub enum ClsagError {
 
 /// Placeholder for CLSAG verification.
 ///
-/// The byte layout matches the upstream verifier's inputs (a ring of
-/// spend-key and commitment points, a key image, a pseudo-output, and a
-/// 32-byte message hash) so a later wrapper can keep this shape. No signature
-/// is checked.
+/// `message_hash` is [`clsag_message`]. No signature is checked.
 pub fn verify(
     _ring: &[[[u8; 32]; 2]],
     _key_image: &[u8; 32],
@@ -43,7 +69,7 @@ pub fn verify(
 
 #[cfg(test)]
 mod tests {
-    use super::{verify, ClsagError};
+    use super::{clsag_message, verify, ClsagError};
 
     #[test]
     fn clsag_stays_unwired_while_advisories_stand() {
@@ -53,5 +79,16 @@ mod tests {
             verify(&ring, &point, &point, &point).expect_err("clsag"),
             ClsagError::DependencyAdvisories
         );
+    }
+
+    #[test]
+    fn clsag_message_binds_the_range_proof_and_not_a_signature_byte() {
+        let txid = [9u8; 32];
+        let proof = b"range-proof-bytes";
+        let message = clsag_message(&txid, proof);
+        assert_ne!(message, clsag_message(&txid, b""));
+        assert_ne!(message, clsag_message(&[8u8; 32], proof));
+        // A signature byte is not an input. Two calls with the same proof match.
+        assert_eq!(message, clsag_message(&txid, proof));
     }
 }

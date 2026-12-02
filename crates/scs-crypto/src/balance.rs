@@ -1,6 +1,6 @@
 //! Consensus balance on combined commitments, and the limb relation.
 //!
-//! `sum(pseudo_out) = sum(C_out) + fee·H + r_net·G`.
+//! `sum(pseudo_out) = sum(C_out) + fee·H`.
 //! Each confidential output also satisfies `C = C_lo + 2^64·C_hi`.
 //! Both are group equations on ed25519. They are not a range proof.
 
@@ -38,20 +38,22 @@ pub fn commit(blinding: &Scalar, atomic: u128, h_gen: &EdwardsPoint) -> EdwardsP
     EdwardsPoint::mul_base(blinding) + (h_gen * amount_scalar(atomic))
 }
 
-/// Whether `sum(pseudo) = sum(outputs) + fee·H + r_net·G`.
+/// Whether `sum(pseudo_out) = sum(outputs) + fee·H`.
+///
+/// The sender chooses the pseudo-out blindings so they cancel the output
+/// blindings. No net blinding is on the wire.
 #[must_use]
 pub fn group_balance_holds(
     pseudo_outs: &[EdwardsPoint],
     outputs: &[EdwardsPoint],
     fee: u128,
-    r_net: &Scalar,
     h_gen: &EdwardsPoint,
 ) -> bool {
     let mut left = EdwardsPoint::mul_base(&Scalar::from_bytes_mod_order([0u8; 32]));
     for point in pseudo_outs {
         left += point;
     }
-    let mut right = EdwardsPoint::mul_base(r_net) + (h_gen * amount_scalar(fee));
+    let mut right = h_gen * amount_scalar(fee);
     for point in outputs {
         right += point;
     }
@@ -119,7 +121,6 @@ mod tests {
         let fee = 3u128;
         let r0 = scalar_from_byte(9);
         let r1 = scalar_from_byte(11);
-        let r_fee = scalar_from_byte(13);
         let r_lo_0 = scalar_from_byte(2);
         let r_lo_1 = scalar_from_byte(4);
         let r_hi_0 = split_blinding(&r0, &r_lo_0);
@@ -137,23 +138,11 @@ mod tests {
         assert!(limb_commitments_match(&c1, &c1_lo, &c1_hi));
 
         let input_value = v0 + v1 + fee;
-        let r_in = r0 + r1 + r_fee;
+        let r_in = r0 + r1;
         let pseudo = commit(&r_in, input_value, &h_gen);
-        // One pseudo-out standing for the inputs. r_net is the fee blinding
-        // the outputs do not carry: pseudo - c0 - c1 - fee·H = r_fee·G.
-        assert!(group_balance_holds(
-            &[pseudo],
-            &[c0, c1],
-            fee,
-            &r_fee,
-            &h_gen
-        ));
-        assert!(!group_balance_holds(
-            &[pseudo],
-            &[c0, c1],
-            fee + 1,
-            &r_fee,
-            &h_gen
-        ));
+        // The pseudo-out blinding cancels the output blindings, so the
+        // identity is sum(pseudo) = sum(C) + fee·H.
+        assert!(group_balance_holds(&[pseudo], &[c0, c1], fee, &h_gen));
+        assert!(!group_balance_holds(&[pseudo], &[c0, c1], fee + 1, &h_gen));
     }
 }

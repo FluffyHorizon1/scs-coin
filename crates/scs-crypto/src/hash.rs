@@ -3,7 +3,7 @@
 //! SHA3-256 and BLAKE2b-512 are RustCrypto implementations. Domain separation
 //! is a length-prefixed encoding fed to SHA3-256. It is not a new hash function.
 
-use blake2::Blake2b512;
+use blake2::{Blake2b256, Blake2b512};
 use digest::Digest;
 use sha3::{Keccak256, Sha3_256};
 
@@ -25,6 +25,16 @@ pub fn keccak_256(data: &[u8]) -> [u8; 32] {
 #[must_use]
 pub fn sha3_256(data: &[u8]) -> [u8; 32] {
     let mut hasher = Sha3_256::new();
+    hasher.update(data);
+    hasher.finalize().into()
+}
+
+/// BLAKE2b with a 32-byte output (RFC 7693, via the `blake2` crate).
+///
+/// Transaction ids and the CLSAG message use this width.
+#[must_use]
+pub fn blake2b_256(data: &[u8]) -> [u8; 32] {
+    let mut hasher = Blake2b256::new();
     hasher.update(data);
     hasher.finalize().into()
 }

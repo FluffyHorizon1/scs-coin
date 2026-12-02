@@ -59,11 +59,11 @@ pub use balance::{
     commit, group_balance_holds, limb_commitments_match, split_blinding, MAX_AGGREGATED_LIMBS,
     MAX_CONFIDENTIAL_OUTPUTS, MONERO_H,
 };
-pub use clsag::{verify as verify_clsag, ClsagError, ClsagSignature};
+pub use clsag::{clsag_message, verify as verify_clsag, ClsagError, ClsagSignature};
 pub use encrypted_amount::{
     amount_mask, commitment_blinding, encrypt_amount, open_amount, OpenError, ENCRYPTED_AMOUNT_LEN,
 };
-pub use hash::{blake2b_512, domain_separated_sha3_256, keccak_256, sha3_256};
+pub use hash::{blake2b_256, blake2b_512, domain_separated_sha3_256, keccak_256, sha3_256};
 pub use hash_to_point::{hash_to_ristretto, ristretto_from_uniform_bytes};
 pub use key::{PublicKey, SecretKey, Signature};
 pub use key_image::{key_image, KeyImageError};

@@ -20,22 +20,27 @@ pub enum PointError {
 }
 
 /// Decompress `bytes` and require a canonical, torsion-free, non-identity point.
+///
+/// `curve25519-dalek` 5.1 `CompressedEdwardsY::decompress` accepts non-canonical
+/// encodings. `decompress_nist_full` is the canonical check (RFC 8032) plus
+/// NIST full public-key validation: not the identity, and in the prime-order
+/// subgroup. The raw bytes are what `txid` and the key-image set store, so a
+/// second encoding of the same point is rejected.
 pub fn validate_tx_point(bytes: &[u8; 32]) -> Result<EdwardsPoint, PointError> {
-    let point = CompressedEdwardsY(*bytes)
-        .decompress()
-        .ok_or(PointError::NotCanonical)?;
-    if !point.is_torsion_free() {
-        return Err(PointError::SmallOrder);
+    let compressed = CompressedEdwardsY(*bytes);
+    if let Some(point) = compressed.decompress_nist_full() {
+        return Ok(point);
     }
-    if point.compress().to_bytes()[0..32]
-        == [
-            1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0,
-        ]
-    {
-        return Err(PointError::Identity);
+    match compressed.decompress_rfc8032() {
+        None => Err(PointError::NotCanonical),
+        Some(point)
+            if point.compress().to_bytes()[0] == 1
+                && point.compress().to_bytes()[1..] == [0u8; 31] =>
+        {
+            Err(PointError::Identity)
+        }
+        Some(_) => Err(PointError::SmallOrder),
     }
-    Ok(point)
 }
 
 #[cfg(test)]
@@ -63,6 +68,27 @@ mod tests {
         let off_curve = [2u8; 32];
         assert_eq!(
             validate_tx_point(&off_curve).expect_err("off curve"),
+            PointError::NotCanonical
+        );
+    }
+
+    #[test]
+    fn non_canonical_encodings_are_rejected() {
+        // y = p + 1 = 2^255 - 18. decompress() reduces it; the bytes are not canonical.
+        let mut y_p_plus_one = [0xffu8; 32];
+        y_p_plus_one[0] = 0xee;
+        y_p_plus_one[31] = 0x7f;
+        assert_eq!(
+            validate_tx_point(&y_p_plus_one).expect_err("y = p+1"),
+            PointError::NotCanonical
+        );
+
+        // Identity y with the x sign bit set. RFC 8032 rejects a set sign bit when x = 0.
+        let mut signed_identity = [0u8; 32];
+        signed_identity[0] = 0x01;
+        signed_identity[31] = 0x80;
+        assert_eq!(
+            validate_tx_point(&signed_identity).expect_err("sign bit"),
             PointError::NotCanonical
         );
     }

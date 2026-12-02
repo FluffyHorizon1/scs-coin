@@ -25,8 +25,14 @@ pub const AMOUNT_BLINDING: &[u8] = b"scs-coin/amount-blinding/v1";
 /// Transaction id. BLAKE2b-256, see the transaction spec.
 pub const TXID: &[u8] = b"scs-coin/txid/v1";
 
-/// Witness id.
+/// Witness id. Block leaf only. Not the CLSAG message.
 pub const WITNESS: &[u8] = b"scs-coin/witness/v1";
+
+/// Hash of the range-proof blob inside the CLSAG message.
+pub const RANGE_PROOF: &[u8] = b"scs-coin/range-proof/v1";
+
+/// CLSAG message: txid concatenated with the range-proof binding.
+pub const CLSAG_MSG: &[u8] = b"scs-coin/clsag-msg/v1";
 
 /// Block-leaf id.
 pub const LEAF: &[u8] = b"scs-coin/leaf/v1";
@@ -47,6 +53,8 @@ pub const ALL: &[&[u8]] = &[
     AMOUNT_BLINDING,
     TXID,
     WITNESS,
+    RANGE_PROOF,
+    CLSAG_MSG,
     LEAF,
     BURN,
     SHA3_FRAME,

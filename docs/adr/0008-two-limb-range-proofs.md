@@ -72,8 +72,10 @@ On limbs, write each amount as `lo + 2^64·hi` and sum the columns. Let `c = flo
 The group balance stays on the combined commitments, as the transaction spec already requires:
 
 ```text
-sum(C_in) − sum(C_out) − fee·H = r_net·G
+sum(pseudo_out) = sum(C_out) + fee·H
 ```
+
+There is no `r_net` on the wire. The sender picks the pseudo-out blindings so the two sides are equal.
 
 Once each output commitment is the limb combination, this equation binds the full amounts. The limb range proofs are what make a negative or wrapping opening fail.
 
