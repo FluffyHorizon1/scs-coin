@@ -316,7 +316,7 @@ Rules that are already decided:
 
 - Inputs are ordinary ring inputs. Their amounts are confidential.
 - Exactly one output, type 3 (burn). `public_amount` is the burned amount. `fee` is separate and public. Balance: inputs = burned amount + fee, under the commitment equation, with the burn commitment opened (`blinding` published) so `public_amount` is forced.
-- `one_time_key` equals `HashToPoint("scs-coin/burn/v1" || burn_tag)` where `burn_tag` is the 32-byte value of `extra` tag `0x30` (required on a burn). Hash-to-point is the crate's, domain-separated. Nobody knows the discrete log, so the output is unspendable. A verifier recomputes the point and rejects anything else.
+- `one_time_key` equals `hash_to_ec(Keccak("scs-coin/burn/v1" || burn_tag))` where `burn_tag` is the 32-byte value of `extra` tag `0x30` (required on a burn). `hash_to_ec` is Monero's map (`ge_fromfe_frombytes_vartime`, then multiply by 8), the same map as the key image. It is not `curve25519-dalek`'s Ristretto hash. Nobody knows the discrete log, so the output is unspendable. A verifier recomputes the point and rejects anything else. The function is not linked yet. It waits on the same advisory-clean `monero-oxide` release as the other `hash_to_ec` uses ([follow-ups](../follow-ups.md)).
 - `view_tag = 0` and `enc_amount` is 16 zero bytes. The public amount is the only amount.
 - Issued supply at a height is `pre-mine + sum of subsidies − sum of public burn amounts`, all `u128`. The subsidy function is [ADR 0005](../adr/0005-tail-emission.md). The shape of this equation is fixed here.
 
