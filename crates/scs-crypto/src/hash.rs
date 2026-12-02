@@ -5,10 +5,21 @@
 
 use blake2::Blake2b512;
 use digest::Digest;
-use sha3::Sha3_256;
+use sha3::{Keccak256, Sha3_256};
 
 /// Domain-separation tag mixed into [`domain_separated_sha3_256`].
 const DOMAIN_TAG: &[u8] = b"scs-coin/domain-sep/v1";
+
+/// Keccak-256 of `data` (the sponge Monero calls `cn_fast_hash`, via the `sha3` crate).
+///
+/// This is not FIPS 202 SHA3-256. The padding differs. Monero's
+/// `hash_to_scalar` and view-tag hash use this function.
+#[must_use]
+pub fn keccak_256(data: &[u8]) -> [u8; 32] {
+    let mut hasher = Keccak256::new();
+    hasher.update(data);
+    hasher.finalize().into()
+}
 
 /// SHA3-256 of `data` (FIPS 202, via the `sha3` crate).
 #[must_use]
@@ -54,7 +65,7 @@ pub fn domain_separated_sha3_256(domain: &[u8], message: &[u8]) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
-    use super::{blake2b_512, domain_separated_sha3_256, sha3_256};
+    use super::{blake2b_512, domain_separated_sha3_256, keccak_256, sha3_256};
 
     fn decode_hex(input: &str) -> Vec<u8> {
         (0..input.len())
@@ -70,6 +81,14 @@ mod tests {
         let abc = "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532";
         assert_eq!(sha3_256(b"").as_slice(), decode_hex(empty));
         assert_eq!(sha3_256(b"abc").as_slice(), decode_hex(abc));
+    }
+
+    #[test]
+    fn keccak_256_is_not_sha3() {
+        // Keccak-256 of the empty string. SHA3-256("") is a different digest.
+        let empty = "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470";
+        assert_eq!(keccak_256(b"").as_slice(), decode_hex(empty));
+        assert_ne!(keccak_256(b""), sha3_256(b""));
     }
 
     #[test]

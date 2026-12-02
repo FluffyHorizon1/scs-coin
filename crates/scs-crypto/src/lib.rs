@@ -41,23 +41,37 @@
 
 pub mod adaptor;
 pub mod amount;
+pub mod balance;
 pub mod clsag;
+pub mod domains;
 pub mod encrypted_amount;
 pub mod hash;
 pub mod hash_to_point;
 pub mod key;
+pub mod key_image;
 pub mod limbs;
+pub mod output_derivation;
+pub mod points;
 pub mod range_proof;
 
 pub use amount::{Amount, ATOMIC_PER_COIN, DECIMALS};
+pub use balance::{
+    commit, group_balance_holds, limb_commitments_match, split_blinding, MAX_AGGREGATED_LIMBS,
+    MAX_CONFIDENTIAL_OUTPUTS, MONERO_H,
+};
 pub use clsag::{verify as verify_clsag, ClsagError, ClsagSignature};
 pub use encrypted_amount::{
-    decode_encrypted_amount, encode_encrypted_amount, ENCRYPTED_AMOUNT_LEN,
+    amount_mask, commitment_blinding, encrypt_amount, open_amount, OpenError, ENCRYPTED_AMOUNT_LEN,
 };
-pub use hash::{blake2b_512, domain_separated_sha3_256, sha3_256};
+pub use hash::{blake2b_512, domain_separated_sha3_256, keccak_256, sha3_256};
 pub use hash_to_point::{hash_to_ristretto, ristretto_from_uniform_bytes};
 pub use key::{PublicKey, SecretKey, Signature};
+pub use key_image::{key_image, KeyImageError};
 pub use limbs::{amounts_balance, limbs_balance, AmountLimbs, LIMB_BASE};
+pub use output_derivation::{
+    derive_public_key, derive_view_tag, hash_to_scalar, subaddress_scalar, subaddress_spend_public,
+};
+pub use points::{validate_tx_point, PointError};
 pub use range_proof::{
     amount_range_proof, prove_bulletproofs_plus, AmountRangeProof, AmountRangeProofError,
     BulletproofsPlus, BulletproofsPlusError,

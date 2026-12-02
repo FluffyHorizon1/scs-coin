@@ -43,7 +43,7 @@ C = (r_lo + 2^64·r_hi)·G + (v_lo + 2^64·v_hi)·H
   = r·G + v·H
 ```
 
-with `r = r_lo + 2^64·r_hi` reduced modulo the subgroup order `L`. The output's single published commitment stays `C`. The limb commitments are the public inputs of the aggregated proof, in the audited crate's encoding. The new consensus check is `C = C_lo + 2^64·C_hi`.
+with `r = r_lo + 2^64·r_hi` reduced modulo the subgroup order `L`. `r_lo` and `r_hi` are full scalars, not 64-bit limbs of `r`. The sender samples `r_lo` uniformly and sets `r_hi = 2^{-64}·(r − r_lo)`. Both have about 252 bits. A 64-bit split of `r` is not allowed. The output publishes `C`, `C_lo`, and `C_hi` in the prefix. The consensus check is `C = C_lo + 2^64·C_hi` on torsion-free points, so the factor `2^64` cannot hide an 8-torsion component.
 
 `2^64 < L` (`L` is about `2^252`). For any legal limb pair, `v = v_lo + 2^64·v_hi < 2^128 < L`, so the amount coefficient is the integer `v` and is not reduced modulo `L`. The blinding `2^64·r_hi` is an ordinary scalar multiplication and does reduce modulo `L`. That reduction hides the blinding. It does not change `v`.
 
@@ -77,18 +77,18 @@ sum(C_in) − sum(C_out) − fee·H = r_net·G
 
 Once each output commitment is the limb combination, this equation binds the full amounts. The limb range proofs are what make a negative or wrapping opening fail.
 
-At most 16 outputs. Sixteen full-width `u128` values sum to less than `2^132`, which is far below `L`. The low-column sum of 64 inputs of `u64::MAX` is `2^70`, which still fits in the `u128` column accumulator.
+At most **8** confidential outputs. Monero's Bulletproofs+ aggregates at most 16 values (`maxM = 16`, `bulletproofs_plus.cc` lines 67–68, `BULLETPROOF_PLUS_MAX_OUTPUTS` in `cryptonote_config.h` lines 203–204, commit `85f036ba7019cd36f08e8a38a27c37ea7b522618`). Two limbs per output is 16 values at 8 outputs. Sixteen outputs would be 32 values and would not be the audited prover. Eight full-width `u128` amounts sum to less than `2^131`, still far below `L`.
 
 ### Proof size and verification cost
 
 Bulletproofs+ size, as quoted from Chung, Han, Kim, and Seo (ePrint 2020/735) by TECH-INPUT §2A.7: `2·ceil(log2(n·m)) + 3` group elements plus 3 scalars, 32 bytes each. Here `n = 64` and `m` is the number of limbs, two per confidential output.
 
-| Confidential outputs | Limbs `m` | `n·m` | Proof size | Single 64-bit value per output |
+| Confidential outputs | Limbs `m` | `n·m` | Proof size | Limb commitments in the prefix |
 |---|---|---|---|---|
-| 2 | 4 | 256 | 704 bytes | 640 bytes |
-| 16 | 32 | 2048 | 896 bytes | 832 bytes |
+| 2 | 4 | 256 | 704 bytes | 128 bytes (`C_lo` and `C_hi` each) |
+| 8 | 16 | 1024 | 832 bytes | 512 bytes |
 
-The extra cost against one 64-bit value per output is 64 bytes at both of those sizes (one extra bit of `log2` because there are twice as many values). A native 128-bit proof (`n = 128`, one value per output) lands on the same 704 / 896 byte figures.
+Sixteen confidential outputs are not in version 1. The 896-byte row for 32 limbs assumed an aggregation width the audited prover rejects. Each output also publishes the combined `C` (32 bytes), which is not part of the proof blob.
 
 Verification is about twice the range-proof multi-exponentiation of a 64-bit aggregate over the same outputs, because the proof covers twice as many bits. Batch verification reduces the per-transaction cost. Both sentences are estimates from the design input, to be benchmarked in M2. They are not consensus constants.
 
@@ -111,6 +111,6 @@ The limb construction reuses the 64-bit prover unchanged. The new check is the l
 ## Consequences
 
 - Wallet and consensus code that need a width can call the limb split. They must not treat the placeholder proof as a verification.
-- Proof size and verification cost are the 704 / 896 byte class above, not the 64-bit-per-output class, once the prover is linked.
+- Proof size for 2 and 8 confidential outputs is 704 and 832 bytes, plus 64 bytes of limb commitments per output. The 16-output aggregate is not the rule.
 - Kind 1 (the cap) must not be shipped as a workaround while the prover is missing. Kind 2 must not be implemented by rewriting the prover here.
 - The external audit scope includes: the claim that two 64-bit proofs plus `C = C_lo + 2^64·C_hi` are a 128-bit range; the carry in the balance check; and the binding of the combined commitment to the limbs. Private testnet only until that review exists. No mainnet, no real funds.

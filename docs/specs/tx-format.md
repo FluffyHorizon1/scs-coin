@@ -3,7 +3,7 @@
 **Design only. Not legal advice.** Private testnet and local use only. No mainnet, no token issuance, no public release, no live funds, and no real banking integration.
 
 - Status: M1 specification. Version 1 of the format.
-- Sources: TECH-INPUT v4 §2.1 (transaction row) and §6 (swap-ready fields). Decisions: [ADR 0002](../adr/0002-fully-private.md), [ADR 0003](../adr/0003-no-hard-peg.md), [ADR 0004](../adr/0004-emission-target-and-premine.md), [ADR 0005](../adr/0005-tail-emission.md), [ADR 0006](../adr/0006-fifteen-decimals-u128.md), [ADR 0008](../adr/0008-two-limb-range-proofs.md) (provisional).
+- Sources: TECH-INPUT v4 §2.1 (transaction row) and §6 (swap-ready fields). Decisions: [ADR 0002](../adr/0002-fully-private.md), [ADR 0003](../adr/0003-no-hard-peg.md), [ADR 0004](../adr/0004-emission-target-and-premine.md), [ADR 0005](../adr/0005-tail-emission.md), [ADR 0006](../adr/0006-fifteen-decimals-u128.md), [ADR 0008](../adr/0008-two-limb-range-proofs.md) (provisional), [ADR 0009](../adr/0009-v1-classic-ringct.md).
 - Attribution: the prefix / witness split, key images, Pedersen commitments, stealth outputs, CLSAG, Bulletproofs+, and the `extra` concept follow published Monero designs. The BSD-3-Clause notice is [ATTRIBUTION.md](../ATTRIBUTION.md). The byte codec below is SCS's fixed-width layout, not Monero's portable-storage codec, and SCS transaction bytes are not Monero transaction bytes.
 
 The proof-of-work subsidy, including the tail of 0.3 coins per block, is decided in [ADR 0005](../adr/0005-tail-emission.md). It is not pending. Coinbase maturity, the fee step, the minimum relay fee, ring size, and the block-version timeline remain open for [#5](https://github.com/FluffyHorizon1/scs-coin/issues/5). This spec does not restate superseded v3 figures (12 decimal places, `u64` amounts, a hard 18,000,000 cap, a zero terminal subsidy, or a 0.6-coin tail).
@@ -35,7 +35,7 @@ If #4 adopts a formula this layout cannot encode (it can encode any `u128` rewar
 
 ## 3. Versioning and forks
 
-`version` is a `u16`. Version **1** is this document: CLSAG membership, Bulletproofs+ ranges, and Carrot's legacy-compatible key hierarchy.
+`version` is a `u16`. Version **1** is this document: CLSAG membership, Bulletproofs+ ranges, and classic Monero output derivation ([ADR 0009](../adr/0009-v1-classic-ringct.md)). Carrot is not a version-1 address format.
 
 Rules:
 
@@ -49,7 +49,9 @@ Rules:
 
 The atomic unit is `10^-15` coin ([ADR 0006](../adr/0006-fifteen-decimals-u128.md)). Every amount, fee, reward, and burn is a `u128` in atomic units. The genesis pre-mine of 1,600,000 coins is the integer `1_600_000 * 10^15`.
 
-Points are 32-byte compressed encodings in the prime-order group the crypto-wrapper crate selects ([issue #2](https://github.com/FluffyHorizon1/scs-coin/issues/2)). This spec does not define a second group. Ed25519, as used by the published Monero designs and by `curve25519-dalek`, is the expected group. Ristretto versus the ed25519 cofactor handling is a #2 choice and is an open question in §16 only in the sense that this document must not fork the crate's choice.
+Points are 32-byte canonical compressed ed25519 points in the prime-order subgroup. The cofactor is 8. Version 1 does not use Ristretto encodings. The cofactor is cleared where Monero clears it: `generate_key_derivation` multiplies by 8 (`crypto.cpp` line 207 at the commit in [ADR 0009](../adr/0009-v1-classic-ringct.md)). Points on the wire are not stored as a 1/8 representative. Every `one_time_key`, `commitment`, `C_lo`, `C_hi`, `pseudo_out`, `key_image`, and transaction public key must decompress, be torsion-free, and not be the identity. `scs-crypto` checks that with `validate_tx_point` (`curve25519-dalek`). A point that fails is an invalid transaction.
+
+`G` is the ed25519 base point. `H` is Monero's published generator, the 32 bytes in `rctTypes.h` line 645 at that commit, also `MONERO_H` in `scs-crypto`. This repository does not recompute `toPoint`.
 
 A Pedersen commitment to an amount `v` with blinding `r` is
 
@@ -57,17 +59,17 @@ A Pedersen commitment to an amount `v` with blinding `r` is
 C = r·G + v·H
 ```
 
-`G` is the group base point. `H` is an independent generator obtained by the crate's hash-to-group, domain-separated from every other hash in this spec. Commitments are perfectly hiding and computationally binding, which is the standard Pedersen claim. We do not invent new generators.
+`G` and `H` are the points named above. Commitments are perfectly hiding and computationally binding, which is the standard Pedersen claim. We do not invent a third generator.
 
-The balance a verifier checks for a standard transaction:
+The balance a verifier checks for a standard transaction is an explicit consensus predicate, not an implicit side effect of CLSAG:
 
 ```text
-sum(C_in) - sum(C_out) - fee·H  =  r_net·G
+sum(pseudo_out) - sum(C_out) - fee·H  =  r_net·G
 ```
 
-with `fee` the public `u128` in the prefix. The spend authorisation shows knowledge of `r_net` together with the real spend key. No output amount is negative, and no amount wraps the field, because of the range proof (§8) and the output cap.
+`pseudo_out` is on the ring input (§6.1). `C_out` is the combined output commitment. `fee` is the public `u128` in the prefix. `r_net` is the scalar the spend authorisation shows, together with the real spend key. CLSAG is still a placeholder. The group equation is implemented as `group_balance_holds` and does not depend on that placeholder. No output amount is negative, and no amount wraps the field, because of the range proof (§8) and the output cap.
 
-At most **16** outputs per transaction. That cap is Monero's published cap, adopted here so that even sixteen full-width `u128` amounts sum to less than `2^132`, far under the ed25519 subgroup order (about `2^252`). A verifier rejects a transaction over the cap before it verifies proofs.
+At most **8** confidential outputs per transaction. Monero's audited Bulletproofs+ aggregates at most 16 values. Two limbs per output is 16 values at 8 outputs ([ADR 0008](../adr/0008-two-limb-range-proofs.md)). A verifier rejects a transaction over the cap before it verifies proofs. Eight full-width `u128` amounts sum to less than `2^131`, far under the subgroup order (about `2^252`).
 
 ## 5. Encoding
 
@@ -110,7 +112,7 @@ Counts are consensus limits, not just parser hints. Above the limit the transact
 
 | Count | Limit in version 1 |
 |---|---|
-| Outputs | 16 (§4) |
+| Confidential outputs | 8 (§4). Coinbase and burn still have one output. |
 | Inputs | 64, **proposed**. Open for #5 (§16). A testnet must not raise it by local config. |
 | Extra payload | 1024 bytes, **proposed** (§12) |
 | Ring members | `RING_SIZE`, unset (§6.1) |
@@ -129,11 +131,12 @@ Counts are consensus limits, not just parser hints. Above the limit the transact
 ### 6.1 Ring input (`input_type = 1`)
 
 ```text
-input = input_type:u8=1 || key_image:bytes32 || ring_size:u8 || offsets
+input = input_type:u8=1 || key_image:bytes32 || pseudo_out:bytes32 || ring_size:u8 || offsets
 offsets = offset:u64 × ring_size
 ```
 
-- `key_image` is the linkability tag. Consensus stores it and rejects a second transaction, in this block or any ancestor, that repeats it. The same key image twice inside one transaction is invalid.
+- `key_image` is the linkability tag. For version 1 it is `x·Hp(K_o)` with Monero's `Hp` (`hash_to_ec` in `crypto.cpp` line 628). Consensus stores it and rejects a second transaction, in this block or any ancestor, that repeats it. The same key image twice inside one transaction is invalid. The function is not linked in `scs-crypto` ([ADR 0009](../adr/0009-v1-classic-ringct.md)).
+- `pseudo_out` is the commitment the balance equation sums for this input. It is in the prefix, so `txid` covers it. CLSAG, when linked, shows that the real input commitment equals this point. Until then the point is still part of `group_balance_holds`.
 - `ring_size` is on the wire so the parser knows the vector length. Every ring input in the transaction carries the **same** size, and that size equals the consensus parameter `RING_SIZE`.
 - `RING_SIZE` is an open consensus parameter (**pending TECH-INPUT v4**, #5). Monero's published ring size of 16 is the obvious candidate and is **not** adopted by this sentence. Until #5 sets it, a testnet configuration file may set one size for all nodes of that testnet, and transactions that disagree are invalid. Do not ship a silent default inside a library.
 - The first `offset` is an absolute output index. Each later offset is a delta strictly greater than zero. Reconstructed indexes are strictly increasing. Duplicate members are invalid. Indexes that do not exist are invalid. Relative offsets follow Monero's published ring-member encoding; the BSD-3-Clause notice is in [ATTRIBUTION.md](../ATTRIBUTION.md).
@@ -167,49 +170,84 @@ clsag_len    = u32
 clsag_blob   = bytes[clsag_len]
 ```
 
-`clsag_blob` is the concatenation, in input order, of one canonical CLSAG encoding per ring input, as produced by the crate. Consensus checks the count, then calls the crate's verifier on each slice with message `txid`. A blob the crate rejects, including a non-canonical scalar, is an invalid transaction. This spec does not restate the scalar layout; the crate's documented encoding is the encoding. Pin the crate version in #2 and cite it here when it is pinned.
+`clsag_blob` is the concatenation, in input order, of one canonical CLSAG encoding per ring input, as produced by the crate. Consensus checks the count, then calls the crate's verifier on each slice with message `txid || witness_id` (§11). A blob the crate rejects, including a non-canonical scalar, is an invalid transaction. This spec does not restate the scalar layout; the crate's documented encoding is the encoding. Pin the crate version in #2 and cite it here when it is pinned.
 
 ### Later: FCMP++
 
-`input_type = 2` and a new `version` carry a full-chain membership proof over the output set (the published FCMP++ construction, Helios/Selene cycle). Rings, decoy offsets, and CLSAG blobs disappear in that version. Key images stay, because linkability is still required. The proof-system field is what makes that a fork switch rather than a rewrite of the prefix.
+`input_type = 2` and a new `version` carry a full-chain membership proof over the output set (the published FCMP++ construction, Helios/Selene cycle). Rings, decoy offsets, and CLSAG blobs disappear in that version. The proof-system field is what makes that a fork switch rather than a rewrite of the prefix.
 
-FCMP++ is not specified further. There is no mainnet activation and the design input records unfinished wallet features (hardware wallets, multisig, transaction proofs) on the stressnet build. Do not fill the blob layout in from a beta. A later version that replaces CLSAG with FCMP++ may adopt Carrot's newer key hierarchy (§8.1). Version 1 does not.
+Key images of version-1 outputs stay, and they stay the version-1 image. A version-1 output spent after the fork uses `x·Hp(K_o)` with the same `Hp` as version 1. An output created in the FCMP++ version is not a member of a version-1 ring. Using Carrot `Hp2` on a version-1 output would be a second image and a double spend. That separation is the rule in `seraphis-migration/monero` #446 and #499. Carrot addressing arrives with the FCMP++ version, not before. The 3-byte view tag, the encrypted Janus anchor, and the per-enote ephemeral key are part of that later version. They are not version-1 fields.
+
+FCMP++ is not specified further. There is no mainnet activation and the design input records unfinished wallet features (hardware wallets, multisig, transaction proofs) on the stressnet build. Do not fill the blob layout in from a beta.
 
 ## 8. Outputs, stealth addresses, and range proofs
 
 ### 8.1 Output envelope
 
 ```text
-output = output_type:u8 || one_time_key:bytes32 || commitment:bytes32
-         || view_tag:u8 || enc_amount:bytes16 || tail
+standard output (type 1) =
+    output_type:u8=1 || one_time_key:bytes32 || commitment:bytes32
+    || view_tag:u8 || enc_amount:bytes16 || c_lo:bytes32 || c_hi:bytes32
+
+coinbase or burn =
+    output_type:u8 || one_time_key:bytes32 || commitment:bytes32
+    || view_tag:u8 || enc_amount:bytes16 || tail
 ```
 
-| `output_type` | Name | `tail` | Version 1 |
+| `output_type` | Name | After `enc_amount` | Version 1 |
 |---|---|---|---|
-| 1 | standard stealth | empty | Accepted |
+| 1 | standard stealth | `c_lo \|\| c_hi` | Accepted. At most 8 in one transaction. |
 | 2 | coinbase stealth | `public_amount:u128 \|\| blinding:bytes32` | Coinbase only |
 | 3 | burn | `public_amount:u128 \|\| blinding:bytes32` | Burn transactions only |
 | 4 | swap lock | see §14 | Rejected until a later version |
 
-`one_time_key` is the one-time stealth public key. The sender derives it so the recipient can recognise and spend it, and so a third party cannot link it to the recipient's address.
+`one_time_key` is `K_o = Hs(derivation, i)·G + B`. `derivation` is `8·r·A` (or `8·a·R`), and `Hs` appends the Monero varint of the output index. Subaddresses use Monero's `m = Hs("SubAddr\\0" \|\| view_secret \|\| major \|\| minor)` and spend public key `B + m·G`. The paths and the commit are [ADR 0009](../adr/0009-v1-classic-ringct.md). Carrot is not used. Its Janus anchor and 3-byte view tag are deferred to the FCMP++ version (§7).
 
-Version 1 uses Carrot's **legacy-compatible** key hierarchy (Ledger review). The newer Carrot hierarchy is not a version-1 key. It cannot be spent with CLSAG on a hardware device. A later transaction version that replaces CLSAG with FCMP++ may adopt that newer hierarchy (§7). Version 1 must not mix the two. The derivation itself stays the published Carrot specification, pinned with the crate in #2, and the pin must be the legacy-compatible hierarchy. This document does not transcribe that derivation: a transcription would drift from the spec and would be a second, un-reviewed implementation.
-
-`view_tag` is one byte, computed from the shared secret the way that same legacy-compatible Carrot specification says, so a wallet can skip outputs that are not its own. Exact hash inputs are the pinned Carrot spec (open until #2 pins a commit: §16).
+`view_tag` is one byte: the first byte of `Keccak("view_tag" \|\| derivation \|\| varint(i))`, Monero `derive_view_tag`.
 
 #### Encrypted amount
 
-`enc_amount` is 16 bytes. Monero's post-Bulletproofs `ecdhInfo.amount` is 8 little-endian bytes: the `u64` amount XORed with 8 bytes taken from a hash of the sender-recipient shared secret, while the commitment blinding is derived separately and is not stored in that field. Eight bytes cannot hold a 15-decimal `u128`. Version 1 widens the field to 16 bytes and keeps the same shape.
+`enc_amount` is 16 bytes. Monero's post-Bulletproofs `ecdhInfo.amount` (`rctOps.cpp` `ecdhEncode` with `v2`, line 698) is 8 little-endian bytes XORed with the first 8 bytes of `Keccak("amount" \|\| shared)`. Eight bytes cannot hold a `u128`. Version 1 keeps the XOR shape and widens it. The mask is bound to this output so a reused ephemeral key is not a two-time pad.
 
 ```text
-enc_amount  = amount_le XOR amount_mask
-amount_le   = u128, little-endian, 16 bytes
-amount_mask = 16 bytes
+enc_amount   = amount_le XOR amount_mask
+amount_le    = u128, little-endian, 16 bytes
+amount_mask  = first 16 bytes of Keccak-256(
+                 utf8("scs-coin/amount/v1") || 0x00
+                 || derivation || u64_le(i) || one_time_key)
 ```
 
-`amount_mask` is the first 16 bytes of the domain-separated SHA3-256 already implemented in `scs-crypto` (`domain_separated_sha3_256`), with domain UTF-8 `scs-coin/amount/v1` and message the shared secret. That separates it from the view tag, from `H`, and from the commitment blinding. The blinding `r` is derived from the same shared secret under the domain UTF-8 `scs-coin/amount-blinding/v1` and is not written into `enc_amount`. The recipient XORs the mask off, reads `v` as a little-endian `u128`, and checks that `C` opens to that `v` with `r`.
+`derivation` is 32 bytes. `i` is the output index as 8 little-endian bytes, not a varint, so the mask encoding is fixed-width. `one_time_key` is `K_o`.
 
-The hash is not implemented on this path in `scs-crypto`. `encode_encrypted_amount` and `decode_encrypted_amount` XOR a caller-supplied 16-byte mask with the little-endian amount. Tests pass a fixed placeholder (`NOT-A-ECDH-MASK!`). That placeholder is not a key and not a hash. A standard output's amount is not elsewhere in the transaction. The commitment binds it.
+The combined blinding is not in `enc_amount`:
+
+```text
+r = from_bytes_mod_order_wide(BLAKE2b-512(
+      utf8("scs-coin/amount-blinding/v1") || 0x00
+      || derivation || u64_le(i) || one_time_key || amount_le))
+```
+
+BLAKE2b-512 is 64 bytes. The wide reduction is `curve25519-dalek`'s `Scalar::from_bytes_mod_order_wide`. Keccak and BLAKE2b are the hashes a Ledger Monero-class device already has. SHA3-256 remains available in the crate for other domain separation. It is not the amount mask. `txid` stays BLAKE2b-256 with its own `0x00` framing (§11) because that id was already fixed. The two framings are different on purpose. The domain strings are in `scs-crypto`'s `domains` module, and a test rejects duplicates.
+
+`r_lo` is a fresh uniform scalar. `r_hi = 2^{-64}·(r − r_lo)`. Then `r = r_lo + 2^64·r_hi` and `r` is not cut down to 128 bits. The sender uses `r_lo` and `r_hi` in the limb commitments. The recipient only needs `r`.
+
+A node cannot decrypt `enc_amount`. Consensus checks that the field is 16 bytes and that the points are canonical. The opening `C = r·G + v·H` is a wallet check. `open_amount` is the only public decode. It zeroizes the temporary plaintext and returns an error when the opening fails. A wallet flags that enote and does not credit it.
+
+#### Domain strings
+
+| Domain | Bytes | Used for |
+|---|---|---|
+| `view_tag` | 8 | Monero view tag |
+| `amount` | 6 | Monero 8-byte ecdh prefix, tested, not the version-1 mask |
+| `commitment_mask` | 15 | Monero `genCommitmentMask`, tested, not the version-1 blinding |
+| `SubAddr` plus NUL | 8 | Monero subaddress scalar |
+| `scs-coin/amount/v1` | 17 | Version-1 16-byte mask |
+| `scs-coin/amount-blinding/v1` | 26 | Version-1 combined blinding |
+| `scs-coin/txid/v1` | 16 | Transaction id, BLAKE2b-256 |
+| `scs-coin/witness/v1` | 19 | Witness id |
+| `scs-coin/leaf/v1` | 16 | Block leaf |
+| `scs-coin/burn/v1` | 16 | Burn point domain. The point is not computed in this crate |
+| `scs-coin/domain-sep/v1` | 22 | Frame inside `domain_separated_sha3_256`, not the amount path |
 
 ### 8.2 Range proofs
 
@@ -223,16 +261,18 @@ range_proof_blob = bytes[range_proof_len]
 
 The blob is the canonical aggregated Bulletproofs+ encoding from the audited crate (paper: Chung, Han, Kim, Seo, <https://eprint.iacr.org/2020/735>). Verification cost and size formulas in the design input are estimates for #4/#5 and M2 to benchmark. They are not consensus constants.
 
-Version 1 sets `range_proof_kind = 3`. That is the provisional two-limb construction in [ADR 0008](../adr/0008-two-limb-range-proofs.md). For each confidential output, in output order:
+Version 1 sets `range_proof_kind = 3`. That is the provisional two-limb construction in [ADR 0008](../adr/0008-two-limb-range-proofs.md). For each confidential output, in output order, the prefix carries `C`, `C_lo`, and `C_hi`:
 
 ```text
 v = v_lo + 2^64 · v_hi
 C = C_lo + 2^64 · C_hi
+  = r·G + v·H
+r = r_lo + 2^64 · r_hi
 ```
 
-`v_lo` and `v_hi` are each in `[0, 2^64)`. The aggregated proof is one 64-bit Bulletproofs+ over the limb list `v_lo, v_hi` for output 0, then the same pair for output 1, and so on. The output's published commitment is the combined `C`. The limb commitments are the public inputs of that proof. A verifier checks `C = C_lo + 2^64 · C_hi` and checks the aggregated proof. The integer balance, including the low-limb carry, is the one in ADR 0008.
+`v_lo` and `v_hi` are each in `[0, 2^64)`. `r_lo` and `r_hi` are full scalars (§8.1). The aggregated proof is one 64-bit Bulletproofs+ over `v_lo, v_hi` for output 0, then the same pair for output 1, and so on, at most 8 outputs (16 limbs). A verifier checks the point equation before the proof. `C_lo` and `C_hi` are in the prefix, so `txid` covers them. The integer balance, including the low-limb carry, is the one in ADR 0008.
 
-`scs-crypto` implements the split and the carry check. It does not implement the proof. A node must still refuse a confidential output until an advisory-clean prover is linked ([#15](https://github.com/FluffyHorizon1/scs-coin/issues/15)).
+`scs-crypto` implements the split, the carry check, `limb_commitments_match`, and `group_balance_holds`. It does not implement the proof. A node must still refuse a confidential output until an advisory-clean prover is linked ([#15](https://github.com/FluffyHorizon1/scs-coin/issues/15)).
 
 ### 8.3 Why a single 64-bit proof does not fit
 
@@ -240,9 +280,9 @@ A 64-bit Bulletproofs+ proves `v ∈ [0, 2^64)`. At 15 decimal places, `2^64 - 1
 
 | Kind | `range_proof_kind` | How | What it costs | Risk |
 |---|---|---|---|---|
-| A. Cap outputs | 1 | Consensus rule: each confidential output is `< 2^64` atomic units. Large values split across outputs. Proofs stay the audited 64-bit aggregate. | Proof size unchanged from a 64-bit aggregate. The 1,600,000 treasury needs on the order of ninety outputs, which **exceeds the 16-output cap**. So a treasury move would be many transactions, with a distinctive shape. | Fingerprints the treasury. Fights the output cap. |
+| A. Cap outputs | 1 | Consensus rule: each confidential output is `< 2^64` atomic units. Large values split across outputs. Proofs stay the audited 64-bit aggregate. | Proof size unchanged from a 64-bit aggregate. The 1,600,000 treasury needs on the order of ninety outputs, which **exceeds the 8-output cap**. So a treasury move would be many transactions, with a distinctive shape. | Fingerprints the treasury. Fights the output cap. |
 | B. Native 128-bit | 2 | Generalise the prover and verifier to `n = 128`. | Larger proof and roughly twice the multi-exponentiation (design-input estimate; benchmark in M2). | New proof code. The audited Monero and `monero-oxide` provers are 64-bit. New code is a new audit, which [ADR 0001](../adr/0001-from-scratch-rust.md) forbids us to skip. |
-| C. Two limbs | 3 | `v = v_lo + 2^64 · v_hi`, commit `C = C_lo + 2^64 · C_hi`, blinding split the same way, and prove both limbs with one aggregated **64-bit** Bulletproofs+. | Same size class as B. The limb-combination check is a small extra equation. | Reuses the audited 64-bit prover. The new code is the combination check, which still needs review, but it is not a new range proof. **Provisionally accepted in [ADR 0008](../adr/0008-two-limb-range-proofs.md) (CTO, 29 Nov 2026), flagged for external audit.** |
+| C. Two limbs | 3 | `v = v_lo + 2^64 · v_hi`, `C`, `C_lo`, and `C_hi` in the prefix, full-scalar `r_lo` and `r_hi`, one aggregated **64-bit** Bulletproofs+ over at most 16 limbs. | 704 bytes for 2 outputs, 832 bytes for 8, plus 64 bytes of limb commitments per output. | Reuses the audited 64-bit prover at `maxM = 16`. **Provisionally accepted in [ADR 0008](../adr/0008-two-limb-range-proofs.md), flagged for external audit.** |
 
 Kind **3** is the provisional rule. A node must still refuse a confidential output until an advisory-clean 64-bit prover is linked and the limb-combination check is in the verifier. That follow-up is [#15](https://github.com/FluffyHorizon1/scs-coin/issues/15). `scs-crypto` has the integer split only. Shipping kind 1 because it is the only crate on hand would make the genesis output unspendable as a single output and would hide that fact behind a wallet workaround. Kind 2, and kind 3's prover, must not be implemented by rewriting the prover in SCS code.
 
@@ -257,7 +297,7 @@ Public coinbase and burn outputs do not wait on this question: their amounts are
 - `fee = 0`. The subsidy is `public_amount`, not a fee.
 - No CLSAG, no ring, no range proof. `proof_system` is omitted: the witness is empty and `witness_id` hashes the empty witness under its domain tag (§11).
 - `commitment` must equal `blinding·G + public_amount·H`. The blinding is published in `tail`, so anyone can check the opening. The amount is therefore public.
-- `enc_amount` uses the same 16-byte little-endian mask as a standard output (§8.1), so a wallet scans coinbases with the same path. It must decrypt to `public_amount`.
+- `enc_amount` uses the same 16-byte encoding as a standard output (§8.1) so a wallet can scan coinbases on the same path. Whether it opens to `public_amount` is a wallet check. A node checks the public amount, the published blinding, and `commitment = blinding·G + public_amount·H`. It does not decrypt `enc_amount`.
 - The one-time key is a normal stealth key. The treasury (genesis) or the miner (later blocks) can spend it after the maturity window.
 
 The maturity window is a consensus parameter **pending TECH-INPUT v4** (#5). The design input proposes the same window Monero publishes, and this spec deliberately does not copy that integer in as if #5 had accepted it.
@@ -295,7 +335,7 @@ BLAKE2b-256 is unkeyed, 32-byte digest, RFC 7693. It is a standard hash, not a n
 
 Consequences:
 
-- The spend signature's message is `txid`. A third party who changes the prefix invalidates the signature.
+- The spend signature's message is `txid || witness_id`. A third party who changes the prefix invalidates the signature. A third party who swaps the range proof changes `witness_id` and invalidates the signature as well. The block leaf still binds both ids (§11, the leaf preimage below). That is the binding Monero gets by hashing the range proof into the signed message. It is intentional.
 - A third party who changes the witness either fails verification or, if a second valid witness existed, still leaves `txid` the same. Canonical scalar checks from the audited crate are required so a malleable second witness is rejected where the scheme allows one.
 - Pre-signed refunds **must** reference `txid`, never `witness_id`.
 - The block's commitment to a transaction binds both, so a witness cannot be swapped after inclusion while the header still checks out. The leaf is `BLAKE2b-256( utf8("scs-coin/leaf/v1") || 0x00 || txid || witness_id )`. The rest of the block header and the Merkle construction are #5. This spec only requires that whatever #5 defines, the leaf preimage includes both ids. Flag that dependency; do not invent the header here.
@@ -358,12 +398,14 @@ Joint keys for the **unscripted** side (SCS in the Monero role of a BTC swap) do
 
 A version-1 standard transaction is valid only if all of the following hold.
 
-- `tx_type = 0`, `version = 1`, at least one type-1 input and at most the input cap in §5, between 1 and 16 type-1 outputs.
+- `tx_type = 0`, `version = 1`, at least one type-1 input and at most the input cap in §5, between 1 and 8 type-1 outputs.
 - One ring size, equal to the configured `RING_SIZE`, strictly increasing members, fresh key images.
 - `extra` canonical, with tag `0x01` present.
-- Commitments and the public fee satisfy the balance equation, checked inside CLSAG verification.
-- `enc_amount` is 16 bytes under §8.1. For a standard output it decodes, under the amount mask, to the amount committed in `C`.
-- `range_proof_kind = 3` (§8.2, [ADR 0008](../adr/0008-two-limb-range-proofs.md)), and the crate accepts the blob. Until that prover is linked, a node rejects the transaction.
+- The group balance in §4 holds. CLSAG, when linked, shows each input matches its `pseudo_out`. The balance check does not wait on that link.
+- `enc_amount` is 16 bytes. Consensus does not decrypt it.
+- Each ring input carries a `pseudo_out`. `group_balance_holds` accepts `sum(pseudo_out) = sum(C) + fee·H + r_net·G`.
+- Each confidential output carries `C_lo` and `C_hi`, and `C = C_lo + 2^64·C_hi`. All of those points pass `validate_tx_point`.
+- At most 8 confidential outputs. `range_proof_kind = 3` ([ADR 0008](../adr/0008-two-limb-range-proofs.md)), and the crate accepts the blob. Until that prover is linked, a node rejects the transaction.
 - Encodings are canonical, and the byte string is fully consumed.
 
 ## 16. Open questions
@@ -375,17 +417,31 @@ A version-1 standard transaction is valid only if all of the following hold.
 | `FEE_STEP`, relay minimum, per-output weight, stable swap-fee floor | Policy numbers. A copied Monero fee would be wrong at 15 decimals. | #5 |
 | Coinbase maturity | Design input proposes Monero's published window and does not record an acceptance. | #5 |
 | How miner fees combine with `reward(height)` | This spec keeps the subsidy public and the fee public. The sum that may be paid to the miner is an emission rule. | #4 |
-| Carrot hash inputs, on the legacy-compatible hierarchy | Version 1 uses Carrot's legacy-compatible hierarchy (Ledger review, §8.1). The newer hierarchy is deferred to an FCMP++ version because it cannot be spent with CLSAG on a hardware device. The exact hash inputs are still the pinned spec, not a paraphrase. | #2 pins the legacy-compatible commit |
-| Group encoding details the crate exposes (cofactor / Ristretto) | One group, chosen in the wrapper, not here. | #2 |
+| Carrot enote layout | Deferred. Version 1 is classic Monero derivation ([ADR 0009](../adr/0009-v1-classic-ringct.md)). The 3-byte view tag, Janus anchor, and per-enote ephemeral key arrive with FCMP++, if that version adopts Carrot. | FCMP++ version. Not a version-1 pin. |
+| Key-image evaluation | `Hp` is pinned to Monero `hash_to_ec`. The function is not linked. One test vector is pinned. Recomputation waits on an advisory-clean `monero-oxide`. | [docs/follow-ups.md](../follow-ups.md) |
+| Group encoding | Decided in §4: ed25519 prime-order subgroup, cofactor cleared in the derivation, no 1/8 storage, no Ristretto on the wire. | This spec |
 | FCMP++ blob layout, and transaction proofs under FCMP++ | No activation, audits unfinished, stressnet proofs incomplete. | A later format version |
 | Swap execution, adaptor-signature scheme, timelock parameter | Shape only in v1. | Conversion follow-up, not M1 |
 | Extra-byte cap (proposed 1024) and input cap (proposed 64) | Bounds are needed so a prefix cannot carry an unbounded witness or an unbounded ring list. The integers are proposals. | #5 |
 | BLAKE2b-256 versus Keccak for `txid` | This spec chooses BLAKE2b-256 so the id is defined. Revisit only if a concrete interop need appears. There is no Monero byte interop. | Reopen only with a reason |
 
-## 17. Out of scope
+## 17. External cryptographer review
+
+Not done. These items are in scope for that review. They are specified here so the review has a text. They are not signed off by it.
+
+| Id | What is specified | Where |
+|---|---|---|
+| B1 | Version 1 uses classic Monero output derivation. Carrot is deferred. | [ADR 0009](../adr/0009-v1-classic-ringct.md), §8.1 |
+| B2 | `C_lo` and `C_hi` are in the prefix. The check is `C = C_lo + 2^64·C_hi` on torsion-free points. | §8.2, [ADR 0008](../adr/0008-two-limb-range-proofs.md) |
+| M3 | The 16-byte mask and the blinding are bound to the index, the one-time key, and, for the blinding, the amount. | §8.1 |
+| M5 | `r_lo` is a full scalar. `r_hi = 2^{-64}·(r − r_lo)`. | §8.1, ADR 0008 |
+| M6 | ed25519 prime-order subgroup, cofactor 8 only inside the derivation, no 1/8 storage. | §4 |
+| M7 | Version-1 key images stay on Monero `Hp`. FCMP++ outputs are not in version-1 rings. | §7, ADR 0009 |
+
+## 18. Out of scope
 
 FCMP++ circuits and parameters. The swap protocol (messages, state machine, punish path). Wallet scanning code. Block header layout beyond the transaction-leaf preimage. The numeric emission function. Any mainnet parameter.
 
-## 18. Licence
+## 19. Licence
 
 Structure adapted from the Monero Project's published transaction design is under the BSD-3-Clause notice reproduced in [ATTRIBUTION.md](../ATTRIBUTION.md). Copyright (c) 2014-2024, The Monero Project, with parts originally copyright (c) 2012-2013 The CryptoNote developers. The names of those projects and of their contributors are not used to endorse SCS Coin. No source file from those projects is copied into this repository. GPL-3.0 swap implementations are not copied.
