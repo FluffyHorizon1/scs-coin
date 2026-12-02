@@ -20,6 +20,8 @@
 //! that scale. Checked arithmetic returns [`Option`] on overflow.
 //! [`Amount::split_limbs`](Amount::split_limbs) splits one amount into two
 //! 64-bit limbs. That split is integer arithmetic, not a proof.
+//! [`encrypted_amount`] stores the amount as 16 little-endian bytes XORed
+//! with a caller-supplied mask. It does not derive that mask.
 //!
 //! # Range proofs and CLSAG
 //!
@@ -40,6 +42,7 @@
 pub mod adaptor;
 pub mod amount;
 pub mod clsag;
+pub mod encrypted_amount;
 pub mod hash;
 pub mod hash_to_point;
 pub mod key;
@@ -48,6 +51,9 @@ pub mod range_proof;
 
 pub use amount::{Amount, ATOMIC_PER_COIN, DECIMALS};
 pub use clsag::{verify as verify_clsag, ClsagError, ClsagSignature};
+pub use encrypted_amount::{
+    decode_encrypted_amount, encode_encrypted_amount, ENCRYPTED_AMOUNT_LEN,
+};
 pub use hash::{blake2b_512, domain_separated_sha3_256, sha3_256};
 pub use hash_to_point::{hash_to_ristretto, ristretto_from_uniform_bytes};
 pub use key::{PublicKey, SecretKey, Signature};
