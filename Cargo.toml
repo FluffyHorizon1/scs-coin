@@ -12,7 +12,9 @@ version = "0.0.0"
 edition = "2021"
 license = "BSD-3-Clause"
 publish = false
-rust-version = "1.100.1"
+# Lowest rustc that builds the workspace. sha2 0.11.3 requires 1.88, and
+# Rust 1.87.0 does not build it. rust-toolchain.toml stays on 1.100.1.
+rust-version = "1.88.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -39,8 +39,12 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
-    name: test
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -50,6 +54,36 @@ jobs:
           toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace
+
+  msrv:
+    name: msrv
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Read rust-version
+        id: msrv
+        run: |
+          version=$(awk -F'"' '/^rust-version = / { print $2; exit }' Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "workspace Cargo.toml has no package.rust-version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - name: Check the declared MSRV builds the workspace
+        env:
+          # rust-toolchain.toml selects the developer toolchain. rustup
+          # prefers that file over the toolchain this action installs, so
+          # the declared rust-version is selected by name.
+          RUSTUP_TOOLCHAIN: ${{ steps.msrv.outputs.version }}
+        run: |
+          got=$(rustc --version | awk '{ print $2 }')
+          test "$got" = "${{ steps.msrv.outputs.version }}"
+          cargo check --workspace --all-targets --locked
 
   deny:
     name: cargo-deny
@@ -62,7 +96,27 @@ jobs:
       # advisory database (the same database cargo-audit consults).
       # deny.toml's advisory ignore list stays empty, so RUSTSEC-2026-0387
       # and RUSTSEC-2026-0620 fail this job if a dependency pulls them.
+      # The cargo-audit job applies the same rule and passes no --ignore.
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+
+  audit:
+    name: cargo-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.100.1"
+      # cargo-audit 0.23.0 is the locked tool. This action SHA records the
+      # checksums for that release.
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-audit@0.23.0
+      # No audit.toml and no --ignore. RUSTSEC-2026-0387 and
+      # RUSTSEC-2026-0620 fail this job if a dependency pulls them.
+      - run: cargo audit
 
   gitleaks:
     name: gitleaks

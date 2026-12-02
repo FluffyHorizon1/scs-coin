@@ -1,0 +1,15 @@
+# Last matching pattern wins. The default owner is first so the paths
+# below stay explicit if the default line later names someone else.
+# Requiring a review from these owners is a branch-protection setting.
+
+* @FluffyHorizon1
+
+# Cryptography wrappers.
+/crates/scs-crypto/ @FluffyHorizon1
+
+# Emission crate. There is no separate consensus crate.
+/crates/scs-emission/ @FluffyHorizon1
+
+/.github/ @FluffyHorizon1
+
+/docs/adr/ @FluffyHorizon1
