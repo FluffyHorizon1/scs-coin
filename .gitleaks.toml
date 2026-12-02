@@ -1,15 +1,16 @@
 title = "SCS Coin"
+minVersion = "8.30.1"
 
 # Default rules stay on. This file does not replace them and does not
 # ignore a path. A finding is skipped only when the captured secret
-# contains one of the fixture markers below.
+# matches one of the anchored fixture markers below.
 [extend]
 useDefault = true
 
-[allowlist]
-description = "Clearly fake testnet fixtures. A real secret that does not contain these markers still fails the scan."
+[[allowlists]]
+description = "Clearly fake testnet fixtures. A real secret that does not match these markers still fails the scan."
 regexTarget = "secret"
 regexes = [
-    '''TESTNET-PLACEHOLDER-NOT-A-KEY!!!''',
-    '''FAKEKEY!''',
+    '''^TESTNET-PLACEHOLDER-NOT-A-KEY!!!$''',
+    '''^FAKEKEY!''',
 ]
