@@ -1,0 +1,3 @@
+# Check out text as LF. Windows runners otherwise turn the committed
+# emission vectors into CRLF, and the renderer comparison fails.
+* text=auto eol=lf
