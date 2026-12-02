@@ -1,6 +1,37 @@
 version: 2
 updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor-and-patch:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+        # Crypto and signing crates stay individual pull requests, including
+        # major bumps, so each one is reviewed against the tests on its own.
+        exclude-patterns:
+          - "curve25519-dalek"
+          - "curve25519-dalek-*"
+          - "monero-*"
+          - "*bulletproofs*"
+          - "*clsag*"
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions-minor-and-patch:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
