@@ -263,6 +263,7 @@ version = "0.0.0"
 name = "scs-node"
 version = "0.0.0"
 dependencies = [
+ "scs-crypto",
  "scs-emission",
 ]
 

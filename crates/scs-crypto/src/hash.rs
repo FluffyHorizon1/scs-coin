@@ -3,7 +3,7 @@
 //! SHA3-256 and BLAKE2b-512 are RustCrypto implementations. Domain separation
 //! is a length-prefixed encoding fed to SHA3-256. It is not a new hash function.
 
-use blake2::Blake2b512;
+use blake2::{Blake2b256, Blake2b512};
 use digest::Digest;
 use sha3::Sha3_256;
 
@@ -14,6 +14,16 @@ const DOMAIN_TAG: &[u8] = b"scs-coin/domain-sep/v1";
 #[must_use]
 pub fn sha3_256(data: &[u8]) -> [u8; 32] {
     let mut hasher = Sha3_256::new();
+    hasher.update(data);
+    hasher.finalize().into()
+}
+
+/// BLAKE2b with a 32-byte output (RFC 7693, via the `blake2` crate).
+///
+/// Transaction ids and the CLSAG message use this width.
+#[must_use]
+pub fn blake2b_256(data: &[u8]) -> [u8; 32] {
+    let mut hasher = Blake2b256::new();
     hasher.update(data);
     hasher.finalize().into()
 }
@@ -91,5 +101,17 @@ mod tests {
         assert_eq!(left, right);
         assert_ne!(left, other_domain);
         assert_ne!(left, raw);
+    }
+
+    #[test]
+    fn blake2b_256_is_not_a_truncated_blake2b_512() {
+        // BLAKE2b with a 32-byte digest. RFC 7693 puts the digest length in
+        // the parameter block, so this is not the first half of BLAKE2b-512.
+        // Values from Python's hashlib, which wraps the reference code.
+        let empty = "0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8";
+        let abc = "bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319";
+        assert_eq!(super::blake2b_256(b"").as_slice(), decode_hex(empty));
+        assert_eq!(super::blake2b_256(b"abc").as_slice(), decode_hex(abc));
+        assert_ne!(super::blake2b_256(b"abc")[..], blake2b_512(b"abc")[..32]);
     }
 }

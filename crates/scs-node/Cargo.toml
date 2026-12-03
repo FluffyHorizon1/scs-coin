@@ -1,6 +1,6 @@
 [package]
 name = "scs-node"
-description = "SCS Coin node consensus rules that need no private-transaction cryptography: difficulty, timestamps, supply. Testnet only."
+description = "SCS Coin node consensus rules that need no private-transaction cryptography: difficulty, timestamps, supply, coinbase transactions. Testnet only."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,4 +11,5 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+scs-crypto = { path = "../scs-crypto", version = "0.0.0" }
 scs-emission = { path = "../scs-emission", version = "0.0.0" }
