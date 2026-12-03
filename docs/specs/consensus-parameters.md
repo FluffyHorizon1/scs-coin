@@ -87,7 +87,7 @@ ASERT consumes the block timestamp, so the timestamp rules are part of the diffi
 - **Median time past.** The median of the previous 11 block timestamps. A new timestamp is strictly greater than that median. The window size is `network::MEDIAN_TIME_PAST_BLOCKS` (11).
 - **Future-time limit.** A timestamp is at most 7,200 seconds ahead of the validating node's clock. The limit is `network::FUTURE_TIME_LIMIT_SECONDS`.
 
-A block that fails either rule is invalid. Its timestamp is not fed into ASERT.
+A block that fails either rule is not accepted, and its timestamp is not fed into ASERT. Failing the median rule is permanent. Failing the future-time limit is not.
 
 `scs_node::timestamp` is the implementation. It fixes these points, which also wait for sign-off:
 
@@ -96,11 +96,15 @@ A block that fails either rule is invalid. Its timestamp is not fed into ASERT.
 - The future-time limit is inclusive. A timestamp exactly 7,200 seconds ahead of the node's clock is accepted.
 - A block that fails the median rule is invalid on that chain for good. A block that fails only the future-time limit can be valid later, when the clock has moved on.
 
-`ChainContext` applies both rules. A block that fails leaves it unchanged, which is how a rejected timestamp stays out of ASERT.
+`ChainContext` applies both rules. A block that fails leaves it unchanged, which is how a rejected timestamp stays out of ASERT. A block at the wrong height is not the next block of that chain, which says nothing about whether it is valid: `ContextError::is_invalid_block` is true only for a timestamp that fails the median rule.
 
-The two rules bound what one timestamp can do to the next target. On a chain that is keeping to its schedule, a timestamp at the future-time limit reads as at most 7,200 seconds behind, so it eases the next target by at most `2^(7200 / 172800)`, about 2.9%. On a steady chain the earliest timestamp the median rule allows is 719 seconds ahead of schedule, which makes the next target about 0.29% harder.
+The two rules bound what one timestamp can do to the next target, measured against the clock of the node that validates the block. On a chain that is keeping to its schedule, a timestamp at the future-time limit reads as up to 7,200 seconds behind, so it eases the next target by about 2.9%: `2^(7200 / 172800)` is 1.0293, and the rule's integer approximation can give slightly more, about 1.0294. On a steady chain the earliest timestamp the median rule allows is 719 seconds ahead of schedule, which makes the next target about 0.29% harder.
 
-Repeating the late timestamp on every block does not add up. Each one is held to 7,200 seconds against the clock, so the chain never reads as more than that far behind. Repeating the early timestamp does add up, because the median rule holds a timestamp only to earlier timestamps and not to the clock. In a run of blocks that each carry the earliest timestamp allowed, every block puts the chain almost another 120 seconds ahead of schedule. After 1,440 such blocks, two days of blocks, it reads as about one half-life ahead and the target is about halved. This makes blocks harder to find, never easier. It also lasts only as long as the run: the target depends only on the tip's height and timestamp, so the next block with a true timestamp undoes it at once. `crates/scs-node/tests/chain_simulation.rs` checks these figures.
+While blocks are validated as they are found, repeating the late timestamp on every block does not add up. Each one is held to 7,200 seconds against the clock, so the chain never reads as more than that far behind. Repeating the early timestamp does add up, because the median rule holds a timestamp only to earlier timestamps and not to the clock. In a run of blocks that each carry the earliest timestamp allowed, every block puts the chain almost another 120 seconds ahead of schedule. After 1,440 such blocks, two days of blocks, it reads as about one half-life ahead and the target is about halved. This makes blocks harder to find, never easier. It also lasts only as long as the run: the target depends only on the tip's height and timestamp, so the next block with a true timestamp undoes it at once.
+
+A chain that a miner holds back and publishes later is validated against the clock when it is published, not when its blocks were found. Its blocks can carry timestamps from the time it is published: later than the times they were found by as long as the chain was held back, and up to 7,200 seconds more. The first of them read as far behind schedule, so the blocks after them are easier, and the chain comes out ahead of its schedule. With the model miner of the test, at the hashrate the target suits, two days of blocks held back and stamped with the time they are published come to 1,807 blocks where the schedule has 1,440, and the chain then reads as 44,040 seconds ahead. Using the 7,200 seconds as well gives 1,839 blocks. Every node accepts these blocks, so the chain does not split, and the chain carries no more work than the hashes done. What changes is how many blocks, and so how much issuance, arrive in those two days. They arrive early, not in addition: the chain now reads as ahead of schedule, so its targets stay harder until the schedule catches up. Which of two chains a node follows is the fork-choice rule, which is not specified yet.
+
+`crates/scs-node/tests/chain_simulation.rs` checks these figures.
 
 ## LWMA fallback
 
@@ -158,5 +162,5 @@ The address tags are 16-bit version integers. They sit above Monero's single-byt
 
 - Treasury threshold, key holders, and any pre-mine lock. See the genesis spec. None of these are given a default in code. The tail amount is decided (0.3 coins per block) and is not in this list.
 - Before any public phase: merge-mining with Monero, or a RandomX variant. The private testnet uses RandomX with `scs-testnet-v1`.
-- The block header layout, and how the proof-of-work hash is compared with the target. Neither is specified, and `scs-node` does not assume one.
+- The block header layout, how the proof-of-work hash is compared with the target, and the fork-choice rule. None of them is specified, and `scs-node` does not assume one.
 - Sign-off on the points the code fixed on 3 Dec 2026: the list under "How the rule is computed", the timestamp list, and the supply ledger's bound on fees and burns. Each follows the aserti3-2d specification or Bitcoin's practice where one exists.

@@ -71,16 +71,20 @@ impl ChainContext {
 
     /// The context of a stored chain whose tip is `tip_height`.
     ///
-    /// `recent_timestamps` are the timestamps of the last eleven blocks,
-    /// oldest first, ending with the tip's. A chain of fewer than eleven
-    /// blocks passes all of them, starting with the genesis timestamp.
+    /// `recent_blocks` are the last eleven blocks, oldest first, ending with
+    /// the tip. A chain of fewer than eleven blocks passes all of them,
+    /// starting with the genesis block. [`Self::recent_blocks`] gives them in
+    /// this form.
     ///
-    /// The timestamps are taken as already validated. Only their count and,
-    /// where the genesis block is among them, its timestamp are checked.
+    /// The timestamps are taken as already validated. What is checked is the
+    /// count, that the heights go up by one and end at `tip_height`, and,
+    /// where the genesis block is among them, its timestamp. The height check
+    /// is what refuses a window passed newest first, which is the order a
+    /// walk back from the tip collects it in.
     pub fn resume(
         rule: Asert,
         tip_height: u64,
-        recent_timestamps: &[u64],
+        recent_blocks: &[BlockTime],
     ) -> Result<Self, ContextError> {
         let anchor = rule.anchor();
         if anchor.height != 0 {
@@ -93,18 +97,30 @@ impl ChainContext {
             .map_or(MEDIAN_TIME_PAST_WINDOW, |blocks| {
                 blocks.min(MEDIAN_TIME_PAST_WINDOW)
             });
-        if recent_timestamps.len() != expected {
+        if recent_blocks.len() != expected {
             return Err(ContextError::TimestampCount {
                 expected,
-                actual: recent_timestamps.len(),
+                actual: recent_blocks.len(),
             });
         }
-        let genesis_in_window = tip_height < MEDIAN_TIME_PAST_WINDOW as u64;
-        if genesis_in_window && recent_timestamps.first() != Some(&anchor.timestamp) {
+        // `expected` is at most `tip_height + 1`, so this does not wrap.
+        let oldest = tip_height - (expected as u64 - 1);
+        for (block, height) in recent_blocks.iter().zip(oldest..=tip_height) {
+            if block.height != height {
+                return Err(ContextError::WindowOutOfOrder {
+                    expected: height,
+                    actual: block.height,
+                });
+            }
+        }
+        let genesis_timestamp = recent_blocks.first().map(|block| block.timestamp);
+        if oldest == 0 && genesis_timestamp != Some(anchor.timestamp) {
             return Err(ContextError::GenesisTimestampMismatch);
         }
         let mut recent = [0; MEDIAN_TIME_PAST_WINDOW];
-        recent[..expected].copy_from_slice(recent_timestamps);
+        for (slot, block) in recent.iter_mut().zip(recent_blocks) {
+            *slot = block.timestamp;
+        }
         Ok(Self {
             rule,
             tip_height,
@@ -137,6 +153,18 @@ impl ChainContext {
     #[must_use]
     pub fn recent_timestamps(&self) -> &[u64] {
         &self.recent[..self.count]
+    }
+
+    /// The same blocks with their heights, oldest first: what
+    /// [`Self::resume`] takes.
+    pub fn recent_blocks(&self) -> impl Iterator<Item = BlockTime> + '_ {
+        // The window ends at the tip and holds `count` blocks, and `count`
+        // is at most `tip_height + 1`, so this does not wrap.
+        let oldest = self.tip_height - (self.count as u64 - 1);
+        self.recent_timestamps()
+            .iter()
+            .zip(oldest..=self.tip_height)
+            .map(|(&timestamp, height)| BlockTime { height, timestamp })
     }
 
     /// Median time past for the next block. Its timestamp must be greater.
@@ -210,6 +238,8 @@ pub enum ContextError {
     TimestampCount { expected: usize, actual: usize },
     /// A stored chain's genesis timestamp is not the anchor's.
     GenesisTimestampMismatch,
+    /// A stored chain's blocks do not go up by one height to the tip.
+    WindowOutOfOrder { expected: u64, actual: u64 },
     /// The block is not at the tip's height plus one.
     HeightOutOfOrder { expected: u64, actual: u64 },
     /// The tip is at the largest height there is.
@@ -220,12 +250,32 @@ pub enum ContextError {
 
 impl ContextError {
     /// Whether a later clock reading could accept the same block.
+    ///
+    /// False does not make the block invalid. A block at the wrong height,
+    /// for one, may still pass once the chain reaches its parent.
+    /// [`Self::is_invalid_block`] says whether the block is invalid.
     #[must_use]
     pub const fn may_pass_later(&self) -> bool {
         match self {
             Self::Timestamp(error) => error.may_pass_later(),
             _ => false,
         }
+    }
+
+    /// Whether the block breaks a rule of the chain it extends, so that no
+    /// later clock reading and no order of arrival can make it valid there.
+    ///
+    /// Only a timestamp that is not after the median time past does that. A
+    /// block at the wrong height is not the next block of this chain, which
+    /// says nothing about the block: one whose parent has not been accepted
+    /// yet passes once it is. Errors about the context itself are not about
+    /// the block either.
+    #[must_use]
+    pub const fn is_invalid_block(&self) -> bool {
+        matches!(
+            self,
+            Self::Timestamp(TimestampError::NotAfterMedianTimePast { .. })
+        )
     }
 }
 
@@ -253,6 +303,10 @@ impl fmt::Display for ContextError {
             Self::GenesisTimestampMismatch => write!(
                 f,
                 "the stored genesis timestamp is not the difficulty anchor's"
+            ),
+            Self::WindowOutOfOrder { expected, actual } => write!(
+                f,
+                "the stored blocks are out of height order: expected height {expected}, got {actual}"
             ),
             Self::HeightOutOfOrder { expected, actual } => {
                 write!(f, "expected the block at height {expected}, got {actual}")
@@ -299,6 +353,11 @@ mod tests {
 
     fn block(height: u64, timestamp: u64) -> BlockTime {
         BlockTime { height, timestamp }
+    }
+
+    /// The blocks a context keeps, in the form `resume` takes.
+    fn window(context: &ChainContext) -> Vec<BlockTime> {
+        context.recent_blocks().collect()
     }
 
     /// A chain of `blocks` blocks after genesis, each exactly on schedule.
@@ -355,7 +414,7 @@ mod tests {
             Err(ContextError::AnchorNotGenesis)
         );
         assert_eq!(
-            ChainContext::resume(above, 7, &[GENESIS_TIME; 8]),
+            ChainContext::resume(above, 7, &window(&on_schedule(7))),
             Err(ContextError::AnchorNotGenesis)
         );
     }
@@ -399,6 +458,7 @@ mod tests {
             })
         );
         assert!(!stale.may_pass_later());
+        assert!(stale.is_invalid_block());
         assert_eq!(context, before);
         assert_eq!(context.required_target(), before.required_target());
         // One second later is enough, even though it is before the tip's time.
@@ -460,11 +520,39 @@ mod tests {
             }
         );
         assert!(!error.may_pass_later());
+        assert!(!error.is_invalid_block());
         // The same timestamp at the right height is only too early to accept.
         let early = context
             .check_next(block(1, GENESIS_TIME + 10_000), GENESIS_TIME)
             .expect_err("too far ahead");
         assert!(early.may_pass_later());
+        assert!(!early.is_invalid_block());
+    }
+
+    #[test]
+    fn a_block_whose_parent_is_missing_is_not_invalid() {
+        // No clock reading lets block 7 in before block 6, but it is not
+        // invalid: once its parent is accepted, it passes.
+        let mut context = on_schedule(5);
+        let child = block(7, GENESIS_TIME + BLOCK_TIME * 7);
+        let error = context
+            .check_next(child, LATE_CLOCK)
+            .expect_err("parent missing");
+        assert_eq!(
+            error,
+            ContextError::HeightOutOfOrder {
+                expected: 6,
+                actual: 7,
+            }
+        );
+        assert!(!error.may_pass_later());
+        assert!(!error.is_invalid_block());
+        context
+            .accept(block(6, GENESIS_TIME + BLOCK_TIME * 6), LATE_CLOCK)
+            .expect("the parent");
+        context
+            .accept(child, LATE_CLOCK)
+            .expect("the same block, after its parent");
     }
 
     #[test]
@@ -482,6 +570,7 @@ mod tests {
             })
         );
         assert!(early.may_pass_later());
+        assert!(!early.is_invalid_block());
         assert_eq!(context, before);
         assert_eq!(context.check_next(ahead, now + 1), Ok(()));
         context.accept(ahead, now + 1).expect("one second later");
@@ -595,8 +684,10 @@ mod tests {
     fn resume_matches_a_walk_from_genesis() {
         for blocks in [0u64, 1, 5, 9, 10, 11, 12, 40] {
             let walked = on_schedule(blocks);
-            let resumed =
-                ChainContext::resume(rule(), blocks, walked.recent_timestamps()).expect("resume");
+            let window = window(&walked);
+            assert_eq!(window.len(), walked.recent_timestamps().len());
+            assert_eq!(window.last(), Some(&block(blocks, walked.tip_timestamp())));
+            let resumed = ChainContext::resume(rule(), blocks, &window).expect("resume");
             assert_eq!(resumed, walked, "{blocks} blocks");
             assert_eq!(resumed.required_target(), walked.required_target());
             assert_eq!(resumed.median_time_past(), walked.median_time_past());
@@ -604,9 +695,8 @@ mod tests {
     }
 
     #[test]
-    fn resume_checks_the_timestamp_count() {
-        let walked = on_schedule(40);
-        let eleven = walked.recent_timestamps();
+    fn resume_checks_the_block_count() {
+        let eleven = window(&on_schedule(40));
         assert_eq!(
             ChainContext::resume(rule(), 40, &eleven[1..]),
             Err(ContextError::TimestampCount {
@@ -623,33 +713,86 @@ mod tests {
         );
         // A chain of four blocks has four timestamps, not eleven.
         assert_eq!(
-            ChainContext::resume(rule(), 3, eleven),
+            ChainContext::resume(rule(), 3, &eleven),
             Err(ContextError::TimestampCount {
                 expected: 4,
                 actual: 11,
             })
         );
-        assert!(ChainContext::resume(rule(), u64::MAX, eleven).is_ok());
+    }
+
+    #[test]
+    fn resume_refuses_blocks_out_of_height_order() {
+        let walked = on_schedule(40);
+        let blocks = window(&walked);
+        // Newest first, the order a walk back from the tip collects them in.
+        // Every median would still come out right, since the median sorts,
+        // but the tip and the window's next shift would be wrong.
+        let mut newest_first = blocks.clone();
+        newest_first.reverse();
+        assert_eq!(
+            ChainContext::resume(rule(), 40, &newest_first),
+            Err(ContextError::WindowOutOfOrder {
+                expected: 30,
+                actual: 40,
+            })
+        );
+        // A window that ends below the tip it is given.
+        assert_eq!(
+            ChainContext::resume(rule(), 41, &blocks),
+            Err(ContextError::WindowOutOfOrder {
+                expected: 31,
+                actual: 30,
+            })
+        );
+        // A gap in the middle.
+        let mut gap = blocks.clone();
+        gap[5].height += 1;
+        assert_eq!(
+            ChainContext::resume(rule(), 40, &gap),
+            Err(ContextError::WindowOutOfOrder {
+                expected: 35,
+                actual: 36,
+            })
+        );
+        // On a short chain the heights are checked before the genesis block.
+        let mut short = window(&on_schedule(5));
+        short.reverse();
+        assert_eq!(
+            ChainContext::resume(rule(), 5, &short),
+            Err(ContextError::WindowOutOfOrder {
+                expected: 0,
+                actual: 5,
+            })
+        );
+        assert_eq!(ChainContext::resume(rule(), 40, &blocks), Ok(walked));
     }
 
     #[test]
     fn resume_checks_the_genesis_timestamp_while_it_is_in_the_window() {
-        let short = on_schedule(10);
-        let mut timestamps = short.recent_timestamps().to_vec();
-        assert_eq!(timestamps.len(), 11);
-        timestamps[0] += 1;
+        let mut blocks = window(&on_schedule(10));
+        assert_eq!(blocks.len(), 11);
+        blocks[0].timestamp += 1;
         assert_eq!(
-            ChainContext::resume(rule(), 10, &timestamps),
+            ChainContext::resume(rule(), 10, &blocks),
             Err(ContextError::GenesisTimestampMismatch)
         );
         // At height 11 the genesis block has left the window.
-        assert!(ChainContext::resume(rule(), 11, &timestamps).is_ok());
+        let later: Vec<BlockTime> = blocks
+            .iter()
+            .map(|stored| block(stored.height + 1, stored.timestamp))
+            .collect();
+        assert!(ChainContext::resume(rule(), 11, &later).is_ok());
     }
 
     #[test]
     fn the_last_height_has_no_successor() {
-        let timestamps = [GENESIS_TIME; MEDIAN_TIME_PAST_WINDOW];
-        let mut context = ChainContext::resume(rule(), u64::MAX, &timestamps).expect("resume");
+        let blocks: Vec<BlockTime> = (u64::MAX - 10..=u64::MAX)
+            .map(|height| block(height, GENESIS_TIME))
+            .collect();
+        assert_eq!(blocks.len(), MEDIAN_TIME_PAST_WINDOW);
+        let mut context = ChainContext::resume(rule(), u64::MAX, &blocks).expect("resume");
+        assert_eq!(window(&context), blocks);
         // So far ahead of schedule that the target is at its floor.
         assert_eq!(context.required_target(), U256::ONE);
         assert_eq!(
@@ -671,6 +814,7 @@ mod tests {
         for error in wrapped {
             assert!(error.source().is_some());
             assert!(!error.to_string().is_empty());
+            assert!(!error.is_invalid_block());
         }
         let plain = [
             ContextError::AnchorNotGenesis,
@@ -679,6 +823,10 @@ mod tests {
                 actual: 0,
             },
             ContextError::GenesisTimestampMismatch,
+            ContextError::WindowOutOfOrder {
+                expected: 30,
+                actual: 40,
+            },
             ContextError::HeightOutOfOrder {
                 expected: 1,
                 actual: 2,
@@ -689,6 +837,7 @@ mod tests {
             assert!(error.source().is_none());
             assert!(!error.to_string().is_empty());
             assert!(!error.may_pass_later());
+            assert!(!error.is_invalid_block());
         }
     }
 }

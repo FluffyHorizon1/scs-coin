@@ -255,3 +255,93 @@ fn held_back_timestamps_add_up_until_a_true_one_arrives() {
         .expect("true timestamp");
     assert_eq!(context.required_target(), start);
 }
+
+/// Mine on `chain` from `from` until `published`, holding the blocks back,
+/// and return the chain as nodes see it once the blocks are published.
+///
+/// Each block is stamped `stamp(found)`, or one second after the median time
+/// past if that is later. Every node validates the blocks when they are
+/// published, so the future-time limit is held to that time.
+fn publish_late(
+    mut chain: ChainContext,
+    from: u64,
+    published: u64,
+    stamp: impl Fn(u64) -> u64,
+) -> ChainContext {
+    let mut miner = Miner {
+        clock: u128::from(from - GENESIS_TIME) << 16,
+    };
+    loop {
+        let found = miner.mine(chain.required_target(), 16);
+        if found > published {
+            return chain;
+        }
+        let block = BlockTime {
+            height: chain.tip_height() + 1,
+            timestamp: stamp(found).max(chain.median_time_past() + 1),
+        };
+        chain
+            .accept(block, published)
+            .expect("valid when published");
+    }
+}
+
+#[test]
+fn a_chain_published_late_is_held_to_the_clock_when_it_is_published() {
+    const HELD_BACK: u64 = 172_800;
+
+    let start = power_of_two(240);
+    let mut context = ChainContext::testnet_genesis(GENESIS_TIME, start).expect("context");
+    for height in 1..=1_000u64 {
+        let timestamp = GENESIS_TIME + BLOCK_TIME * height;
+        context
+            .accept(BlockTime { height, timestamp }, timestamp)
+            .expect("on-schedule block");
+    }
+    let from = context.tip_timestamp();
+    let published = from + HELD_BACK;
+
+    // Two days of blocks by a miner at the hashrate the target suits. With
+    // the times the blocks were found, that is two days of blocks.
+    let found = publish_late(context, from, published, |found| found);
+    assert_eq!(found.tip_height(), 1_000 + 1_440);
+    assert_eq!(found.required_target(), start);
+
+    // Stamped with the time they are published, the first blocks read as
+    // two days behind schedule and make the blocks after them easier.
+    let late = publish_late(context, from, published, |_| published);
+    assert_eq!(late.tip_height(), 1_000 + 1_807);
+    assert_eq!(
+        late.rule().drift_seconds(late.tip_height(), published),
+        Ok(-44_040)
+    );
+    // The 7,200 seconds the future-time limit allows come on top.
+    let later = publish_late(context, from, published, |_| published + 6_600);
+    assert_eq!(later.tip_height(), 1_000 + 1_839);
+    assert!(later.tip_timestamp() <= published + 7_200);
+
+    // The blocks came early, not in addition. The chain now reads as ahead
+    // of schedule, so the targets stay harder until the schedule catches up,
+    // and the same miner brings it back to the starting target.
+    let mut chain = late;
+    let mut miner = Miner {
+        clock: u128::from(published - GENESIS_TIME) << 16,
+    };
+    for _ in 0..30_000 {
+        let found = miner.mine(chain.required_target(), 16);
+        let block = BlockTime {
+            height: chain.tip_height() + 1,
+            timestamp: found.max(chain.median_time_past() + 1),
+        };
+        chain.accept(block, found).expect("published as found");
+    }
+    // It stops two seconds ahead: the exponent division truncates, so the
+    // rule reads that as on schedule.
+    assert_eq!(
+        chain
+            .rule()
+            .drift_seconds(chain.tip_height(), chain.tip_timestamp()),
+        Ok(-2)
+    );
+    assert_eq!(chain.required_target(), start);
+}
