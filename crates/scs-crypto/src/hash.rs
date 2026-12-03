@@ -1,7 +1,8 @@
 //! Hashes.
 //!
-//! SHA3-256 and BLAKE2b-512 are RustCrypto implementations. Domain separation
-//! is a length-prefixed encoding fed to SHA3-256. It is not a new hash function.
+//! SHA3-256, BLAKE2b-256 and BLAKE2b-512 are RustCrypto implementations.
+//! Domain separation is a length-prefixed encoding fed to SHA3-256. It is not
+//! a new hash function.
 
 use blake2::{Blake2b256, Blake2b512};
 use digest::Digest;

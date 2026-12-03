@@ -18,7 +18,7 @@ Versions below are the ones resolved in `Cargo.lock`. Each crate's own
 | `ed25519-dalek` | 3.0.0 | BSD-3-Clause | Dalek Ed25519 signatures, on `curve25519-dalek` 5.1. No SCS-commissioned audit. |
 | `sha2` | 0.11.2 | MIT OR Apache-2.0 | RustCrypto SHA-512, used by dalek's hash-to-Ristretto. No SCS-commissioned audit. |
 | `sha3` | 0.11.0 | MIT OR Apache-2.0 | RustCrypto SHA3-256 (FIPS 202). No SCS-commissioned audit. |
-| `blake2` | 0.11.0 | MIT OR Apache-2.0 | RustCrypto BLAKE2b-512 (RFC 7693). No SCS-commissioned audit. |
+| `blake2` | 0.11.0 | MIT OR Apache-2.0 | RustCrypto BLAKE2b-256 and BLAKE2b-512 (RFC 7693). No SCS-commissioned audit. |
 | `digest` | 0.11.3 | MIT OR Apache-2.0 | RustCrypto digest trait used by the hashes above. No SCS-commissioned audit. |
 | `subtle` | 2.6.1 | BSD-3-Clause | Constant-time comparison. No SCS-commissioned audit. |
 | `zeroize` | 1.9.2 | MIT OR Apache-2.0 | Secret zeroization. `ed25519-dalek` clears the signing seed on drop through this crate. No SCS-commissioned audit. |

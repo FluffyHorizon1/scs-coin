@@ -31,7 +31,7 @@ The reference implementation is `scs-emission`. The tail is 0.3 coins per block,
 cargo run -p scs-emission --example emit_vectors > research/emission-vectors.txt
 ```
 
-The difficulty rule, the timestamp rules, and the supply check are in `scs-node`. The difficulty rule is checked against the 14,000 test vectors published with the aserti3-2d specification, and against `research/asert-vectors.txt` for the SCS parameters. This prints how the rule follows a change in hashrate, with a modelled miner and no hashing:
+The difficulty rule, the timestamp rules, the supply check, and the version-1 coinbase codec are in `scs-node`. The difficulty rule is checked against the 14,000 test vectors published with the aserti3-2d specification, and against `research/asert-vectors.txt` for the SCS parameters. The coinbase codec is checked against `research/tx-vectors.txt`, from a second implementation in `research/tx_reference.py`. This prints how the rule follows a change in hashrate, with a modelled miner and no hashing:
 
 ```bash
 cargo run -p scs-node --example difficulty_sim

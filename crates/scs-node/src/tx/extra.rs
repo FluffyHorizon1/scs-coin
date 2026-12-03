@@ -140,8 +140,9 @@ impl Extra {
     ///
     /// For each field, in this order: the tag is one version 1 defines, it
     /// comes after the tag before it, the length fits the tag, the total
-    /// stays under the cap, and the value is there. Which tags the
-    /// transaction's type requires or forbids is not checked here.
+    /// stays within the cap, the value is there, and for tag `0x02` the count
+    /// byte agrees with the length. Which tags the transaction's type
+    /// requires or forbids is not checked here.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, TxError> {
         let count = reader.u32()?;
         let mut extra = Self::default();
@@ -193,11 +194,18 @@ impl Extra {
                     extra.burn_tag = Some(value.try_into().map_err(|_| wrong_length)?);
                 }
                 _ => {
-                    // Tag 0x02. The count byte must agree with the length.
+                    // Tag 0x02. The length fits whole keys, checked above,
+                    // and the count byte must agree with it.
                     let (&count, rest) = value.split_first().ok_or(wrong_length)?;
                     let (keys, left_over) = rest.as_chunks::<32>();
-                    if keys.len() != usize::from(count) || !left_over.is_empty() {
+                    if !left_over.is_empty() {
                         return Err(wrong_length);
+                    }
+                    if keys.len() != usize::from(count) {
+                        return Err(TxError::ExtraKeyCount {
+                            count,
+                            keys: keys.len(),
+                        });
                     }
                     extra.additional_public_keys = keys.to_vec();
                 }

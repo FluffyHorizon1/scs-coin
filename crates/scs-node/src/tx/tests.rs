@@ -13,6 +13,23 @@ fn counting<const N: usize>(seed: u8) -> [u8; N] {
     core::array::from_fn(|index| seed.wrapping_add(index as u8))
 }
 
+/// `0xa0, 0xa1, …, 0xbe`, then `0x0f`: a scalar below the group order `l`,
+/// which is a little over `2^252`.
+fn blinding() -> [u8; 32] {
+    let mut bytes = counting(0xa0);
+    bytes[31] = 0x0f;
+    bytes
+}
+
+/// The group order `l`, little-endian.
+const ORDER: [u8; 32] = [
+    0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+];
+
+/// Offset of the blinding in every coinbase.
+const BLINDING_AT: usize = EXTRA_AT - 32;
+
 fn output(amount: u128) -> CoinbaseOutput {
     CoinbaseOutput {
         one_time_key: counting(0x10),
@@ -20,7 +37,7 @@ fn output(amount: u128) -> CoinbaseOutput {
         view_tag: 0x7f,
         enc_amount: counting(0x80),
         public_amount: Atomic::new(amount),
-        blinding: counting(0xa0),
+        blinding: blinding(),
     }
 }
 
@@ -108,7 +125,7 @@ fn the_encoding_is_the_layout_in_the_spec() {
     expected.push(0x7f); // view tag
     expected.extend_from_slice(&counting::<16>(0x80)); // encrypted amount
     expected.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]); // public amount
-    expected.extend_from_slice(&counting::<32>(0xa0)); // blinding
+    expected.extend_from_slice(&blinding());
     assert_eq!(expected.len(), EXTRA_AT);
     expected.extend_from_slice(&[3, 0, 0, 0]); // three extra fields
     expected.extend_from_slice(&[0x01, 32, 0]);
@@ -187,11 +204,41 @@ fn a_changed_byte_is_refused_or_reads_as_a_different_coinbase() {
             }
         }
         // The height, the output's bytes and amount, and the extra values
-        // may be anything: 8 + 32 + 32 + 1 + 16 + 16 + 32 bytes in every
-        // coinbase, 255 changes each, plus the extra values.
-        let free_bytes = 137 + tx.extra().value_len()
+        // may be anything: 8 + 32 + 32 + 1 + 16 + 16 bytes in every
+        // coinbase, and 31 of the blinding's, 255 changes each, plus the
+        // extra values. The blinding's last byte, `0x0f`, keeps the scalar
+        // below the group order only while it stays below `0x10`: 15
+        // changes.
+        let free_bytes = 136 + tx.extra().value_len()
             - usize::from(!tx.extra().additional_public_keys.is_empty());
-        assert_eq!(accepted, free_bytes * 255);
+        assert_eq!(accepted, free_bytes * 255 + 15);
+    }
+}
+
+#[test]
+fn a_byte_added_or_taken_out_is_refused() {
+    // The fields before the extras take 166 bytes whatever they hold. The
+    // extras of a coinbase take 39 bytes, 50, 43 + 32k or 54 + 32k, for k
+    // additional keys. So no coinbase is one byte longer or shorter than
+    // these two, and every byte added or taken out has to be refused,
+    // however the fields after it then read.
+    for tx in [minimal(), full()] {
+        let bytes = tx.encode();
+        for at in 0..=bytes.len() {
+            for value in 0..=u8::MAX {
+                let mut longer = bytes.clone();
+                longer.insert(at, value);
+                assert!(
+                    CoinbaseTx::decode(&longer).is_err(),
+                    "{value:#04x} added at {at}"
+                );
+            }
+            if at < bytes.len() {
+                let mut shorter = bytes.clone();
+                shorter.remove(at);
+                assert!(CoinbaseTx::decode(&shorter).is_err(), "byte {at} taken out");
+            }
+        }
     }
 }
 
@@ -320,6 +367,50 @@ fn a_coinbase_has_one_coinbase_input_and_one_coinbase_output() {
 }
 
 #[test]
+fn the_blinding_is_a_canonical_scalar() {
+    // `l - 1` is the largest canonical scalar.
+    let mut largest = ORDER;
+    largest[0] -= 1;
+    let tx = CoinbaseTx::decode(&changed(BLINDING_AT, &largest)).expect("below the order");
+    assert_eq!(tx.output().blinding, largest);
+    assert!(CoinbaseTx::decode(&changed(BLINDING_AT, &[0; 32])).is_ok());
+    // `l`, `l + 1`, the top bit and all ones stand for smaller scalars.
+    let mut above = ORDER;
+    above[0] += 1;
+    let mut top_bit = [0; 32];
+    top_bit[31] = 0x80;
+    for blinding in [ORDER, above, top_bit, [0xff; 32]] {
+        let bytes = changed(BLINDING_AT, &blinding);
+        assert_eq!(
+            CoinbaseTx::decode(&bytes),
+            Err(TxError::NonCanonicalBlinding)
+        );
+        // After the output type, and before the extra fields.
+        let mut wrong_type = bytes.clone();
+        wrong_type[36] = 1;
+        assert_eq!(
+            CoinbaseTx::decode(&wrong_type),
+            Err(TxError::CoinbaseOutputType(1))
+        );
+        assert_eq!(
+            CoinbaseTx::decode(&bytes[..EXTRA_AT]),
+            Err(TxError::NonCanonicalBlinding)
+        );
+        // The same when a coinbase is built from its fields, before `extra`.
+        let mut fields = output(1);
+        fields.blinding = blinding;
+        assert_eq!(
+            CoinbaseTx::new(7, fields, key_only()),
+            Err(TxError::NonCanonicalBlinding)
+        );
+        assert_eq!(
+            CoinbaseTx::new(7, fields, Extra::default()),
+            Err(TxError::NonCanonicalBlinding)
+        );
+    }
+}
+
+#[test]
 fn extra_tags_are_the_four_of_version_one() {
     for tag in [0x00, 0x03, 0x0f, 0x11, 0x1f, 0x21, 0x2f, 0x31, 0xff] {
         assert_eq!(
@@ -383,16 +474,6 @@ fn each_extra_value_has_its_tags_length() {
             "tag {tag:#04x}, {len} bytes"
         );
     }
-    // The count byte of tag 0x02 has to agree with the length: no zero
-    // count, and no count that says more or fewer keys than there are.
-    let mut keys = additional_keys(2);
-    for count in [0, 1, 3, u8::MAX] {
-        keys[0] = count;
-        assert_eq!(
-            CoinbaseTx::decode(&with_extras(&[(0x01, vec![0; 32]), (0x02, keys.clone())])),
-            Err(TxError::ExtraLength { tag: 0x02, len: 65 })
-        );
-    }
     // The length is checked against the tag before the value is read, so a
     // wrong length is reported as one even when the bytes run out or the
     // length is over the cap.
@@ -408,6 +489,39 @@ fn each_extra_value_has_its_tags_length() {
             tag: 0x01,
             len: 0xffff,
         })
+    );
+}
+
+#[test]
+fn the_key_count_agrees_with_the_value() {
+    // The count byte of tag 0x02 has to agree with the keys the length
+    // holds: no zero count, and no count of more or fewer keys than there
+    // are.
+    let mut keys = additional_keys(2);
+    for count in [0, 1, 3, u8::MAX] {
+        keys[0] = count;
+        assert_eq!(
+            CoinbaseTx::decode(&with_extras(&[(0x01, vec![0; 32]), (0x02, keys.clone())])),
+            Err(TxError::ExtraKeyCount { count, keys: 2 })
+        );
+    }
+    // The count is read after the length, the cap and the value, so those
+    // faults come first.
+    keys[0] = 3;
+    assert_eq!(
+        CoinbaseTx::decode(&with_extras(&[
+            (0x01, vec![0; 32]),
+            (0x02, keys[..64].to_vec()),
+        ])),
+        Err(TxError::ExtraLength { tag: 0x02, len: 64 })
+    );
+    let mut raw = vec![0x01, 32, 0];
+    raw.extend_from_slice(&[0; 32]);
+    raw.extend_from_slice(&[0x02, 65, 0]);
+    raw.extend_from_slice(&keys[..40]);
+    assert_eq!(
+        CoinbaseTx::decode(&with_raw_extras(2, &raw)),
+        Err(TxError::Truncated)
     );
 }
 
@@ -572,6 +686,9 @@ fn every_field_is_under_the_txid() {
     output = *base.output();
     output.public_amount = Atomic::new(output.public_amount.get() + 1);
     others.push(CoinbaseTx::new(base.height(), output, base.extra().clone()));
+    output = *base.output();
+    output.blinding[0] ^= 1;
+    others.push(CoinbaseTx::new(base.height(), output, base.extra().clone()));
     for other in others {
         let other = other.expect("coinbase");
         assert_ne!(other.txid(), base.txid());
@@ -589,30 +706,50 @@ fn a_coinbase_hands_its_height_and_amount_to_the_supply_ledger() {
     let genesis = CoinbaseTx::new(0, output(premine.get()), key_only()).expect("genesis");
     let decoded = CoinbaseTx::decode(&genesis.encode()).expect("decode");
     ledger
-        .apply(decoded.block_supply(Atomic::ZERO, Atomic::ZERO))
+        .apply(
+            decoded
+                .block_supply(0, Atomic::ZERO, Atomic::ZERO)
+                .expect("height 0"),
+        )
         .expect("genesis supply");
 
     // Block 1 pays the subsidy and the block's fees.
     let fees = Atomic::new(5);
     let amount = schedule.expected_coinbase(1, fees).expect("block 1");
     let one = CoinbaseTx::new(1, output(amount.get()), key_only()).expect("coinbase");
-    let supply = one.block_supply(fees, Atomic::ZERO);
+    let supply = one.block_supply(1, fees, Atomic::new(3)).expect("height 1");
     assert_eq!(supply.height, 1);
     assert_eq!(supply.coinbase, amount);
     assert_eq!(supply.fees, fees);
-    assert_eq!(supply.burned, Atomic::ZERO);
+    assert_eq!(supply.burned, Atomic::new(3));
 
-    // One atomic unit over is refused, and so is the coinbase of another
-    // height. Neither changes the ledger.
+    // The coinbase input carries the block's height. Another height is
+    // refused before any ledger sees it, whichever block it would fit.
+    let two = CoinbaseTx::new(2, output(amount.get()), key_only()).expect("coinbase");
+    assert_eq!(
+        two.block_supply(1, fees, Atomic::ZERO),
+        Err(TxError::CoinbaseHeight {
+            expected: 1,
+            actual: 2,
+        })
+    );
+    assert_eq!(
+        one.block_supply(2, fees, Atomic::ZERO),
+        Err(TxError::CoinbaseHeight {
+            expected: 2,
+            actual: 1,
+        })
+    );
+
+    // One atomic unit over is refused, and so is block 2 before block 1.
+    // Neither changes the ledger.
     let before = ledger.clone();
     let over = CoinbaseTx::new(1, output(amount.get() + 1), key_only()).expect("coinbase");
-    assert!(matches!(
-        ledger.apply(over.block_supply(fees, Atomic::ZERO)),
-        Err(SupplyError::Emission(_))
-    ));
-    let elsewhere = CoinbaseTx::new(2, output(amount.get()), key_only()).expect("coinbase");
+    let over = over.block_supply(1, fees, Atomic::ZERO).expect("height 1");
+    assert!(matches!(ledger.apply(over), Err(SupplyError::Emission(_))));
+    let early = two.block_supply(2, fees, Atomic::ZERO).expect("height 2");
     assert_eq!(
-        ledger.apply(elsewhere.block_supply(fees, Atomic::ZERO)),
+        ledger.apply(early),
         Err(SupplyError::HeightOutOfOrder {
             expected: 1,
             actual: 2,
@@ -639,6 +776,7 @@ fn errors_have_messages() {
         TxError::CoinbaseInputType(1),
         TxError::CoinbaseOutputCount(2),
         TxError::CoinbaseOutputType(1),
+        TxError::NonCanonicalBlinding,
         TxError::UnknownExtraTag(3),
         TxError::SwapHintInVersion1,
         TxError::ExtraTagOrder {
@@ -646,12 +784,17 @@ fn errors_have_messages() {
             tag: 0x01,
         },
         TxError::ExtraLength { tag: 1, len: 31 },
+        TxError::ExtraKeyCount { count: 3, keys: 2 },
         TxError::ExtraTooLarge {
             len: 1_025,
             cap: 1_024,
         },
         TxError::MissingTxPublicKey,
         TxError::BurnTagNotAllowed,
+        TxError::CoinbaseHeight {
+            expected: 1,
+            actual: 2,
+        },
     ];
     let mut messages: Vec<String> = errors.iter().map(ToString::to_string).collect();
     for (error, message) in errors.iter().zip(&messages) {
@@ -664,7 +807,19 @@ fn errors_have_messages() {
     }
     assert_eq!(messages[4], "standard transactions cannot be checked yet");
     assert_eq!(messages[5], "burn transactions cannot be checked yet");
-    assert_eq!(messages[12], "extra tag 0x03 does not exist in version 1");
+    assert_eq!(
+        messages[12],
+        "the coinbase blinding is not below the group order"
+    );
+    assert_eq!(messages[13], "extra tag 0x03 does not exist in version 1");
+    assert_eq!(
+        messages[17],
+        "extra tag 0x02 counts 3 keys, but its value holds 2"
+    );
+    assert_eq!(
+        messages[21],
+        "the coinbase input carries height 2, not the block's height 1"
+    );
     messages.sort();
     messages.dedup();
     assert_eq!(messages.len(), errors.len());

@@ -2,33 +2,59 @@
 //!
 //! `docs/specs/tx-format.md` defines the format. This module decodes and
 //! encodes the one transaction type a node can check without
-//! private-transaction cryptography: the coinbase (§9). It accepts one byte
-//! string per transaction and no other. Decoding and then encoding gives back
-//! the bytes that were decoded, and a byte string for which that would not
-//! hold is refused (§5: canonicality is consensus).
+//! private-transaction cryptography: the coinbase (§9). Decoding and then
+//! encoding gives back the bytes that were decoded, and a byte string for
+//! which that would not hold is refused (§5: canonicality is consensus). For
+//! the same reason the published blinding has to be a canonical scalar,
+//! below the group order. A value at or above the order opens the same
+//! commitment as that value minus the order, so it would be a second
+//! encoding of one coinbase.
 //!
-//! It checks the layout of §5, §6.2, §8.1 and §12, and the coinbase rules of
-//! §9 that are about bytes: one input of type 3, one output of type 2, a zero
-//! fee, a transaction public key, no burn tag, and an empty witness. Decoding
-//! reads the bytes in order and reports the first fault it meets. The two
-//! rules on which extra tags a coinbase carries are checked once every extra
-//! field has been read, and bytes left over are checked last.
+//! It checks the layout of §5, §6.2, §8.1 and §12, the coinbase rules of §9
+//! that are about bytes (one input of type 3, one output of type 2, a zero
+//! fee, and an empty witness), and the extra-field rules of §12: tags that
+//! version 1 defines, unique and ascending, lengths that fit them, a `0x02`
+//! count byte that agrees with its keys, the cap on their values, a
+//! transaction public key, and no burn tag on a coinbase.
+//!
+//! Decoding stops at the first fault in this order: version, type, fee,
+//! input count, input type, height, output count, output type, the output's
+//! fields, the blinding, and the extra count. Then, for each extra field,
+//! its tag (defined, then after the one before), its length (fits the tag,
+//! then keeps the running total within the cap), its value, and for tag
+//! `0x02` the count byte. Then a missing transaction public key, a burn tag,
+//! and bytes left over. Running out of bytes at any step is
+//! [`TxError::Truncated`], so a value that is cut short is reported as that
+//! even when its count byte is wrong.
 //!
 //! What it leaves to other code:
 //!
 //! - Standard and burn transactions are refused with
-//!   [`TxError::Unsupported`]. Checking one needs CLSAG and range-proof
-//!   verification, which wait on upstream releases (#15), so a node has to
-//!   refuse them for now in any case.
-//! - Points are kept as bytes and not decoded. Checking that `commitment` is
+//!   [`TxError::Unsupported`]. A standard transaction needs CLSAG and
+//!   range-proof verification, and a burn needs CLSAG and the burn tag's
+//!   hash-to-point (§10). The CLSAG and Bulletproofs+ crates are not
+//!   dependencies while their releases pull RUSTSEC-2026-0387 and
+//!   RUSTSEC-2026-0620, so a node has to refuse both types for now in any
+//!   case.
+//! - Points are kept as bytes and not decoded: §16 still lists the group
+//!   encoding as open. Checking that `commitment` is
 //!   `blinding·G + public_amount·H` needs the generator `H`, which this
-//!   repository does not fix yet. Checking `enc_amount` and the view tag
-//!   needs the Carrot derivation, which is not pinned (§16).
-//! - The coinbase input's height has to be the block's, and its amount the
-//!   schedule's. [`CoinbaseTx::block_supply`] hands both to the
-//!   [`SupplyLedger`](crate::SupplyLedger), which checks them.
+//!   repository does not fix yet.
+//! - Whether `enc_amount` decrypts to `public_amount` (§9), and the view
+//!   tag, depend on the recipient's keys. Only a wallet can check them.
+//! - The block's height comes from the block, whose format is not specified.
+//!   [`CoinbaseTx::block_supply`] takes it and refuses a coinbase whose
+//!   input carries another height (§6.2). It hands the height and the amount
+//!   to the [`SupplyLedger`](crate::SupplyLedger), which checks the height
+//!   against its tip and the amount against `reward(height) + fees`. That
+//!   sum is the rule of `emission.md` and the consensus parameters.
+//!   `tx-format.md` §9, §13 and §16 say instead that the public amount is the
+//!   subsidy and that how fees are paid is open (#4).
 //! - The block header and the Merkle tree are not specified (§11). This
 //!   module computes the leaf that §11 requires of them and stops there.
+//!
+//! So a coinbase that decodes and that the ledger accepts is not yet known
+//! to be valid: its points and its commitment's opening are unchecked.
 
 use core::fmt;
 
@@ -100,8 +126,9 @@ impl TxType {
 
 /// The output of a coinbase transaction: output type 2 (§8.1, §9).
 ///
-/// The keys, the commitment and the encrypted amount are kept as bytes and
-/// are not checked here. See the module documentation.
+/// The keys, the commitment, the view tag and the encrypted amount are kept
+/// as bytes and not checked here. The blinding is checked only to be a
+/// canonical scalar. See the module documentation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CoinbaseOutput {
     /// The one-time stealth public key.
@@ -114,7 +141,8 @@ pub struct CoinbaseOutput {
     pub enc_amount: [u8; 16],
     /// The amount in clear, in atomic units.
     pub public_amount: Atomic,
-    /// The commitment's blinding factor, published so anyone can open it.
+    /// The commitment's blinding factor, published so anyone can open it. A
+    /// little-endian scalar below the group order.
     pub blinding: [u8; 32],
 }
 
@@ -136,9 +164,11 @@ impl CoinbaseTx {
 
     /// The coinbase of the block at `height`.
     ///
-    /// `extra` must carry a transaction public key and no burn tag, and
-    /// stay under [`EXTRA_VALUE_CAP`].
+    /// The output's blinding must be a canonical scalar, and `extra` must
+    /// carry a transaction public key, no burn tag, and at most
+    /// [`EXTRA_VALUE_CAP`] bytes of values. The checks run in that order.
     pub fn new(height: u64, output: CoinbaseOutput, extra: Extra) -> Result<Self, TxError> {
+        check_blinding(&output.blinding)?;
         extra.check_coinbase()?;
         Ok(Self {
             height,
@@ -190,6 +220,7 @@ impl CoinbaseTx {
             public_amount: Atomic::new(reader.u128()?),
             blinding: reader.array()?,
         };
+        check_blinding(&output.blinding)?;
         let extra = Extra::decode(&mut reader)?;
         extra.check_coinbase()?;
         // A coinbase's witness is empty, so the transaction ends here.
@@ -263,21 +294,32 @@ impl CoinbaseTx {
         leaf(&self.txid(), &self.witness_id())
     }
 
-    /// The block's totals as the supply ledger takes them, with this
-    /// coinbase's height and amount.
+    /// The totals of the block at `block_height` as the supply ledger takes
+    /// them, with this coinbase's amount.
     ///
-    /// `fees` and `burned` are the sums over the block's other transactions.
-    /// The ledger checks the height against the chain, which is the rule that
-    /// the coinbase input carries the block's height, and the amount against
-    /// the schedule.
-    #[must_use]
-    pub const fn block_supply(&self, fees: Atomic, burned: Atomic) -> BlockSupply {
-        BlockSupply {
-            height: self.height,
+    /// The coinbase input has to carry the block's height (§6.2), so a
+    /// coinbase whose height is not `block_height` is refused here, whatever
+    /// state a ledger is in. `fees` and `burned` are the sums over the block's
+    /// other transactions. The ledger then checks the height against its tip
+    /// and the amount against `reward(height) + fees`.
+    pub const fn block_supply(
+        &self,
+        block_height: u64,
+        fees: Atomic,
+        burned: Atomic,
+    ) -> Result<BlockSupply, TxError> {
+        if self.height != block_height {
+            return Err(TxError::CoinbaseHeight {
+                expected: block_height,
+                actual: self.height,
+            });
+        }
+        Ok(BlockSupply {
+            height: block_height,
             coinbase: self.output.public_amount,
             fees,
             burned,
-        }
+        })
     }
 }
 
@@ -298,6 +340,15 @@ pub fn witness_id(witness: &[u8]) -> [u8; 32] {
 #[must_use]
 pub fn leaf(txid: &[u8; 32], witness_id: &[u8; 32]) -> [u8; 32] {
     domain_hash(LEAF_DOMAIN, &[txid, witness_id])
+}
+
+/// Refuse a blinding at or above the group order (§5).
+fn check_blinding(blinding: &[u8; 32]) -> Result<(), TxError> {
+    if scs_crypto::scalar::is_canonical(blinding) {
+        Ok(())
+    } else {
+        Err(TxError::NonCanonicalBlinding)
+    }
 }
 
 /// BLAKE2b-256 of `domain || 0x00 || parts`.
@@ -377,8 +428,8 @@ pub enum TxError {
     UnsupportedVersion(u16),
     /// A `tx_type` byte that is not 0, 1 or 2.
     UnknownTxType(u8),
-    /// A standard or burn transaction. Checking one needs CLSAG and range
-    /// proofs, which are not linked yet.
+    /// A standard or burn transaction, which this module cannot check yet
+    /// (see the module documentation). Never [`TxType::Coinbase`].
     Unsupported(TxType),
     /// A coinbase whose fee is not zero.
     CoinbaseFee(u128),
@@ -390,6 +441,9 @@ pub enum TxError {
     CoinbaseOutputCount(u32),
     /// A coinbase output that is not of type 2.
     CoinbaseOutputType(u8),
+    /// A coinbase blinding at or above the group order. It opens the same
+    /// commitment as a smaller value, so it is a second encoding.
+    NonCanonicalBlinding,
     /// An extra tag that version 1 does not define.
     UnknownExtraTag(u8),
     /// Extra tag `0x20`, the swap adaptor hint, which version 1 refuses.
@@ -398,12 +452,19 @@ pub enum TxError {
     ExtraTagOrder { previous: u8, tag: u8 },
     /// An extra value whose length does not fit its tag.
     ExtraLength { tag: u8, len: u16 },
+    /// A tag `0x02` count byte that disagrees with the number of keys in its
+    /// value.
+    ExtraKeyCount { count: u8, keys: usize },
     /// Extra values over [`EXTRA_VALUE_CAP`] bytes in total.
     ExtraTooLarge { len: usize, cap: usize },
     /// No transaction public key (extra tag `0x01`).
     MissingTxPublicKey,
     /// A burn tag (extra tag `0x30`) on a transaction that is not a burn.
     BurnTagNotAllowed,
+    /// A coinbase input whose height is not the block's. Only
+    /// [`CoinbaseTx::block_supply`] reports this, as decoding does not know
+    /// the block.
+    CoinbaseHeight { expected: u64, actual: u64 },
 }
 
 impl fmt::Display for TxError {
@@ -436,6 +497,9 @@ impl fmt::Display for TxError {
             Self::CoinbaseOutputType(output_type) => {
                 write!(f, "the coinbase output has type {output_type}, not 2")
             }
+            Self::NonCanonicalBlinding => {
+                write!(f, "the coinbase blinding is not below the group order")
+            }
             Self::UnknownExtraTag(tag) => {
                 write!(f, "extra tag {tag:#04x} does not exist in version 1")
             }
@@ -450,6 +514,10 @@ impl fmt::Display for TxError {
             Self::ExtraLength { tag, len } => {
                 write!(f, "extra tag {tag:#04x} cannot have a {len}-byte value")
             }
+            Self::ExtraKeyCount { count, keys } => write!(
+                f,
+                "extra tag 0x02 counts {count} keys, but its value holds {keys}"
+            ),
             Self::ExtraTooLarge { len, cap } => {
                 write!(f, "extra values come to {len} bytes, over the cap of {cap}")
             }
@@ -459,6 +527,10 @@ impl fmt::Display for TxError {
             Self::BurnTagNotAllowed => {
                 write!(f, "a burn tag (extra tag 0x30) is allowed only on a burn")
             }
+            Self::CoinbaseHeight { expected, actual } => write!(
+                f,
+                "the coinbase input carries height {actual}, not the block's height {expected}"
+            ),
         }
     }
 }
