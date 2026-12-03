@@ -1,0 +1,197 @@
+//! The difficulty rule, the timestamp rules, and the supply ledger on one
+//! simulated chain.
+//!
+//! Nothing is hashed here. The miner is a model: it finds each block after
+//! exactly the expected number of hashes for the block's target, at a
+//! hashrate the test sets. The model is integer arithmetic with no random
+//! numbers, so every run gives the same chain.
+
+use scs_emission::{Atomic, Schedule};
+use scs_node::{BlockSupply, BlockTime, ChainContext, SupplyLedger, U256};
+
+const GENESIS_TIME: u64 = 1_800_000_000;
+const BLOCK_TIME: u64 = 120;
+const HALF_LIFE: i128 = 172_800;
+
+fn power_of_two(exponent: u32) -> U256 {
+    U256::ONE.checked_shl(exponent).expect("below 2^256")
+}
+
+/// The low 64 bits of a value.
+fn low_u64(value: U256) -> u64 {
+    let bytes = value.to_be_bytes();
+    let mut low = [0u8; 8];
+    low.copy_from_slice(&bytes[24..]);
+    u64::from_be_bytes(low)
+}
+
+/// A miner that finds each block after exactly the expected number of hashes.
+struct Miner {
+    /// Time since genesis, in units of 2^-16 seconds.
+    clock: u128,
+}
+
+impl Miner {
+    /// Mine one block at `target` with a hashrate of `2^hashrate_log2` hashes
+    /// per 120 seconds, and return the time it is found.
+    ///
+    /// A block at target `2^(256 - hashrate_log2)` takes exactly 120 seconds.
+    fn mine(&mut self, target: U256, hashrate_log2: u32) -> u64 {
+        // A block takes 2^256 / target hashes on average. Write the target
+        // as `top × 2^(bits - 64)`, with `top` its highest 64 bits. The time
+        // in seconds is then
+        //
+        //   120 × 2^(256 - hashrate_log2) / target
+        //     = 120 × 2^(320 - bits - hashrate_log2) / top
+        //
+        // and 16 more bits in the numerator keep the fraction of a second.
+        let bits = target.bit_len();
+        assert!(bits >= 64, "the model needs a target of 64 bits or more");
+        let top = low_u64(target >> (bits - 64));
+        let shift = 336 - bits - hashrate_log2;
+        assert!(shift <= 120, "the model's numerator would not fit");
+        self.clock += (120u128 << shift) / u128::from(top);
+        GENESIS_TIME + u64::try_from(self.clock >> 16).expect("clock fits")
+    }
+}
+
+#[test]
+fn the_chain_settles_one_half_life_per_doubling_of_hashrate() {
+    const BLOCKS_PER_PHASE: u64 = 30_000;
+
+    let schedule = Schedule::proposed();
+    let start = power_of_two(240);
+    let mut context = ChainContext::testnet_genesis(GENESIS_TIME, start).expect("context");
+    let mut ledger = SupplyLedger::new();
+    ledger
+        .apply(BlockSupply {
+            height: 0,
+            coinbase: schedule
+                .expected_coinbase(0, Atomic::ZERO)
+                .expect("premine"),
+            fees: Atomic::ZERO,
+            burned: Atomic::ZERO,
+        })
+        .expect("genesis supply");
+    let mut miner = Miner { clock: 0 };
+    let mut timestamps = vec![GENESIS_TIME];
+
+    // The starting target suits a hashrate of 2^16 hashes per 120 seconds.
+    // Each phase sets another hashrate, and names how many half-lives behind
+    // its schedule the chain has to be for the target to suit it: one
+    // half-life less for each doubling.
+    let phases: [(u32, i128); 3] = [(18, -2), (19, -3), (15, 1)];
+
+    for (hashrate_log2, half_lives_behind) in phases {
+        let mut shortest = u64::MAX;
+        let mut longest = 0;
+        for _ in 0..BLOCKS_PER_PHASE {
+            let timestamp = miner.mine(context.required_target(), hashrate_log2);
+            let height = context.tip_height() + 1;
+            let interval = timestamp - context.tip_timestamp();
+            shortest = shortest.min(interval);
+            longest = longest.max(interval);
+            // The validating node's clock reads the time the block was found.
+            context
+                .accept(BlockTime { height, timestamp }, timestamp)
+                .expect("block");
+            ledger
+                .apply(BlockSupply {
+                    height,
+                    coinbase: schedule
+                        .expected_coinbase(height, Atomic::ZERO)
+                        .expect("coinbase"),
+                    fees: Atomic::ZERO,
+                    burned: Atomic::ZERO,
+                })
+                .expect("supply");
+            timestamps.push(timestamp);
+        }
+
+        // The phase ends at the fixed point, not near it.
+        let tip = context.tip_height();
+        assert_eq!(
+            context.rule().drift_seconds(tip, context.tip_timestamp()),
+            Ok(half_lives_behind * HALF_LIFE),
+            "hashrate 2^{hashrate_log2}"
+        );
+        assert_eq!(context.required_target(), power_of_two(256 - hashrate_log2));
+        let last = timestamps.len() - 1;
+        assert_eq!(
+            timestamps[last] - timestamps[last - 1_000],
+            1_000 * BLOCK_TIME
+        );
+
+        // On the way there the block time never overshoots 120 seconds: it
+        // approaches from the side the hashrate change pushed it to.
+        if hashrate_log2 == 15 {
+            // Sixteen times less hashrate than the phase before.
+            assert_eq!((shortest, longest), (BLOCK_TIME, 16 * BLOCK_TIME));
+        } else {
+            assert_eq!(longest, BLOCK_TIME);
+            assert!(shortest < BLOCK_TIME);
+        }
+    }
+
+    let blocks = BLOCKS_PER_PHASE * 3;
+    assert_eq!(context.tip_height(), blocks);
+    assert_eq!(ledger.tip_height(), Some(blocks));
+    assert_eq!(Ok(ledger.issued()), schedule.cumulative_issued(blocks));
+    assert_eq!(ledger.supply(), ledger.issued());
+}
+
+/// `target / 2^230`, in parts per million.
+fn parts_per_million(target: U256) -> u64 {
+    let scaled = u128::from(low_u64(target >> 176)) * 1_000_000;
+    u64::try_from(scaled >> 54).expect("close to one")
+}
+
+#[test]
+fn one_timestamp_moves_the_next_target_by_a_bounded_amount() {
+    let start = power_of_two(230);
+    let mut context = ChainContext::testnet_genesis(GENESIS_TIME, start).expect("context");
+    for height in 1..=1_000u64 {
+        let timestamp = GENESIS_TIME + BLOCK_TIME * height;
+        context
+            .accept(BlockTime { height, timestamp }, timestamp)
+            .expect("on-schedule block");
+    }
+    assert_eq!(parts_per_million(context.required_target()), 1_000_000);
+    // The next block is found at once, by a miner free to pick its timestamp.
+    let now = context.tip_timestamp();
+    let next = |timestamp| BlockTime {
+        height: 1_001,
+        timestamp,
+    };
+
+    // The latest timestamp a node accepts is 7,200 seconds ahead of its
+    // clock. That reads as a chain 7,080 seconds behind schedule, and
+    // 2^(7080 / 172800) is 1.0288: the block after is 2.9% easier.
+    let mut late = context;
+    assert!(late.accept(next(now + 7_201), now).is_err());
+    late.accept(next(now + 7_200), now).expect("at the limit");
+    assert_eq!(parts_per_million(late.required_target()), 1_028_884);
+
+    // Doing it again on every block does not add up. Each timestamp is held
+    // to the same limit against the clock, so the lead stays where it was.
+    let mut clock = now;
+    for height in 1_002..=1_100u64 {
+        clock += BLOCK_TIME;
+        let block = BlockTime {
+            height,
+            timestamp: clock + 7_200,
+        };
+        late.accept(block, clock).expect("at the limit again");
+        assert_eq!(parts_per_million(late.required_target()), 1_028_884);
+    }
+
+    // The earliest timestamp is one second after the median time past. On a
+    // steady chain the median is five blocks back, so that is 719 seconds
+    // ahead of schedule and the block after is 0.29% harder.
+    let mut early = context;
+    let earliest = context.median_time_past() + 1;
+    assert_eq!(earliest, now - 599);
+    assert!(early.accept(next(earliest - 1), now).is_err());
+    early.accept(next(earliest), now).expect("after the median");
+    assert_eq!(parts_per_million(early.required_target()), 997_138);
+}

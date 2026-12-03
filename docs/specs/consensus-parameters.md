@@ -16,6 +16,10 @@ The node recomputes `pre-mine + Σ subsidies` and requires equality with `Schedu
 
 The tail is 0.3 coins per block (`TAIL_EMISSION_ATOMIC` = 300,000,000,000,000). Finnian decided that value on 29 Nov 2026 at 22:03 GMT. It is the only tail constant. The schedule does not offer a way to turn it off.
 
+`scs_node::supply::SupplyLedger` is the running check. It takes each block's public totals: the coinbase amount, the fees, and the amount burned. It requires the coinbase equality, adds `coinbase − fees` to its running issuance, and requires the equality with `Schedule::cumulative_issued(height)`. It also keeps the burned total, so issued supply (`pre-mine + Σ subsidies − Σ public burns`) can be read at any height.
+
+The ledger adds one rule this document did not state: a block's fees and burns together cannot exceed the supply before that block. A chain whose transactions validate cannot break it. It is there so that a fault in transaction validation cannot take the supply below zero. Working the totals out of a block's transactions is transaction validation, which is not built.
+
 ## Difficulty: ASERT
 
 The active algorithm is **ASERT**, Bitcoin Cash `aserti3-2d`, specified at <https://upgradespecs.bitcoincashnode.org/2020-11-15-asert/>.
@@ -41,6 +45,41 @@ A two-day half-life is the same wall-clock response as Bitcoin Cash. Because SCS
 
 While the private testnet is iterating, the anchor target may be the easiest 256-bit target (every bit set). That value is `network::TESTNET_TRIVIAL_TARGET_HEX`. It is a public testnet constant.
 
+### How the rule is computed
+
+`scs_node::asert` is the implementation. The formula above leaves the points below open. The code fixes them as follows, and they wait for Finnian's sign-off (see the open decisions at the end).
+
+- **Which block the formula sets.** Block `h`'s height and timestamp give the target of block `h + 1`. A block's own timestamp does not enter its own target. At the anchor the exponent is zero, so block 1 has the genesis target.
+- **Where the schedule starts.** It starts at the genesis timestamp, whenever mining starts. If block 1 arrives more than 120 seconds after that timestamp, the chain begins behind schedule and block 2's target is easier than the genesis target, up to the limit below.
+- **Anchor form.** The aserti3-2d specification measures time from the anchor block's parent and schedules `h − h_anchor + 1` blocks from there. A genesis block has no parent. The formula above measures from the anchor's own timestamp and schedules `h − h_anchor` blocks. The two are the same rule with the parent placed one block time before the anchor.
+- **Fixed point.** `drift` is `(t − t_anchor) − T × (h − h_anchor)`, in seconds. The exponent is a signed number with 16 fractional bits, `drift × 65536 / τ`, and that division truncates toward zero. The exponent's whole part, rounded down, is a bit shift: left when it is positive, right when it is negative. The fractional part `x`, 0 to 65,535, goes through the specification's cubic:
+
+  ```text
+  factor = 65536 + ((195766423245049·x + 971821376·x² + 5127·x³ + 2^47) >> 48)
+  ```
+
+  The target is `anchor_target × factor`, shifted by the whole part, then shifted right by 16.
+- **Width.** Targets are full 256-bit integers. The rule does not round a target to a compact form. The product above is wider than 256 bits and is carried in 320.
+- **Limits.** A result of zero becomes 1. A result above the easiest target becomes the easiest target, which on this testnet is `2^256 − 1`.
+
+Bitcoin Cash runs the same rule with three different numbers: 600-second blocks, an easiest target of `0x1d00ffff`, and results rounded to compact `nBits`.
+
+`scs_node::context::ChainContext` holds what the rule reads from the chain: the anchor, the tip's height, and the last 11 timestamps. It gives the target the next block has to meet.
+
+### Test vectors
+
+- The 12 runs published with the aserti3-2d specification, 14,000 expected targets, are in `crates/scs-node/tests/data/aserti3-2d/` with their source and licence. Given the Bitcoin Cash parameters, `scs-node` matches every line.
+- `research/asert-vectors.txt` holds 507 cases with the SCS parameters. They include targets above the Bitcoin Cash limit and results at both ends of the 256-bit range. `research/asert_reference.py` generates the file. That script is a second implementation of the rule, on Python's unlimited-width integers, written from the specification. It also matches the 14,000 published vectors.
+
+```bash
+python3 research/asert_reference.py check crates/scs-node/tests/data/aserti3-2d
+python3 research/asert_reference.py vectors > research/asert-vectors.txt
+```
+
+### What the half-life does to block times
+
+The target doubles for each two days the chain is behind its schedule and halves for each two days it is ahead. A change in hashrate is therefore absorbed over days, not blocks. `cargo run -p scs-node --example difficulty_sim` prints this for a modelled miner, with no hashing. In that model, after hashrate rises to four times, blocks start at 30 seconds and are back within 10% of 120 seconds after about six days. After it falls back to where it started, blocks start at about 480 seconds and are back within 10% after about ten days.
+
 ## Timestamps
 
 ASERT consumes the block timestamp, so the timestamp rules are part of the difficulty rule.
@@ -49,6 +88,17 @@ ASERT consumes the block timestamp, so the timestamp rules are part of the diffi
 - **Future-time limit.** A timestamp is at most 7,200 seconds ahead of the validating node's clock. The limit is `network::FUTURE_TIME_LIMIT_SECONDS`.
 
 A block that fails either rule is invalid. Its timestamp is not fed into ASERT.
+
+`scs_node::timestamp` is the implementation. It fixes these points, which also wait for sign-off:
+
+- The median is the element at index `count / 2` of the sorted sample. For 11 timestamps that is the middle one. A chain with fewer than 11 earlier blocks uses all of them, and for an even count the median is the later of the two middle values. This is how Bitcoin computes it.
+- The genesis block has no earlier block, so the median rule does not apply to it.
+- The future-time limit is inclusive. A timestamp exactly 7,200 seconds ahead of the node's clock is accepted.
+- A block that fails the median rule is invalid on that chain for good. A block that fails only the future-time limit can be valid later, when the clock has moved on.
+
+`ChainContext` applies both rules. A block that fails leaves it unchanged, which is how a rejected timestamp stays out of ASERT.
+
+The two rules bound what one timestamp can do to the next target. On a chain that is keeping to its schedule, a timestamp at the future-time limit reads as at most 7,200 seconds behind, so it eases the next target by at most `2^(7200 / 172800)`, about 2.9%. On a steady chain the earliest timestamp the median rule allows is 719 seconds ahead of schedule, which makes the next target about 0.29% harder. Every later block is held to the same limits, so repeating either one does not add up. `crates/scs-node/tests/chain_simulation.rs` checks both figures.
 
 ## LWMA fallback
 
@@ -72,6 +122,8 @@ next_target = Σ(i × ST_i) × Σ(i × Target_i) / (k × k × T)
 Private-testnet proof of work is **RandomX** (RandomX, BSD-3). The key-mode string is `scs-testnet-v1` (`network::RANDOMX_TESTNET_KEY`). That string is a public domain separator, not a secret. There is no mainnet RandomX key.
 
 Trivial difficulty (the easiest target above) is acceptable on the private testnet while block production is still being iterated. Merge-mining with Monero, and a RandomX parameter variant, are open choices for any later public phase. This testnet spec does not select either one.
+
+`scs-node` computes the target a block has to meet and stops there. RandomX is not linked. The block header the hash is computed over, and how the 32-byte hash is read as a number and compared with the target, are not specified.
 
 ## Coinbase
 
@@ -104,3 +156,5 @@ The address tags are 16-bit version integers. They sit above Monero's single-byt
 
 - Treasury threshold, key holders, and any pre-mine lock. See the genesis spec. None of these are given a default in code. The tail amount is decided (0.3 coins per block) and is not in this list.
 - Before any public phase: merge-mining with Monero, or a RandomX variant. The private testnet uses RandomX with `scs-testnet-v1`.
+- The block header layout, and how the proof-of-work hash is compared with the target. Neither is specified, and `scs-node` does not assume one.
+- Sign-off on the points the code fixed on 3 Dec 2026: the list under "How the rule is computed", the timestamp list, and the supply ledger's bound on fees and burns. Each follows the aserti3-2d specification or Bitcoin's practice where one exists.

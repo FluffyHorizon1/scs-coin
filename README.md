@@ -10,7 +10,7 @@ The code is a Cargo workspace on the stable toolchain pinned in `rust-toolchain.
 | --- | --- |
 | `crates/scs-crypto` | Wrappers over dalek, RustCrypto, `subtle`, `zeroize`, and the OS CSPRNG. No cryptographic primitives are implemented here. |
 | `crates/scs-emission` | Integer emission schedule and the testnet genesis record. No floating point. |
-| `crates/scs-node` | Placeholder for the node. No consensus logic. |
+| `crates/scs-node` | Consensus rules that need no private-transaction cryptography: ASERT difficulty, timestamp rules, and the running supply check. No block format, proof-of-work hashing, storage, or networking. |
 | `crates/scs-wallet` | Placeholder for the wallet. No key logic. |
 | `deny.toml` | Licence allow-list, RustSec advisories, bans, and source policy. The advisory ignore list is empty. |
 | `.gitleaks.toml` | Secret scan. Default rules, plus an allowlist for the testnet placeholder treasury fixture. |
@@ -29,6 +29,12 @@ The reference implementation is `scs-emission`. The tail is 0.3 coins per block,
 
 ```bash
 cargo run -p scs-emission --example emit_vectors > research/emission-vectors.txt
+```
+
+The difficulty rule, the timestamp rules, and the supply check are in `scs-node`. The difficulty rule is checked against the 14,000 test vectors published with the aserti3-2d specification, and against `research/asert-vectors.txt` for the SCS parameters. This prints how the rule follows a change in hashrate, with a modelled miner and no hashing:
+
+```bash
+cargo run -p scs-node --example difficulty_sim
 ```
 
 ## Build and test

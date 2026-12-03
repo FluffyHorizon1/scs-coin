@@ -64,6 +64,7 @@ Boolberry components in the Monero tree are MIT (Copyright (c) 2014 The Boolberr
 | `curve25519-dalek`, `ed25519-dalek`, `subtle`, RustCrypto, `rand_core`, `getrandom` | Linked from `scs-crypto`. Not vendored. | Copyright lines in `NOTICE`. Versions in `THIRD_PARTY_LICENSES.md`. |
 | `monero-oxide`, `monero-clsag`, `monero-bulletproofs`, `monero-ed25519` | Evaluated and **not linked**. The design-input diagrams still say "CLSAG (from monero-oxide)". That label is the sketch, not the Cargo graph. | `THIRD_PARTY_LICENSES.md`: advisory failures (RUSTSEC-2026-0387, RUSTSEC-2026-0620) and 64-bit Bulletproofs+ that cannot cover a 15-decimal `u128`. `scs-crypto` keeps typed placeholders instead. |
 | RandomX | Named as the proof-of-work family. Not linked. | BSD-3-Clause (tevador/RandomX). `NOTICE` already says the notice is added here if RandomX is linked later. |
+| ASERT (`aserti3-2d`) | The difficulty rule. `scs-node` implements it from the published Bitcoin Cash specification. The specification's 12 test-vector files are copied unmodified as test data. | Specification: CC0 1.0 Universal and GNU All-Permissive, dual. Vectors: MIT, with the licence text beside them in `crates/scs-node/tests/data/aserti3-2d/`. `NOTICE` and `THIRD_PARTY_LICENSES.md` carry the lines. |
 | Bitcoin–Monero atomic swap papers, DLEQ (MRL-0010), FROST (RFC 9591) | Design requirements only. | `eigenwallet/core` and `xmr-btc-swap` are GPL-3.0. `deny.toml` rejects GPL. No code is copied. |
 
 ## Where the borrowed structure appears

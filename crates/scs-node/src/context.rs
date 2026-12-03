@@ -1,0 +1,623 @@
+//! What the chain so far fixes about the next block.
+//!
+//! The difficulty rule and the timestamp rules both read the blocks that came
+//! before. [`ChainContext`] is that history, cut down to what the two rules
+//! use: the difficulty anchor, the tip's height, and the last eleven
+//! timestamps.
+//!
+//! From it a node reads the target the next block has to meet and checks the
+//! next block's height and timestamp. A block that fails a check leaves the
+//! context as it was, so its timestamp never reaches the difficulty rule
+//! (`docs/specs/consensus-parameters.md`, "Timestamps").
+//!
+//! The context is for a chain anchored at its genesis block, which is the SCS
+//! rule. It does not hash a block and does not compare a hash with the
+//! target. Whether a header carries its target or leaves it to be computed is
+//! part of the header layout, which is not specified yet.
+
+use core::fmt;
+
+use crate::asert::{Asert, AsertError};
+use crate::timestamp::{self, TimestampError, MEDIAN_TIME_PAST_WINDOW};
+use crate::uint256::U256;
+
+/// The two values of a block that the difficulty and timestamp rules read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockTime {
+    /// Height of the block.
+    pub height: u64,
+    /// Timestamp of the block, in seconds.
+    pub timestamp: u64,
+}
+
+/// The chain so far, as the difficulty and timestamp rules see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainContext {
+    rule: Asert,
+    tip_height: u64,
+    /// Timestamps of the last blocks, oldest first, in `recent[..count]`.
+    /// Unused slots stay zero so that equal chains compare equal.
+    recent: [u64; MEDIAN_TIME_PAST_WINDOW],
+    count: usize,
+}
+
+impl ChainContext {
+    /// A chain whose only block is the genesis block that `rule` is anchored at.
+    pub fn genesis(rule: Asert) -> Result<Self, ContextError> {
+        let anchor = rule.anchor();
+        if anchor.height != 0 {
+            return Err(ContextError::AnchorNotGenesis);
+        }
+        let mut recent = [0; MEDIAN_TIME_PAST_WINDOW];
+        recent[0] = anchor.timestamp;
+        Ok(Self {
+            rule,
+            tip_height: 0,
+            recent,
+            count: 1,
+        })
+    }
+
+    /// The private testnet at its genesis block.
+    ///
+    /// `starting_target` is the genesis block's target. See
+    /// [`Asert::testnet_genesis`].
+    pub fn testnet_genesis(
+        genesis_timestamp: u64,
+        starting_target: U256,
+    ) -> Result<Self, ContextError> {
+        Self::genesis(Asert::testnet_genesis(genesis_timestamp, starting_target)?)
+    }
+
+    /// The context of a stored chain whose tip is `tip_height`.
+    ///
+    /// `recent_timestamps` are the timestamps of the last eleven blocks,
+    /// oldest first, ending with the tip's. A chain of fewer than eleven
+    /// blocks passes all of them, starting with the genesis timestamp.
+    ///
+    /// The timestamps are taken as already validated. Only their count and,
+    /// where the genesis block is among them, its timestamp are checked.
+    pub fn resume(
+        rule: Asert,
+        tip_height: u64,
+        recent_timestamps: &[u64],
+    ) -> Result<Self, ContextError> {
+        let anchor = rule.anchor();
+        if anchor.height != 0 {
+            return Err(ContextError::AnchorNotGenesis);
+        }
+        // Heights start at zero, so the chain holds `tip_height + 1` blocks.
+        let expected = usize::try_from(tip_height)
+            .ok()
+            .and_then(|height| height.checked_add(1))
+            .map_or(MEDIAN_TIME_PAST_WINDOW, |blocks| {
+                blocks.min(MEDIAN_TIME_PAST_WINDOW)
+            });
+        if recent_timestamps.len() != expected {
+            return Err(ContextError::TimestampCount {
+                expected,
+                actual: recent_timestamps.len(),
+            });
+        }
+        let genesis_in_window = tip_height < MEDIAN_TIME_PAST_WINDOW as u64;
+        if genesis_in_window && recent_timestamps.first() != Some(&anchor.timestamp) {
+            return Err(ContextError::GenesisTimestampMismatch);
+        }
+        let mut recent = [0; MEDIAN_TIME_PAST_WINDOW];
+        recent[..expected].copy_from_slice(recent_timestamps);
+        Ok(Self {
+            rule,
+            tip_height,
+            recent,
+            count: expected,
+        })
+    }
+
+    /// The difficulty rule and its anchor.
+    #[must_use]
+    pub const fn rule(&self) -> Asert {
+        self.rule
+    }
+
+    /// Height of the last block accepted.
+    #[must_use]
+    pub const fn tip_height(&self) -> u64 {
+        self.tip_height
+    }
+
+    /// Timestamp of the last block accepted.
+    #[must_use]
+    pub fn tip_timestamp(&self) -> u64 {
+        // `count` is at least one: the genesis block is always there.
+        self.recent[self.count - 1]
+    }
+
+    /// Timestamps of the last blocks, oldest first: eleven of them, or every
+    /// block while the chain is shorter than that.
+    #[must_use]
+    pub fn recent_timestamps(&self) -> &[u64] {
+        &self.recent[..self.count]
+    }
+
+    /// Median time past for the next block. Its timestamp must be greater.
+    #[must_use]
+    pub fn median_time_past(&self) -> u64 {
+        timestamp::median_time_past(self.recent_timestamps())
+            .unwrap_or(self.rule.anchor().timestamp)
+    }
+
+    /// The target the next block has to meet.
+    ///
+    /// It is set by the tip's height and timestamp. The next block's own
+    /// timestamp does not enter it.
+    #[must_use]
+    pub fn required_target(&self) -> U256 {
+        // The anchor is at height zero, so the tip is `tip_height` blocks above it.
+        self.rule
+            .target_after(self.tip_height, self.tip_timestamp())
+    }
+
+    /// Check `block` as the next block, on a node whose clock reads `now`.
+    ///
+    /// The checks, in order:
+    ///
+    /// 1. the height is the tip's plus one;
+    /// 2. the timestamp is greater than the median time past;
+    /// 3. the timestamp is at most 7,200 seconds ahead of `now`.
+    ///
+    /// The first two depend only on the chain. The third depends on the
+    /// clock, and [`ContextError::may_pass_later`] is true for it.
+    pub fn check_next(&self, block: BlockTime, now: u64) -> Result<(), ContextError> {
+        let expected = self
+            .tip_height
+            .checked_add(1)
+            .ok_or(ContextError::HeightOverflow)?;
+        if block.height != expected {
+            return Err(ContextError::HeightOutOfOrder {
+                expected,
+                actual: block.height,
+            });
+        }
+        timestamp::check_timestamp(block.timestamp, self.recent_timestamps(), now)?;
+        Ok(())
+    }
+
+    /// [`Self::check_next`], then make `block` the tip.
+    ///
+    /// A block that fails leaves the context as it was.
+    pub fn accept(&mut self, block: BlockTime, now: u64) -> Result<(), ContextError> {
+        self.check_next(block, now)?;
+        if self.count == MEDIAN_TIME_PAST_WINDOW {
+            self.recent.rotate_left(1);
+            self.recent[MEDIAN_TIME_PAST_WINDOW - 1] = block.timestamp;
+        } else {
+            self.recent[self.count] = block.timestamp;
+            self.count += 1;
+        }
+        self.tip_height = block.height;
+        Ok(())
+    }
+}
+
+/// Why a context could not be built, or a block is not the next block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextError {
+    /// The difficulty rule is anchored above height zero.
+    AnchorNotGenesis,
+    /// The difficulty rule refused its parameters.
+    Asert(AsertError),
+    /// A stored chain was resumed with the wrong number of timestamps.
+    TimestampCount { expected: usize, actual: usize },
+    /// A stored chain's genesis timestamp is not the anchor's.
+    GenesisTimestampMismatch,
+    /// The block is not at the tip's height plus one.
+    HeightOutOfOrder { expected: u64, actual: u64 },
+    /// The tip is at the largest height there is.
+    HeightOverflow,
+    /// The block's timestamp breaks a timestamp rule.
+    Timestamp(TimestampError),
+}
+
+impl ContextError {
+    /// Whether a later clock reading could accept the same block.
+    #[must_use]
+    pub const fn may_pass_later(&self) -> bool {
+        match self {
+            Self::Timestamp(error) => error.may_pass_later(),
+            _ => false,
+        }
+    }
+}
+
+impl From<AsertError> for ContextError {
+    fn from(error: AsertError) -> Self {
+        Self::Asert(error)
+    }
+}
+
+impl From<TimestampError> for ContextError {
+    fn from(error: TimestampError) -> Self {
+        Self::Timestamp(error)
+    }
+}
+
+impl fmt::Display for ContextError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AnchorNotGenesis => write!(f, "the difficulty anchor is not the genesis block"),
+            Self::Asert(error) => write!(f, "{error}"),
+            Self::TimestampCount { expected, actual } => write!(
+                f,
+                "expected the last {expected} block timestamps, got {actual}"
+            ),
+            Self::GenesisTimestampMismatch => write!(
+                f,
+                "the stored genesis timestamp is not the difficulty anchor's"
+            ),
+            Self::HeightOutOfOrder { expected, actual } => {
+                write!(f, "expected the block at height {expected}, got {actual}")
+            }
+            Self::HeightOverflow => write!(f, "the chain is at the largest height there is"),
+            Self::Timestamp(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ContextError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Asert(error) => Some(error),
+            Self::Timestamp(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BlockTime, ChainContext, ContextError};
+    use crate::asert::{Anchor, Asert, AsertError, AsertParams};
+    use crate::timestamp::{TimestampError, MEDIAN_TIME_PAST_WINDOW};
+    use crate::uint256::U256;
+
+    const GENESIS_TIME: u64 = 1_800_000_000;
+    const BLOCK_TIME: u64 = 120;
+    /// A clock far enough ahead that the future-time limit never binds.
+    const LATE_CLOCK: u64 = GENESIS_TIME + 1_000_000_000;
+
+    fn start() -> U256 {
+        U256::ONE.checked_shl(230).expect("below 2^256")
+    }
+
+    fn rule() -> Asert {
+        Asert::testnet_genesis(GENESIS_TIME, start()).expect("rule")
+    }
+
+    fn at_genesis() -> ChainContext {
+        ChainContext::testnet_genesis(GENESIS_TIME, start()).expect("context")
+    }
+
+    fn block(height: u64, timestamp: u64) -> BlockTime {
+        BlockTime { height, timestamp }
+    }
+
+    /// A chain of `blocks` blocks after genesis, each exactly on schedule.
+    fn on_schedule(blocks: u64) -> ChainContext {
+        let mut context = at_genesis();
+        for height in 1..=blocks {
+            context
+                .accept(
+                    block(height, GENESIS_TIME + BLOCK_TIME * height),
+                    LATE_CLOCK,
+                )
+                .expect("on-schedule block");
+        }
+        context
+    }
+
+    #[test]
+    fn a_new_chain_holds_the_genesis_block_only() {
+        let context = at_genesis();
+        assert_eq!(context.tip_height(), 0);
+        assert_eq!(context.tip_timestamp(), GENESIS_TIME);
+        assert_eq!(context.recent_timestamps(), &[GENESIS_TIME]);
+        assert_eq!(context.median_time_past(), GENESIS_TIME);
+        assert_eq!(context.rule(), rule());
+        assert_eq!(ChainContext::genesis(rule()), Ok(context));
+        // The block after the anchor has the anchor's target.
+        assert_eq!(context.required_target(), start());
+    }
+
+    #[test]
+    fn the_trivial_testnet_target_is_a_valid_start() {
+        let context = ChainContext::testnet_genesis(GENESIS_TIME, U256::MAX).expect("context");
+        assert_eq!(context.required_target(), U256::MAX);
+    }
+
+    #[test]
+    fn a_rule_that_cannot_be_built_is_reported() {
+        assert_eq!(
+            ChainContext::testnet_genesis(GENESIS_TIME, U256::ZERO),
+            Err(ContextError::Asert(AsertError::ZeroAnchorTarget))
+        );
+    }
+
+    #[test]
+    fn the_anchor_must_be_the_genesis_block() {
+        let anchor = Anchor {
+            height: 7,
+            timestamp: GENESIS_TIME,
+            target: start(),
+        };
+        let above = Asert::new(AsertParams::testnet(), anchor).expect("rule");
+        assert_eq!(
+            ChainContext::genesis(above),
+            Err(ContextError::AnchorNotGenesis)
+        );
+        assert_eq!(
+            ChainContext::resume(above, 7, &[GENESIS_TIME; 8]),
+            Err(ContextError::AnchorNotGenesis)
+        );
+    }
+
+    #[test]
+    fn blocks_must_arrive_in_height_order() {
+        let mut context = at_genesis();
+        let before = context;
+        for height in [0u64, 2, 3, u64::MAX] {
+            assert_eq!(
+                context.accept(block(height, GENESIS_TIME + 120), LATE_CLOCK),
+                Err(ContextError::HeightOutOfOrder {
+                    expected: 1,
+                    actual: height,
+                })
+            );
+        }
+        assert_eq!(context, before);
+        context
+            .accept(block(1, GENESIS_TIME + 120), LATE_CLOCK)
+            .expect("block 1");
+        assert_eq!(context.tip_height(), 1);
+        assert_eq!(context.tip_timestamp(), GENESIS_TIME + 120);
+    }
+
+    #[test]
+    fn a_timestamp_at_the_median_is_refused_and_changes_nothing() {
+        let mut context = on_schedule(20);
+        let before = context;
+        let median = context.median_time_past();
+        // The window is blocks 10..=20, so the median is block 15's timestamp.
+        assert_eq!(median, GENESIS_TIME + BLOCK_TIME * 15);
+        let stale = context
+            .accept(block(21, median), LATE_CLOCK)
+            .expect_err("at the median");
+        assert_eq!(
+            stale,
+            ContextError::Timestamp(TimestampError::NotAfterMedianTimePast {
+                timestamp: median,
+                median_time_past: median,
+            })
+        );
+        assert!(!stale.may_pass_later());
+        assert_eq!(context, before);
+        assert_eq!(context.required_target(), before.required_target());
+        // One second later is enough, even though it is before the tip's time.
+        context
+            .accept(block(21, median + 1), LATE_CLOCK)
+            .expect("after the median");
+        assert!(context.tip_timestamp() < before.tip_timestamp());
+    }
+
+    #[test]
+    fn a_timestamp_too_far_ahead_can_pass_later() {
+        let mut context = on_schedule(3);
+        let before = context;
+        let now = context.tip_timestamp();
+        let ahead = block(4, now + 7_201);
+        let early = context.accept(ahead, now).expect_err("too far ahead");
+        assert_eq!(
+            early,
+            ContextError::Timestamp(TimestampError::TooFarAhead {
+                timestamp: now + 7_201,
+                latest: now + 7_200,
+            })
+        );
+        assert!(early.may_pass_later());
+        assert_eq!(context, before);
+        assert_eq!(context.check_next(ahead, now + 1), Ok(()));
+        context.accept(ahead, now + 1).expect("one second later");
+        assert_eq!(context.tip_height(), 4);
+    }
+
+    #[test]
+    fn the_window_keeps_the_last_eleven_timestamps() {
+        let mut context = at_genesis();
+        for height in 1..=30u64 {
+            let timestamp = GENESIS_TIME + BLOCK_TIME * height;
+            context
+                .accept(block(height, timestamp), LATE_CLOCK)
+                .expect("block");
+            let kept = context.recent_timestamps();
+            let blocks = usize::try_from(height).expect("small") + 1;
+            assert_eq!(kept.len(), blocks.min(MEDIAN_TIME_PAST_WINDOW));
+            assert_eq!(kept.last(), Some(&timestamp));
+            let oldest = (height + 1).saturating_sub(MEDIAN_TIME_PAST_WINDOW as u64);
+            assert_eq!(kept.first(), Some(&(GENESIS_TIME + BLOCK_TIME * oldest)));
+            assert_eq!(context.tip_timestamp(), timestamp);
+        }
+    }
+
+    #[test]
+    fn steady_blocks_keep_the_starting_target() {
+        let mut context = at_genesis();
+        for height in 1..=5_000u64 {
+            assert_eq!(context.required_target(), start());
+            context
+                .accept(
+                    block(height, GENESIS_TIME + BLOCK_TIME * height),
+                    LATE_CLOCK,
+                )
+                .expect("block");
+        }
+        assert_eq!(context.required_target(), start());
+    }
+
+    #[test]
+    fn the_target_follows_the_tip_and_matches_the_rule() {
+        let mut context = at_genesis();
+        let mut timestamp = GENESIS_TIME;
+        for height in 1..=3_000u64 {
+            // Blocks come every 60 seconds for a while, then every 240.
+            timestamp += if height <= 1_500 { 60 } else { 240 };
+            context
+                .accept(block(height, timestamp), LATE_CLOCK)
+                .expect("block");
+            assert_eq!(
+                Ok(context.required_target()),
+                rule().next_target(height, timestamp)
+            );
+            if height == 1_440 {
+                // 1,440 blocks in half their time: 86,400 seconds ahead.
+                assert_eq!(rule().drift_seconds(height, timestamp), Ok(-86_400));
+                assert!(context.required_target() < start());
+            }
+        }
+        // 1,500 blocks 60 seconds early, then 1,500 blocks 120 seconds late.
+        assert_eq!(rule().drift_seconds(3_000, timestamp), Ok(90_000));
+        assert!(context.required_target() > start());
+    }
+
+    #[test]
+    fn a_late_first_block_starts_the_chain_behind_schedule() {
+        // The schedule runs from the genesis timestamp, whenever mining
+        // starts. Block 1 here is one half-life late.
+        let mut context = at_genesis();
+        let late = GENESIS_TIME + BLOCK_TIME + 172_800;
+        assert_eq!(context.required_target(), start());
+        context.accept(block(1, late), LATE_CLOCK).expect("block 1");
+        assert_eq!(
+            context.required_target(),
+            start().checked_shl(1).expect("fits")
+        );
+
+        // From the easiest target there is nowhere easier to go.
+        let mut trivial = ChainContext::testnet_genesis(GENESIS_TIME, U256::MAX).expect("context");
+        trivial.accept(block(1, late), LATE_CLOCK).expect("block 1");
+        assert_eq!(trivial.required_target(), U256::MAX);
+    }
+
+    #[test]
+    fn a_rejected_timestamp_does_not_move_the_target() {
+        let mut context = on_schedule(50);
+        let target = context.required_target();
+        let now = context.tip_timestamp();
+        // Far in the future: it would raise the target if it were let in.
+        assert!(context.accept(block(51, now + 1_000_000), now).is_err());
+        // At the median: it would lower the target.
+        let median = context.median_time_past();
+        assert!(context.accept(block(51, median), now).is_err());
+        assert_eq!(context.required_target(), target);
+        assert_eq!(context.tip_height(), 50);
+    }
+
+    #[test]
+    fn resume_matches_a_walk_from_genesis() {
+        for blocks in [0u64, 1, 5, 9, 10, 11, 12, 40] {
+            let walked = on_schedule(blocks);
+            let resumed =
+                ChainContext::resume(rule(), blocks, walked.recent_timestamps()).expect("resume");
+            assert_eq!(resumed, walked, "{blocks} blocks");
+            assert_eq!(resumed.required_target(), walked.required_target());
+            assert_eq!(resumed.median_time_past(), walked.median_time_past());
+        }
+    }
+
+    #[test]
+    fn resume_checks_the_timestamp_count() {
+        let walked = on_schedule(40);
+        let eleven = walked.recent_timestamps();
+        assert_eq!(
+            ChainContext::resume(rule(), 40, &eleven[1..]),
+            Err(ContextError::TimestampCount {
+                expected: 11,
+                actual: 10,
+            })
+        );
+        assert_eq!(
+            ChainContext::resume(rule(), 40, &[]),
+            Err(ContextError::TimestampCount {
+                expected: 11,
+                actual: 0,
+            })
+        );
+        // A chain of four blocks has four timestamps, not eleven.
+        assert_eq!(
+            ChainContext::resume(rule(), 3, eleven),
+            Err(ContextError::TimestampCount {
+                expected: 4,
+                actual: 11,
+            })
+        );
+        assert!(ChainContext::resume(rule(), u64::MAX, eleven).is_ok());
+    }
+
+    #[test]
+    fn resume_checks_the_genesis_timestamp_while_it_is_in_the_window() {
+        let short = on_schedule(10);
+        let mut timestamps = short.recent_timestamps().to_vec();
+        assert_eq!(timestamps.len(), 11);
+        timestamps[0] += 1;
+        assert_eq!(
+            ChainContext::resume(rule(), 10, &timestamps),
+            Err(ContextError::GenesisTimestampMismatch)
+        );
+        // At height 11 the genesis block has left the window.
+        assert!(ChainContext::resume(rule(), 11, &timestamps).is_ok());
+    }
+
+    #[test]
+    fn the_last_height_has_no_successor() {
+        let timestamps = [GENESIS_TIME; MEDIAN_TIME_PAST_WINDOW];
+        let mut context = ChainContext::resume(rule(), u64::MAX, &timestamps).expect("resume");
+        // So far ahead of schedule that the target is at its floor.
+        assert_eq!(context.required_target(), U256::ONE);
+        assert_eq!(
+            context.accept(block(0, GENESIS_TIME + 1), LATE_CLOCK),
+            Err(ContextError::HeightOverflow)
+        );
+    }
+
+    #[test]
+    fn errors_have_messages_and_keep_their_source() {
+        use std::error::Error as _;
+        let wrapped = [
+            ContextError::from(AsertError::ZeroAnchorTarget),
+            ContextError::from(TimestampError::TooFarAhead {
+                timestamp: 2,
+                latest: 1,
+            }),
+        ];
+        for error in wrapped {
+            assert!(error.source().is_some());
+            assert!(!error.to_string().is_empty());
+        }
+        let plain = [
+            ContextError::AnchorNotGenesis,
+            ContextError::TimestampCount {
+                expected: 11,
+                actual: 0,
+            },
+            ContextError::GenesisTimestampMismatch,
+            ContextError::HeightOutOfOrder {
+                expected: 1,
+                actual: 2,
+            },
+            ContextError::HeightOverflow,
+        ];
+        for error in plain {
+            assert!(error.source().is_none());
+            assert!(!error.to_string().is_empty());
+            assert!(!error.may_pass_later());
+        }
+    }
+}

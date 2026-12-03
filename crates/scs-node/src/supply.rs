@@ -1,0 +1,612 @@
+//! Running supply check.
+//!
+//! `docs/specs/emission.md` sets two per-block rules. A block's coinbase
+//! equals that height's scheduled issuance plus the block's fees. And the
+//! node keeps `issued = pre-mine + Σ subsidies` as blocks arrive and compares
+//! it with the schedule's closed form for the height. [`SupplyLedger`] is
+//! that running total.
+//!
+//! The two sides of the second comparison are computed differently on
+//! purpose. The ledger adds what each block's coinbase created. The schedule
+//! multiplies whole eras. A fault in either one shows up as a mismatch.
+//!
+//! Public burns are counted beside issuance, so the issued supply the
+//! transaction specification defines (`pre-mine + Σ subsidies − Σ public
+//! burns`) can be read at any height. In this module [`SupplyLedger::issued`]
+//! is the first two terms, the quantity the schedule fixes, and
+//! [`SupplyLedger::supply`] is all three.
+//!
+//! The ledger takes a block's totals as given. Working those totals out of
+//! the block's transactions, and proving the hidden amounts balance, is
+//! transaction validation and is not in this module.
+
+use core::fmt;
+
+use scs_emission::{Atomic, EmissionError, Schedule};
+
+/// The public amounts one block adds to, moves within, and removes from the supply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockSupply {
+    /// Height of the block.
+    pub height: u64,
+    /// Public amount of the block's coinbase output.
+    pub coinbase: Atomic,
+    /// Sum of the public fees of the block's transactions.
+    pub fees: Atomic,
+    /// Sum of the public amounts of the block's burn outputs.
+    pub burned: Atomic,
+}
+
+/// Issued and burned totals of a chain, one block at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SupplyLedger {
+    next_height: u64,
+    issued: Atomic,
+    burned: Atomic,
+}
+
+impl SupplyLedger {
+    /// A ledger with no blocks. The first block it accepts is height 0.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            next_height: 0,
+            issued: Atomic::ZERO,
+            burned: Atomic::ZERO,
+        }
+    }
+
+    /// The ledger of a chain whose tip is `tip_height` and whose burn
+    /// outputs so far add up to `burned`.
+    ///
+    /// Issuance up to a height is fixed by the schedule, so only the burned
+    /// total has to be stored between runs.
+    pub fn resume(tip_height: u64, burned: Atomic) -> Result<Self, SupplyError> {
+        let next_height = tip_height.checked_add(1).ok_or(SupplyError::Overflow)?;
+        let issued = schedule().cumulative_issued(tip_height)?;
+        if burned > issued {
+            return Err(SupplyError::ExceedsSupply {
+                moved: burned,
+                supply: issued,
+            });
+        }
+        Ok(Self {
+            next_height,
+            issued,
+            burned,
+        })
+    }
+
+    /// Height of the next block the ledger accepts.
+    #[must_use]
+    pub const fn next_height(&self) -> u64 {
+        self.next_height
+    }
+
+    /// Height of the last block applied, if there is one.
+    #[must_use]
+    pub const fn tip_height(&self) -> Option<u64> {
+        self.next_height.checked_sub(1)
+    }
+
+    /// Pre-mine plus every subsidy so far, before burns. Fees are not
+    /// issuance. This is what `Schedule::cumulative_issued` gives for the tip.
+    #[must_use]
+    pub const fn issued(&self) -> Atomic {
+        self.issued
+    }
+
+    /// Sum of every public burn so far.
+    #[must_use]
+    pub const fn burned(&self) -> Atomic {
+        self.burned
+    }
+
+    /// Issued coins that have not been burned: the issued supply of
+    /// `docs/specs/tx-format.md`.
+    ///
+    /// Lost coins cannot be seen on a private chain and are still counted here.
+    #[must_use]
+    pub fn supply(&self) -> Atomic {
+        // `burned <= issued` holds after every `resume` and `apply`.
+        self.issued.checked_sub(self.burned).unwrap_or(Atomic::ZERO)
+    }
+
+    /// Check `block` against the schedule and add it to the totals.
+    ///
+    /// The checks, in order:
+    ///
+    /// 1. the height is the next one;
+    /// 2. the coinbase equals the height's scheduled issuance plus the fees;
+    /// 3. issuance so far, with this block's, equals the schedule's closed form;
+    /// 4. fees and burns together do not exceed the supply before this block.
+    ///
+    /// A block that fails leaves the ledger as it was.
+    pub fn apply(&mut self, block: BlockSupply) -> Result<(), SupplyError> {
+        if block.height != self.next_height {
+            return Err(SupplyError::HeightOutOfOrder {
+                expected: self.next_height,
+                actual: block.height,
+            });
+        }
+        let schedule = schedule();
+        schedule.check_coinbase(block.height, block.coinbase, block.fees)?;
+
+        // What this block's coinbase created, as opposed to collected.
+        let minted = block
+            .coinbase
+            .checked_sub(block.fees)
+            .ok_or(SupplyError::Overflow)?;
+        let issued = self
+            .issued
+            .checked_add(minted)
+            .ok_or(SupplyError::Overflow)?;
+        schedule.check_issued(block.height, issued)?;
+
+        // Fees and burns are paid out of coins that existed before this
+        // block. Its own coinbase is not spendable yet.
+        let supply_before = self.supply();
+        let moved = block
+            .fees
+            .checked_add(block.burned)
+            .ok_or(SupplyError::Overflow)?;
+        if moved > supply_before {
+            return Err(SupplyError::ExceedsSupply {
+                moved,
+                supply: supply_before,
+            });
+        }
+        let burned = self
+            .burned
+            .checked_add(block.burned)
+            .ok_or(SupplyError::Overflow)?;
+        let next_height = self
+            .next_height
+            .checked_add(1)
+            .ok_or(SupplyError::Overflow)?;
+
+        self.next_height = next_height;
+        self.issued = issued;
+        self.burned = burned;
+        Ok(())
+    }
+}
+
+impl Default for SupplyLedger {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn schedule() -> Schedule {
+    Schedule::proposed()
+}
+
+/// Why a block's supply totals were refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupplyError {
+    /// The block is not the next height.
+    HeightOutOfOrder { expected: u64, actual: u64 },
+    /// The coinbase or the running issuance does not match the schedule.
+    Emission(EmissionError),
+    /// Fees and burns add up to more than the supply before the block.
+    ExceedsSupply { moved: Atomic, supply: Atomic },
+    /// A total does not fit its integer type.
+    Overflow,
+}
+
+impl From<EmissionError> for SupplyError {
+    fn from(error: EmissionError) -> Self {
+        Self::Emission(error)
+    }
+}
+
+impl fmt::Display for SupplyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HeightOutOfOrder { expected, actual } => {
+                write!(f, "expected the block at height {expected}, got {actual}")
+            }
+            Self::Emission(error) => write!(f, "{error}"),
+            Self::ExceedsSupply { moved, supply } => {
+                write!(f, "fees and burns of {moved} exceed the supply of {supply}")
+            }
+            Self::Overflow => write!(f, "a supply total overflowed"),
+        }
+    }
+}
+
+impl std::error::Error for SupplyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Emission(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BlockSupply, SupplyError, SupplyLedger};
+    use scs_emission::params::{
+        ATOMIC_PER_COIN, HALVING_INTERVAL, PREMINE, PREMINE_ATOMIC, R0_ATOMIC, TAIL_EMISSION_ATOMIC,
+    };
+    use scs_emission::{Atomic, EmissionError, Schedule};
+
+    fn atomic(value: u128) -> Atomic {
+        Atomic::new(value)
+    }
+
+    fn genesis() -> BlockSupply {
+        BlockSupply {
+            height: 0,
+            coinbase: PREMINE,
+            fees: Atomic::ZERO,
+            burned: Atomic::ZERO,
+        }
+    }
+
+    /// A block that pays exactly the scheduled subsidy plus `fees`.
+    fn block(height: u64, fees: u128, burned: u128) -> BlockSupply {
+        let coinbase = Schedule::proposed()
+            .expected_coinbase(height, atomic(fees))
+            .expect("coinbase");
+        BlockSupply {
+            height,
+            coinbase,
+            fees: atomic(fees),
+            burned: atomic(burned),
+        }
+    }
+
+    fn after_genesis() -> SupplyLedger {
+        let mut ledger = SupplyLedger::new();
+        ledger.apply(genesis()).expect("genesis");
+        ledger
+    }
+
+    #[test]
+    fn an_empty_ledger_has_no_tip_and_no_supply() {
+        let ledger = SupplyLedger::new();
+        assert_eq!(ledger, SupplyLedger::default());
+        assert_eq!(ledger.next_height(), 0);
+        assert_eq!(ledger.tip_height(), None);
+        assert_eq!(ledger.issued(), Atomic::ZERO);
+        assert_eq!(ledger.burned(), Atomic::ZERO);
+        assert_eq!(ledger.supply(), Atomic::ZERO);
+    }
+
+    #[test]
+    fn genesis_issues_the_premine_and_nothing_else() {
+        let ledger = after_genesis();
+        assert_eq!(ledger.tip_height(), Some(0));
+        assert_eq!(ledger.next_height(), 1);
+        assert_eq!(ledger.issued().get(), PREMINE_ATOMIC);
+        assert_eq!(ledger.supply().get(), 1_600_000 * ATOMIC_PER_COIN);
+    }
+
+    #[test]
+    fn a_wrong_genesis_is_refused_and_changes_nothing() {
+        let mut ledger = SupplyLedger::new();
+        let short = BlockSupply {
+            coinbase: atomic(PREMINE_ATOMIC - 1),
+            ..genesis()
+        };
+        assert_eq!(
+            ledger.apply(short),
+            Err(SupplyError::Emission(EmissionError::CoinbaseMismatch {
+                height: 0,
+                expected: PREMINE,
+                actual: atomic(PREMINE_ATOMIC - 1),
+            }))
+        );
+        let with_fees = BlockSupply {
+            coinbase: atomic(PREMINE_ATOMIC + 5),
+            fees: atomic(5),
+            ..genesis()
+        };
+        assert_eq!(
+            ledger.apply(with_fees),
+            Err(SupplyError::Emission(EmissionError::GenesisFees))
+        );
+        // Nothing exists before genesis, so nothing can be burned in it.
+        let with_burn = BlockSupply {
+            burned: atomic(1),
+            ..genesis()
+        };
+        assert_eq!(
+            ledger.apply(with_burn),
+            Err(SupplyError::ExceedsSupply {
+                moved: atomic(1),
+                supply: Atomic::ZERO,
+            })
+        );
+        assert_eq!(ledger, SupplyLedger::new());
+    }
+
+    #[test]
+    fn blocks_must_arrive_in_height_order() {
+        let mut ledger = SupplyLedger::new();
+        assert_eq!(
+            ledger.apply(block(1, 0, 0)),
+            Err(SupplyError::HeightOutOfOrder {
+                expected: 0,
+                actual: 1,
+            })
+        );
+        ledger.apply(genesis()).expect("genesis");
+        assert_eq!(
+            ledger.apply(genesis()),
+            Err(SupplyError::HeightOutOfOrder {
+                expected: 1,
+                actual: 0,
+            })
+        );
+        assert_eq!(
+            ledger.apply(block(2, 0, 0)),
+            Err(SupplyError::HeightOutOfOrder {
+                expected: 1,
+                actual: 2,
+            })
+        );
+        ledger.apply(block(1, 0, 0)).expect("block 1");
+        assert_eq!(ledger.tip_height(), Some(1));
+    }
+
+    #[test]
+    fn the_first_block_pays_r0() {
+        let mut ledger = after_genesis();
+        let first = block(1, 0, 0);
+        assert_eq!(first.coinbase.get(), R0_ATOMIC);
+        ledger.apply(first).expect("block 1");
+        assert_eq!(ledger.issued().get(), PREMINE_ATOMIC + R0_ATOMIC);
+    }
+
+    #[test]
+    fn a_coinbase_one_unit_off_is_refused_either_way() {
+        for delta in [-1i128, 1] {
+            let mut ledger = after_genesis();
+            let before = ledger;
+            let wrong = atomic((R0_ATOMIC as i128 + delta) as u128);
+            let bad = BlockSupply {
+                coinbase: wrong,
+                ..block(1, 0, 0)
+            };
+            assert_eq!(
+                ledger.apply(bad),
+                Err(SupplyError::Emission(EmissionError::CoinbaseMismatch {
+                    height: 1,
+                    expected: atomic(R0_ATOMIC),
+                    actual: wrong,
+                }))
+            );
+            assert_eq!(ledger, before);
+        }
+    }
+
+    #[test]
+    fn fees_are_paid_to_the_coinbase_and_are_not_issuance() {
+        let mut ledger = after_genesis();
+        let fees = 7 * ATOMIC_PER_COIN;
+        let with_fees = block(1, fees, 0);
+        assert_eq!(with_fees.coinbase.get(), R0_ATOMIC + fees);
+        ledger.apply(with_fees).expect("block 1");
+        assert_eq!(ledger.issued().get(), PREMINE_ATOMIC + R0_ATOMIC);
+        assert_eq!(ledger.supply(), ledger.issued());
+
+        // Claiming the fees without declaring them is a coinbase mismatch.
+        let undeclared = BlockSupply {
+            fees: Atomic::ZERO,
+            ..block(2, fees, 0)
+        };
+        assert!(matches!(
+            ledger.apply(undeclared),
+            Err(SupplyError::Emission(EmissionError::CoinbaseMismatch {
+                height: 2,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn burns_lower_the_supply_and_not_the_issuance() {
+        let mut ledger = after_genesis();
+        let burned = 250_000 * ATOMIC_PER_COIN;
+        ledger.apply(block(1, 0, burned)).expect("block 1");
+        assert_eq!(ledger.burned().get(), burned);
+        assert_eq!(ledger.issued().get(), PREMINE_ATOMIC + R0_ATOMIC);
+        assert_eq!(ledger.supply().get(), PREMINE_ATOMIC + R0_ATOMIC - burned);
+        ledger.apply(block(2, 0, 1)).expect("block 2");
+        assert_eq!(ledger.burned().get(), burned + 1);
+        assert_eq!(
+            ledger.supply().get(),
+            PREMINE_ATOMIC + 2 * R0_ATOMIC - burned - 1
+        );
+    }
+
+    #[test]
+    fn a_block_cannot_move_more_than_the_supply_before_it() {
+        let mut ledger = after_genesis();
+        let before = ledger;
+        // Block 1 can spend the pre-mine. Its own subsidy is not spendable.
+        assert_eq!(
+            ledger.apply(block(1, 0, PREMINE_ATOMIC + 1)),
+            Err(SupplyError::ExceedsSupply {
+                moved: atomic(PREMINE_ATOMIC + 1),
+                supply: PREMINE,
+            })
+        );
+        assert_eq!(
+            ledger.apply(block(1, 1, PREMINE_ATOMIC)),
+            Err(SupplyError::ExceedsSupply {
+                moved: atomic(PREMINE_ATOMIC + 1),
+                supply: PREMINE,
+            })
+        );
+        assert_eq!(ledger, before);
+        ledger
+            .apply(block(1, 1, PREMINE_ATOMIC - 1))
+            .expect("exactly the supply");
+        assert_eq!(ledger.burned().get(), PREMINE_ATOMIC - 1);
+        assert_eq!(ledger.supply().get(), R0_ATOMIC + 1);
+    }
+
+    #[test]
+    fn totals_that_do_not_fit_are_an_error() {
+        let mut ledger = after_genesis();
+        let huge = BlockSupply {
+            height: 1,
+            coinbase: atomic(u128::MAX),
+            fees: atomic(u128::MAX),
+            burned: Atomic::ZERO,
+        };
+        assert_eq!(
+            ledger.apply(huge),
+            Err(SupplyError::Emission(EmissionError::Overflow))
+        );
+        let burn_overflow = BlockSupply {
+            burned: atomic(u128::MAX),
+            ..block(1, 1, 0)
+        };
+        assert_eq!(ledger.apply(burn_overflow), Err(SupplyError::Overflow));
+        assert_eq!(ledger, after_genesis());
+        assert_eq!(
+            SupplyLedger::resume(u64::MAX, Atomic::ZERO),
+            Err(SupplyError::Overflow)
+        );
+    }
+
+    #[test]
+    fn a_running_total_off_the_schedule_is_caught() {
+        // Every per-block check passes here. Only the running total is
+        // wrong, by one atomic unit either way. The public API cannot reach
+        // such a state, so the test builds it.
+        let correct = SupplyLedger::resume(4, Atomic::ZERO).expect("resume");
+        for issued in [correct.issued.get() - 1, correct.issued.get() + 1] {
+            let mut drifted = SupplyLedger {
+                issued: atomic(issued),
+                ..correct
+            };
+            let before = drifted;
+            assert_eq!(
+                drifted.apply(block(5, 0, 0)),
+                Err(SupplyError::Emission(EmissionError::IssuedMismatch {
+                    height: 5,
+                    expected: atomic(PREMINE_ATOMIC + 5 * R0_ATOMIC),
+                    actual: atomic(issued + R0_ATOMIC),
+                }))
+            );
+            assert_eq!(drifted, before);
+        }
+    }
+
+    #[test]
+    fn resume_matches_a_walk_from_genesis() {
+        let mut walked = after_genesis();
+        for height in 1..=5_000u64 {
+            let burned = if height % 1_000 == 0 { 42 } else { 0 };
+            walked
+                .apply(block(height, height.into(), burned))
+                .expect("block");
+        }
+        let resumed = SupplyLedger::resume(5_000, atomic(5 * 42)).expect("resume");
+        assert_eq!(resumed, walked);
+        assert_eq!(resumed.issued().get(), PREMINE_ATOMIC + 5_000 * R0_ATOMIC);
+        assert_eq!(SupplyLedger::resume(0, Atomic::ZERO), Ok(after_genesis()));
+    }
+
+    #[test]
+    fn resume_refuses_a_burned_total_above_issuance() {
+        assert_eq!(
+            SupplyLedger::resume(0, atomic(PREMINE_ATOMIC + 1)),
+            Err(SupplyError::ExceedsSupply {
+                moved: atomic(PREMINE_ATOMIC + 1),
+                supply: PREMINE,
+            })
+        );
+        let all_burned = SupplyLedger::resume(0, PREMINE).expect("everything burned");
+        assert_eq!(all_burned.supply(), Atomic::ZERO);
+    }
+
+    #[test]
+    fn the_first_halving_is_followed() {
+        let mut ledger = SupplyLedger::resume(HALVING_INTERVAL - 1, Atomic::ZERO).expect("resume");
+        let last_of_era = block(HALVING_INTERVAL, 0, 0);
+        assert_eq!(last_of_era.coinbase.get(), R0_ATOMIC);
+        ledger.apply(last_of_era).expect("last block of era 1");
+        assert_eq!(
+            ledger.issued().get(),
+            PREMINE_ATOMIC + u128::from(HALVING_INTERVAL) * R0_ATOMIC
+        );
+
+        // The old subsidy is refused one block later.
+        let stale = BlockSupply {
+            coinbase: atomic(R0_ATOMIC),
+            ..block(HALVING_INTERVAL + 1, 0, 0)
+        };
+        assert!(matches!(
+            ledger.apply(stale),
+            Err(SupplyError::Emission(
+                EmissionError::CoinbaseMismatch { .. }
+            ))
+        ));
+        let first_of_next = block(HALVING_INTERVAL + 1, 0, 0);
+        assert_eq!(first_of_next.coinbase.get(), R0_ATOMIC >> 1);
+        ledger.apply(first_of_next).expect("first block of era 2");
+    }
+
+    #[test]
+    fn the_tail_takes_over_at_block_4_134_241() {
+        let mut ledger = SupplyLedger::resume(4_134_239, Atomic::ZERO).expect("resume");
+        let last_halving = block(4_134_240, 0, 0);
+        assert_eq!(last_halving.coinbase.get(), R0_ATOMIC >> 5);
+        ledger.apply(last_halving).expect("last halving block");
+        // 17743749.999999997534720 coins, from docs/specs/emission.md.
+        assert_eq!(ledger.issued().get(), 17_743_749_999_999_997_534_720);
+        for height in 4_134_241..=4_134_250u64 {
+            let tail = block(height, 0, 0);
+            assert_eq!(tail.coinbase.get(), TAIL_EMISSION_ATOMIC);
+            ledger.apply(tail).expect("tail block");
+        }
+        assert_eq!(
+            ledger.issued().get(),
+            17_743_749_999_999_997_534_720 + 10 * TAIL_EMISSION_ATOMIC
+        );
+    }
+
+    #[test]
+    fn supply_passes_eighteen_million_without_a_cap() {
+        let target = 18_000_000 * ATOMIC_PER_COIN;
+        let mut ledger = SupplyLedger::resume(4_988_405, Atomic::ZERO).expect("resume");
+        ledger.apply(block(4_988_406, 0, 0)).expect("block before");
+        assert!(ledger.issued().get() < target);
+        ledger
+            .apply(block(4_988_407, 0, 0))
+            .expect("crossing block");
+        assert!(ledger.issued().get() > target);
+        ledger.apply(block(4_988_408, 0, 0)).expect("block after");
+    }
+
+    #[test]
+    fn errors_have_messages_and_keep_their_source() {
+        use std::error::Error as _;
+        let emission = SupplyError::from(EmissionError::Overflow);
+        assert!(emission.source().is_some());
+        let others = [
+            SupplyError::HeightOutOfOrder {
+                expected: 1,
+                actual: 2,
+            },
+            SupplyError::ExceedsSupply {
+                moved: atomic(2),
+                supply: atomic(1),
+            },
+            SupplyError::Overflow,
+        ];
+        for error in others {
+            assert!(error.source().is_none());
+            assert!(!error.to_string().is_empty());
+        }
+        assert!(!emission.to_string().is_empty());
+    }
+}

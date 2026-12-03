@@ -262,6 +262,9 @@ version = "0.0.0"
 [[package]]
 name = "scs-node"
 version = "0.0.0"
+dependencies = [
+ "scs-emission",
+]
 
 [[package]]
 name = "scs-wallet"

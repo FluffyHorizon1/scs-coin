@@ -41,3 +41,12 @@ Versions below are the ones resolved in `Cargo.lock`. Each crate's own
 CLSAG and 64-bit Bulletproofs+ are typed placeholders in `scs-crypto` until a release clears both advisories. [ADR 0008](docs/adr/0008-two-limb-range-proofs.md) provisionally range-proofs a 15-decimal `u128` as two 64-bit limbs under one aggregated 64-bit Bulletproofs+. `scs-crypto` implements the integer split and the carry-aware balance check only. It does not implement Bulletproofs+, it does not implement a native 128-bit proof, and it does not fork `monero-oxide`.
 
 The `multisig` feature of `monero-clsag` (FROSTLASS) was not enabled during the evaluation. A separate FROSTLASS audit folder exists upstream and was not taken as a dependency.
+
+## Specifications and test data
+
+These are not Cargo dependencies, so `cargo deny check` does not see them.
+
+| Item | Licence | Use |
+| --- | --- | --- |
+| aserti3-2d specification, <https://upgradespecs.bitcoincashnode.org/2020-11-15-asert/> | Dual: CC0 1.0 Universal and GNU All-Permissive | `scs-node` implements the difficulty rule from it. No text of the specification is copied. |
+| aserti3-2d test vectors, `run01` to `run12`, from <https://gitlab.com/bitcoin-cash-node/bchn-sw/qa-assets> at commit `e1a6a9d4b0cc701b9fdd57204a4d611af419b3d0` | MIT | Copied unmodified into `crates/scs-node/tests/data/aserti3-2d/` and read by one test file. That repository's `LICENSE` file is beside them. `README.md` in the same directory records the source and the SHA-256 of each file. |

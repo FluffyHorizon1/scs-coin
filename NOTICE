@@ -34,6 +34,16 @@ rand_core (MIT OR Apache-2.0): Copyright (c) 2018-2026 The Rand Project Develope
 getrandom (MIT OR Apache-2.0): Copyright (c) 2018-2026 The rust-random Project
 Developers and Copyright (c) 2014 The Rust Project Developers.
 
+aserti3-2d test vectors (MIT), in crates/scs-node/tests/data/aserti3-2d:
+  Copyright (c) 2018. The source repository's licence file names no holder.
+  The files are unmodified copies from the Bitcoin Cash Node qa-assets
+  repository. The MIT licence text is the LICENSE file in that directory.
+  They are test data and are not compiled into any crate.
+
+The difficulty rule in scs-node follows the Bitcoin Cash aserti3-2d
+specification, which is dual-licensed CC0 1.0 Universal and GNU
+All-Permissive. No text of that specification is copied.
+
 The BSD-3-Clause licence forbids using the copyright holder's name, or the
 names of contributors, to endorse or promote a derived product. The name
 "Monero" and the names of Monero contributors are not used to endorse SCS Coin.
