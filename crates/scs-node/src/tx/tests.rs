@@ -604,7 +604,7 @@ fn a_coinbase_hands_its_height_and_amount_to_the_supply_ledger() {
 
     // One atomic unit over is refused, and so is the coinbase of another
     // height. Neither changes the ledger.
-    let before = ledger;
+    let before = ledger.clone();
     let over = CoinbaseTx::new(1, output(amount.get() + 1), key_only()).expect("coinbase");
     assert!(matches!(
         ledger.apply(over.block_supply(fees, Atomic::ZERO)),

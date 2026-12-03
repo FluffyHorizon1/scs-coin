@@ -34,7 +34,7 @@ f912d4fb2edcf65037fa7e8c279c49a291e8e74ce507b15b3478146fe653ad88  run11
 
 ## Format
 
-Lines that start with `##` are a header: the anchor block's height, its parent's timestamp, and its compact target (`nBits`). Each line after that is `iteration height time nBits`: the block at `height` has timestamp `time`, and `nBits` is the target the rule gives the block after it. A time can be negative (`run11`).
+Lines that start with `##` are a header: the anchor block's height, its parent's timestamp, and its compact target (`nBits`). Each line after that is `iteration height time nBits`: the block at `height` has timestamp `time`, and `nBits` is the target the rule gives the block after it. No time is below zero. A time can be earlier than the line before it, a negative solve time: 252 times in `run11` and every block after the first in `run12`.
 
 ## How SCS differs
 

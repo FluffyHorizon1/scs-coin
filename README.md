@@ -10,7 +10,7 @@ The code is a Cargo workspace on the stable toolchain pinned in `rust-toolchain.
 | --- | --- |
 | `crates/scs-crypto` | Wrappers over dalek, RustCrypto, `subtle`, `zeroize`, and the OS CSPRNG. No cryptographic primitives are implemented here. |
 | `crates/scs-emission` | Integer emission schedule and the testnet genesis record. No floating point. |
-| `crates/scs-node` | Consensus rules that need no private-transaction cryptography: ASERT difficulty, timestamp rules, and the running supply check. No block format, proof-of-work hashing, storage, or networking. |
+| `crates/scs-node` | Consensus rules that need no private-transaction cryptography: ASERT difficulty, timestamp rules, the running supply check, and the version-1 coinbase transaction (bytes and ids). No block format, proof-of-work hashing, storage, or networking, and no standard or burn transactions. |
 | `crates/scs-wallet` | Placeholder for the wallet. No key logic. |
 | `deny.toml` | Licence allow-list, RustSec advisories, bans, and source policy. The advisory ignore list is empty. |
 | `.gitleaks.toml` | Secret scan. Default rules, plus an allowlist for the testnet placeholder treasury fixture. |

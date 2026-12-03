@@ -249,4 +249,24 @@ mod tests {
         assert!(!stale.to_string().is_empty());
         assert!(!early.to_string().is_empty());
     }
+
+    #[test]
+    fn errors_say_which_rule_and_which_times() {
+        assert_eq!(
+            TimestampError::NotAfterMedianTimePast {
+                timestamp: 5,
+                median_time_past: 7,
+            }
+            .to_string(),
+            "timestamp 5 is not after the median time past 7"
+        );
+        assert_eq!(
+            TimestampError::TooFarAhead {
+                timestamp: 9,
+                latest: 8,
+            }
+            .to_string(),
+            "timestamp 9 is ahead of the latest acceptable time 8"
+        );
+    }
 }

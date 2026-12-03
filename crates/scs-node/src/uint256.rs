@@ -167,16 +167,21 @@ impl FromStr for U256 {
     }
 }
 
+/// 64 lower-case hexadecimal digits, leading zeros included. Width, fill,
+/// alignment, `0`, and `#` (for a `0x` prefix) work as they do for the
+/// built-in integers.
 impl fmt::LowerHex for U256 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut digits = String::with_capacity(64);
         for limb in self.0.iter().rev() {
-            write!(f, "{limb:016x}")?;
+            fmt::Write::write_fmt(&mut digits, format_args!("{limb:016x}"))?;
         }
-        Ok(())
+        f.pad_integral(true, "0x", &digits)
     }
 }
 
-/// 64 lower-case hexadecimal digits, the form [`U256::from_hex`] reads.
+/// 64 lower-case hexadecimal digits, the form [`U256::from_hex`] reads,
+/// with the same options as [`fmt::LowerHex`].
 impl fmt::Display for U256 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::LowerHex::fmt(self, f)
@@ -185,7 +190,9 @@ impl fmt::Display for U256 {
 
 impl fmt::Debug for U256 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "U256(0x{self:x})")
+        f.debug_tuple("U256")
+            .field(&format_args!("0x{self:x}"))
+            .finish()
     }
 }
 
@@ -371,6 +378,34 @@ mod tests {
         );
         // 64 bytes, but not 64 ASCII digits.
         assert_eq!(U256::from_hex(&"é".repeat(32)), Err(ParseU256Error::Digit));
+
+        // Every letter in upper case reads as the same digit in lower case.
+        let upper = "ABCDEF0123456789".repeat(4);
+        let read = U256::from_hex(&upper).expect("upper case");
+        assert_eq!(read.to_string(), upper.to_lowercase());
+
+        assert_eq!(
+            ParseU256Error::Length(63).to_string(),
+            "a 256-bit value is 64 hex digits, found 63 bytes"
+        );
+        assert_eq!(
+            ParseU256Error::Digit.to_string(),
+            "a 256-bit value holds hex digits only"
+        );
+    }
+
+    #[test]
+    fn formatting_takes_width_fill_and_the_prefix_flag() {
+        let digits = format!("{}1", "0".repeat(63));
+        let one = U256::ONE;
+        assert_eq!(format!("{one:x}"), digits);
+        assert_eq!(format!("{one}"), digits);
+        assert_eq!(format!("{one:#x}"), format!("0x{digits}"));
+        assert_eq!(format!("{one:>70}"), format!("      {digits}"));
+        assert_eq!(format!("{one:*<66x}"), format!("{digits}**"));
+        assert_eq!(format!("{one:#068x}"), format!("0x00{digits}"));
+        assert_eq!(format!("{one:?}"), format!("U256(0x{digits})"));
+        assert_eq!(format!("{one:#?}"), format!("U256(\n    0x{digits},\n)"));
     }
 
     #[test]

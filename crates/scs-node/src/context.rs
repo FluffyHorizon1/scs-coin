@@ -31,7 +31,10 @@ pub struct BlockTime {
 }
 
 /// The chain so far, as the difficulty and timestamp rules see it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// It is `Clone` but not `Copy`, so that a block is never accepted into a
+/// copy by accident.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChainContext {
     rule: Asert,
     tip_height: u64,
@@ -76,11 +79,12 @@ impl ChainContext {
     /// starting with the genesis block. [`Self::recent_blocks`] gives them in
     /// this form.
     ///
-    /// The timestamps are taken as already validated. What is checked is the
-    /// count, that the heights go up by one and end at `tip_height`, and,
-    /// where the genesis block is among them, its timestamp. The height check
-    /// is what refuses a window passed newest first, which is the order a
-    /// walk back from the tip collects it in.
+    /// The timestamps are taken as already validated. What is checked, in
+    /// this order, is that the rule is anchored at genesis, the count, that
+    /// the heights go up by one and end at `tip_height`, and, where the
+    /// genesis block is among them, its timestamp. The first check that fails
+    /// is the error. The height check is what refuses a window passed newest
+    /// first, which is the order a walk back from the tip collects it in.
     pub fn resume(
         rule: Asert,
         tip_height: u64,
@@ -318,10 +322,13 @@ impl fmt::Display for ContextError {
 }
 
 impl std::error::Error for ContextError {
+    /// `Asert` and `Timestamp` show the wrapped error's own message, so they
+    /// pass on that error's source rather than the error itself. A report
+    /// that prints the chain of causes then does not print one message twice.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Asert(error) => Some(error),
-            Self::Timestamp(error) => Some(error),
+            Self::Asert(error) => std::error::Error::source(error),
+            Self::Timestamp(error) => std::error::Error::source(error),
             _ => None,
         }
     }
@@ -382,7 +389,7 @@ mod tests {
         assert_eq!(context.recent_timestamps(), &[GENESIS_TIME]);
         assert_eq!(context.median_time_past(), GENESIS_TIME);
         assert_eq!(context.rule(), rule());
-        assert_eq!(ChainContext::genesis(rule()), Ok(context));
+        assert_eq!(ChainContext::genesis(rule()), Ok(context.clone()));
         // The block after the anchor has the anchor's target.
         assert_eq!(context.required_target(), start());
     }
@@ -417,12 +424,17 @@ mod tests {
             ChainContext::resume(above, 7, &window(&on_schedule(7))),
             Err(ContextError::AnchorNotGenesis)
         );
+        // The anchor is checked first, before the missing blocks.
+        assert_eq!(
+            ChainContext::resume(above, 7, &[]),
+            Err(ContextError::AnchorNotGenesis)
+        );
     }
 
     #[test]
     fn blocks_must_arrive_in_height_order() {
         let mut context = at_genesis();
-        let before = context;
+        let before = context.clone();
         for height in [0u64, 2, 3, u64::MAX] {
             assert_eq!(
                 context.accept(block(height, GENESIS_TIME + 120), LATE_CLOCK),
@@ -443,7 +455,7 @@ mod tests {
     #[test]
     fn a_timestamp_at_the_median_is_refused_and_changes_nothing() {
         let mut context = on_schedule(20);
-        let before = context;
+        let before = context.clone();
         let median = context.median_time_past();
         // The window is blocks 10..=20, so the median is block 15's timestamp.
         assert_eq!(median, GENESIS_TIME + BLOCK_TIME * 15);
@@ -558,7 +570,7 @@ mod tests {
     #[test]
     fn a_timestamp_too_far_ahead_can_pass_later() {
         let mut context = on_schedule(3);
-        let before = context;
+        let before = context.clone();
         let now = context.tip_timestamp();
         let ahead = block(4, now + 7_201);
         let early = context.accept(ahead, now).expect_err("too far ahead");
@@ -802,40 +814,64 @@ mod tests {
     }
 
     #[test]
-    fn errors_have_messages_and_keep_their_source() {
+    fn errors_have_messages_and_no_repeated_source() {
         use std::error::Error as _;
+        // A wrapped error shows the inner error's message, so it does not
+        // also give the inner error as its source.
+        let too_far = TimestampError::TooFarAhead {
+            timestamp: 2,
+            latest: 1,
+        };
         let wrapped = [
-            ContextError::from(AsertError::ZeroAnchorTarget),
-            ContextError::from(TimestampError::TooFarAhead {
-                timestamp: 2,
-                latest: 1,
-            }),
+            (
+                ContextError::from(AsertError::ZeroAnchorTarget),
+                AsertError::ZeroAnchorTarget.to_string(),
+            ),
+            (ContextError::from(too_far), too_far.to_string()),
         ];
-        for error in wrapped {
-            assert!(error.source().is_some());
-            assert!(!error.to_string().is_empty());
+        for (error, message) in wrapped {
+            assert!(error.source().is_none());
+            assert_eq!(error.to_string(), message);
             assert!(!error.is_invalid_block());
         }
         let plain = [
-            ContextError::AnchorNotGenesis,
-            ContextError::TimestampCount {
-                expected: 11,
-                actual: 0,
-            },
-            ContextError::GenesisTimestampMismatch,
-            ContextError::WindowOutOfOrder {
-                expected: 30,
-                actual: 40,
-            },
-            ContextError::HeightOutOfOrder {
-                expected: 1,
-                actual: 2,
-            },
-            ContextError::HeightOverflow,
+            (
+                ContextError::AnchorNotGenesis,
+                "the difficulty anchor is not the genesis block",
+            ),
+            (
+                ContextError::TimestampCount {
+                    expected: 11,
+                    actual: 0,
+                },
+                "expected the last 11 block timestamps, got 0",
+            ),
+            (
+                ContextError::GenesisTimestampMismatch,
+                "the stored genesis timestamp is not the difficulty anchor's",
+            ),
+            (
+                ContextError::WindowOutOfOrder {
+                    expected: 30,
+                    actual: 40,
+                },
+                "the stored blocks are out of height order: expected height 30, got 40",
+            ),
+            (
+                ContextError::HeightOutOfOrder {
+                    expected: 1,
+                    actual: 2,
+                },
+                "expected the block at height 1, got 2",
+            ),
+            (
+                ContextError::HeightOverflow,
+                "the chain is at the largest height there is",
+            ),
         ];
-        for error in plain {
+        for (error, message) in plain {
             assert!(error.source().is_none());
-            assert!(!error.to_string().is_empty());
+            assert_eq!(error.to_string(), message);
             assert!(!error.may_pass_later());
             assert!(!error.is_invalid_block());
         }

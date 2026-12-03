@@ -19,13 +19,19 @@
 //! exponent is a signed fixed-point number with 16 fractional bits, its
 //! whole part is a bit shift, and its fractional part goes through the
 //! specification's cubic polynomial. Rounding is the specification's:
-//! truncation toward zero when the exponent is divided by the half-life, and
-//! floor everywhere after that.
+//! truncation toward zero when the exponent is divided by the half-life,
+//! round half up when the cubic is scaled down by `2^48` (its `2^47` term),
+//! and floor in every other shift.
 //!
-//! Two things differ from the Bitcoin Cash deployment, and both are the SCS
+//! Apart from the 120-second block time of [`AsertParams::testnet`], three
+//! things differ from the Bitcoin Cash deployment, and all are the SCS
 //! consensus document's choice. Targets are full 256-bit integers with no
-//! compact `nBits` rounding, and the easiest target may be `2^256 - 1`, so
-//! the intermediate product is carried in 320 bits here.
+//! compact `nBits` rounding. The easiest target may be `2^256 - 1`, so the
+//! intermediate product is carried in 320 bits here. And the schedule is
+//! measured from the anchor's own timestamp, which is the specification's
+//! rule with the anchor's parent one block time earlier. That is what lets
+//! the genesis block be the anchor: the specification does not allow it,
+//! and Bitcoin Cash Node's code computes a genesis anchor differently.
 //!
 //! This module computes targets. It does not hash anything, and it does not
 //! compare a hash with a target.
@@ -73,6 +79,9 @@ pub struct AsertParams {
 impl AsertParams {
     /// Parameters with an ideal block time, a half-life, and the easiest
     /// target the network allows.
+    ///
+    /// They are checked in that order, and the first that is out of range
+    /// is the error.
     pub fn new(
         block_time_seconds: u64,
         half_life_seconds: u64,
@@ -391,6 +400,15 @@ mod tests {
         assert_eq!(
             AsertParams::new(120, 172_800, U256::ZERO),
             Err(AsertError::ZeroMaxTarget)
+        );
+        // With several wrong, the first in the documented order is reported.
+        assert_eq!(
+            AsertParams::new(0, 0, U256::ZERO),
+            Err(AsertError::BlockTimeOutOfRange)
+        );
+        assert_eq!(
+            AsertParams::new(120, 0, U256::ZERO),
+            Err(AsertError::ZeroHalfLife)
         );
     }
 
@@ -711,15 +729,24 @@ mod tests {
 
     #[test]
     fn errors_have_messages() {
-        for error in [
-            AsertError::BlockTimeOutOfRange,
-            AsertError::ZeroHalfLife,
-            AsertError::ZeroMaxTarget,
-            AsertError::ZeroAnchorTarget,
-            AsertError::AnchorTargetAboveMax,
-            AsertError::HeightBelowAnchor,
+        for (error, message) in [
+            (
+                AsertError::BlockTimeOutOfRange,
+                "the block time is zero or above the supported maximum",
+            ),
+            (AsertError::ZeroHalfLife, "the difficulty half-life is zero"),
+            (AsertError::ZeroMaxTarget, "the easiest target is zero"),
+            (AsertError::ZeroAnchorTarget, "the anchor target is zero"),
+            (
+                AsertError::AnchorTargetAboveMax,
+                "the anchor target is above the easiest target",
+            ),
+            (
+                AsertError::HeightBelowAnchor,
+                "the height is below the difficulty anchor",
+            ),
         ] {
-            assert!(!error.to_string().is_empty());
+            assert_eq!(error.to_string(), message);
         }
     }
 }

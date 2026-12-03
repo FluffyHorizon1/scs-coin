@@ -19,6 +19,12 @@
 //! The ledger takes a block's totals as given. Working those totals out of
 //! the block's transactions, and proving the hidden amounts balance, is
 //! transaction validation and is not in this module.
+//!
+//! The coinbase rule follows `emission.md`, which the consensus parameters
+//! repeat. `tx-format.md` and ADR 0005 say a coinbase's public amount is the
+//! subsidy alone and that how fees reach the miner is open (#4). The
+//! consensus parameters list this as an open decision. Until it is made,
+//! this module enforces the `emission.md` reading.
 
 use core::fmt;
 
@@ -38,7 +44,10 @@ pub struct BlockSupply {
 }
 
 /// Issued and burned totals of a chain, one block at a time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// It is `Clone` but not `Copy`, so that a block is never applied to a
+/// copy by accident.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SupplyLedger {
     /// Height of the last block applied, or `None` before the genesis block.
     tip_height: Option<u64>,
@@ -65,8 +74,9 @@ impl SupplyLedger {
     ///
     /// Each block can burn only coins that existed before it, so a chain
     /// can have burned at most what was issued up to the block below its
-    /// tip, and nothing at genesis. A larger total is refused: no chain
-    /// that [`Self::apply`] accepts reaches it.
+    /// tip, and nothing at genesis. A larger total is refused with
+    /// [`SupplyError::BurnedTotalTooLarge`]: no chain that [`Self::apply`]
+    /// accepts reaches it.
     pub fn resume(tip_height: u64, burned: Atomic) -> Result<Self, SupplyError> {
         let schedule = schedule();
         let issued = schedule.cumulative_issued(tip_height)?;
@@ -75,10 +85,7 @@ impl SupplyLedger {
             None => Atomic::ZERO,
         };
         if burned > burnable {
-            return Err(SupplyError::ExceedsSupply {
-                moved: burned,
-                supply: burnable,
-            });
+            return Err(SupplyError::BurnedTotalTooLarge { burned, burnable });
         }
         Ok(Self {
             tip_height: Some(tip_height),
@@ -202,10 +209,12 @@ pub enum SupplyError {
     HeightOverflow,
     /// The coinbase or the running issuance does not match the schedule.
     Emission(EmissionError),
-    /// Fees and burns add up to more than the supply before the block. From
-    /// [`SupplyLedger::resume`]: the burned total is more than any chain of
-    /// that height can have burned.
+    /// The block's fees and burns add up to more than the supply before it.
     ExceedsSupply { moved: Atomic, supply: Atomic },
+    /// From [`SupplyLedger::resume`]: the stored burned total is more than
+    /// any chain of that height can have burned, which is what was issued
+    /// up to the block below the tip.
+    BurnedTotalTooLarge { burned: Atomic, burnable: Atomic },
     /// A total does not fit its integer type.
     Overflow,
 }
@@ -227,15 +236,22 @@ impl fmt::Display for SupplyError {
             Self::ExceedsSupply { moved, supply } => {
                 write!(f, "fees and burns of {moved} exceed the supply of {supply}")
             }
+            Self::BurnedTotalTooLarge { burned, burnable } => write!(
+                f,
+                "a burned total of {burned} is more than the {burnable} issued below the tip"
+            ),
             Self::Overflow => write!(f, "a supply total overflowed"),
         }
     }
 }
 
 impl std::error::Error for SupplyError {
+    /// `Emission` shows the emission error's own message, so it passes on
+    /// that error's source rather than the error itself. A report that
+    /// prints the chain of causes then does not print one message twice.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Emission(error) => Some(error),
+            Self::Emission(error) => std::error::Error::source(error),
             _ => None,
         }
     }
@@ -358,6 +374,19 @@ mod tests {
                 actual: 0,
             })
         );
+        // The height is checked before the coinbase: this block is wrong on
+        // both counts and is reported as out of order.
+        let wrong_twice = BlockSupply {
+            coinbase: atomic(R0_ATOMIC - 1),
+            ..block(2, 0, 0)
+        };
+        assert_eq!(
+            ledger.apply(wrong_twice),
+            Err(SupplyError::HeightOutOfOrder {
+                expected: 1,
+                actual: 2,
+            })
+        );
         assert_eq!(
             ledger.apply(block(2, 0, 0)),
             Err(SupplyError::HeightOutOfOrder {
@@ -382,7 +411,7 @@ mod tests {
     fn a_coinbase_one_unit_off_is_refused_either_way() {
         for delta in [-1i128, 1] {
             let mut ledger = after_genesis();
-            let before = ledger;
+            let before = ledger.clone();
             let wrong = atomic((R0_ATOMIC as i128 + delta) as u128);
             let bad = BlockSupply {
                 coinbase: wrong,
@@ -443,8 +472,9 @@ mod tests {
     #[test]
     fn a_block_cannot_move_more_than_the_supply_before_it() {
         let mut ledger = after_genesis();
-        let before = ledger;
-        // Block 1 can spend the pre-mine. Its own subsidy is not spendable.
+        let before = ledger.clone();
+        // The bound lets block 1 move up to the pre-mine, and not its own
+        // subsidy. Maturity is transaction validation, not checked here.
         assert_eq!(
             ledger.apply(block(1, 0, PREMINE_ATOMIC + 1)),
             Err(SupplyError::ExceedsSupply {
@@ -465,6 +495,21 @@ mod tests {
             .expect("exactly the supply");
         assert_eq!(ledger.burned().get(), PREMINE_ATOMIC - 1);
         assert_eq!(ledger.supply().get(), R0_ATOMIC + 1);
+
+        // Burned coins are gone: block 2 can move only what is left.
+        let after_block_1 = ledger.clone();
+        assert_eq!(
+            ledger.apply(block(2, 0, PREMINE_ATOMIC)),
+            Err(SupplyError::ExceedsSupply {
+                moved: PREMINE,
+                supply: atomic(R0_ATOMIC + 1),
+            })
+        );
+        assert_eq!(ledger, after_block_1);
+        ledger
+            .apply(block(2, 0, R0_ATOMIC + 1))
+            .expect("what is left");
+        assert_eq!(ledger.supply().get(), R0_ATOMIC);
     }
 
     #[test]
@@ -499,7 +544,7 @@ mod tests {
         assert_eq!(Ok(ledger.issued()), schedule.cumulative_issued(u64::MAX));
 
         // There is no next height to apply, whatever the block says.
-        let last = ledger;
+        let last = ledger.clone();
         for height in [0, 1, u64::MAX] {
             assert_eq!(
                 ledger.apply(block(height, 0, 0)),
@@ -522,7 +567,7 @@ mod tests {
                 issued: atomic(issued),
                 ..correct
             };
-            let before = drifted;
+            let before = drifted.clone();
             assert_eq!(
                 drifted.apply(block(5, 0, 0)),
                 Err(SupplyError::Emission(EmissionError::IssuedMismatch {
@@ -556,17 +601,18 @@ mod tests {
         // nothing.
         assert_eq!(
             SupplyLedger::resume(0, atomic(1)),
-            Err(SupplyError::ExceedsSupply {
-                moved: atomic(1),
-                supply: Atomic::ZERO,
+            Err(SupplyError::BurnedTotalTooLarge {
+                burned: atomic(1),
+                burnable: Atomic::ZERO,
             })
         );
-        // Block 1 can burn the pre-mine but not its own subsidy.
+        // The bound lets block 1 burn up to the pre-mine, and not its own
+        // subsidy.
         assert_eq!(
             SupplyLedger::resume(1, atomic(PREMINE_ATOMIC + 1)),
-            Err(SupplyError::ExceedsSupply {
-                moved: atomic(PREMINE_ATOMIC + 1),
-                supply: PREMINE,
+            Err(SupplyError::BurnedTotalTooLarge {
+                burned: atomic(PREMINE_ATOMIC + 1),
+                burnable: PREMINE,
             })
         );
         let mut walked = after_genesis();
@@ -638,26 +684,44 @@ mod tests {
     }
 
     #[test]
-    fn errors_have_messages_and_keep_their_source() {
+    fn errors_have_messages_and_no_repeated_source() {
         use std::error::Error as _;
+        // A wrapped emission error shows the emission error's message, so
+        // it does not also give that error as its source.
         let emission = SupplyError::from(EmissionError::Overflow);
-        assert!(emission.source().is_some());
-        let others = [
-            SupplyError::HeightOutOfOrder {
-                expected: 1,
-                actual: 2,
-            },
-            SupplyError::HeightOverflow,
-            SupplyError::ExceedsSupply {
-                moved: atomic(2),
-                supply: atomic(1),
-            },
-            SupplyError::Overflow,
+        assert_eq!(emission.to_string(), EmissionError::Overflow.to_string());
+        assert!(emission.source().is_none());
+        let messages = [
+            (
+                SupplyError::HeightOutOfOrder {
+                    expected: 1,
+                    actual: 2,
+                },
+                "expected the block at height 1, got 2",
+            ),
+            (
+                SupplyError::HeightOverflow,
+                "the chain is at the largest height there is",
+            ),
+            (
+                SupplyError::ExceedsSupply {
+                    moved: atomic(2),
+                    supply: atomic(1),
+                },
+                "fees and burns of 0.000000000000002 exceed the supply of 0.000000000000001",
+            ),
+            (
+                SupplyError::BurnedTotalTooLarge {
+                    burned: atomic(2),
+                    burnable: atomic(1),
+                },
+                "a burned total of 0.000000000000002 is more than the 0.000000000000001 issued below the tip",
+            ),
+            (SupplyError::Overflow, "a supply total overflowed"),
         ];
-        for error in others {
+        for (error, message) in messages {
             assert!(error.source().is_none());
-            assert!(!error.to_string().is_empty());
+            assert_eq!(error.to_string(), message);
         }
-        assert!(!emission.to_string().is_empty());
     }
 }

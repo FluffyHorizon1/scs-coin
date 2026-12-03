@@ -265,6 +265,7 @@ version = "0.0.0"
 dependencies = [
  "scs-crypto",
  "scs-emission",
+ "sha2",
 ]
 
 [[package]]

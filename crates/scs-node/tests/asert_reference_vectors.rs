@@ -80,8 +80,9 @@ fn committed_vectors_match_the_reference() {
 
 #[test]
 fn the_vectors_reach_past_the_bitcoin_cash_limits() {
-    // What the published vectors cannot show: targets above 2^224, and
-    // results at both ends of the 256-bit range.
+    // What the published vectors cannot show: targets above Bitcoin Cash's
+    // easiest, about 2^224, and results at the 2^256 - 1 cap. They do reach
+    // a target of 1; the floor is counted here as well.
     let text = vectors();
     let bitcoin_cash_limit = power_of_two(224);
     let mut above_limit = 0;
@@ -105,7 +106,8 @@ fn the_vectors_reach_past_the_bitcoin_cash_limits() {
     assert!(at_floor >= 10, "{at_floor} results at the floor");
 }
 
-/// A 256-bit value as the nearest `f64`.
+/// A 256-bit value as an `f64`, to within a few units in the last place.
+/// Each step rounds, so the result is not always the nearest `f64`.
 fn to_f64(value: U256) -> f64 {
     value
         .to_be_bytes()

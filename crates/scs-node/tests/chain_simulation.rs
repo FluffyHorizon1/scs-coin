@@ -167,10 +167,28 @@ fn one_timestamp_moves_the_next_target_by_a_bounded_amount() {
     // The latest timestamp a node accepts is 7,200 seconds ahead of its
     // clock. That reads as a chain 7,080 seconds behind schedule, and
     // 2^(7080 / 172800) is 1.0288: the block after is 2.9% easier.
-    let mut late = context;
+    let mut late = context.clone();
     assert!(late.accept(next(now + 7_201), now).is_err());
     late.accept(next(now + 7_200), now).expect("at the limit");
     assert_eq!(parts_per_million(late.required_target()), 1_028_884);
+
+    // With the clock at block 1,001's place on the schedule, the limit reads
+    // as the full 7,200 seconds behind. The rule's factor for that is
+    // 67,461 / 65,536, slightly above 2^(7200 / 172800) = 1.029302.
+    let mut at_limit = context.clone();
+    let on_schedule = now + BLOCK_TIME;
+    at_limit
+        .accept(next(on_schedule + 7_200), on_schedule)
+        .expect("at the limit");
+    assert_eq!(
+        at_limit.rule().drift_seconds(1_001, on_schedule + 7_200),
+        Ok(7_200)
+    );
+    assert_eq!(
+        at_limit.required_target(),
+        U256::from_u64(67_461).checked_shl(214).expect("fits")
+    );
+    assert_eq!(parts_per_million(at_limit.required_target()), 1_029_373);
 
     // Doing it again on every block does not add up. Each timestamp is held
     // to the same limit against the clock, so the lead stays where it was.
@@ -188,7 +206,7 @@ fn one_timestamp_moves_the_next_target_by_a_bounded_amount() {
     // The earliest timestamp is one second after the median time past. On a
     // steady chain the median is five blocks back, so that is 719 seconds
     // ahead of schedule and the block after is 0.29% harder.
-    let mut early = context;
+    let mut early = context.clone();
     let earliest = context.median_time_past() + 1;
     assert_eq!(earliest, now - 599);
     assert!(early.accept(next(earliest - 1), now).is_err());
@@ -303,20 +321,20 @@ fn a_chain_published_late_is_held_to_the_clock_when_it_is_published() {
 
     // Two days of blocks by a miner at the hashrate the target suits. With
     // the times the blocks were found, that is two days of blocks.
-    let found = publish_late(context, from, published, |found| found);
+    let found = publish_late(context.clone(), from, published, |found| found);
     assert_eq!(found.tip_height(), 1_000 + 1_440);
     assert_eq!(found.required_target(), start);
 
     // Stamped with the time they are published, the first blocks read as
     // two days behind schedule and make the blocks after them easier.
-    let late = publish_late(context, from, published, |_| published);
+    let late = publish_late(context.clone(), from, published, |_| published);
     assert_eq!(late.tip_height(), 1_000 + 1_807);
     assert_eq!(
         late.rule().drift_seconds(late.tip_height(), published),
         Ok(-44_040)
     );
     // The 7,200 seconds the future-time limit allows come on top.
-    let later = publish_late(context, from, published, |_| published + 6_600);
+    let later = publish_late(context.clone(), from, published, |_| published + 6_600);
     assert_eq!(later.tip_height(), 1_000 + 1_839);
     assert!(later.tip_timestamp() <= published + 7_200);
 

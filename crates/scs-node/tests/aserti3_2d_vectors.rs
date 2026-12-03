@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use scs_node::asert::{Anchor, Asert, AsertParams};
 use scs_node::U256;
+use sha2::{Digest, Sha256};
 
 const BLOCK_TIME: u64 = 600;
 const HALF_LIFE: u64 = 172_800;
@@ -74,10 +75,12 @@ fn parse_bits(text: &str) -> u32 {
     u32::from_str_radix(digits, 16).expect("nBits is hex")
 }
 
+fn data_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/aserti3-2d")
+}
+
 fn load_run(index: u32) -> Run {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/aserti3-2d")
-        .join(format!("run{index:02}"));
+    let path = data_dir().join(format!("run{index:02}"));
     let text = std::fs::read_to_string(&path).expect("read vector file");
 
     let mut description = None;
@@ -194,7 +197,6 @@ fn every_published_vector_matches() {
 fn the_anchored_rule_matches_the_published_vectors() {
     let params = bitcoin_cash();
     let mut checked = 0;
-    let mut negative_times = 0;
     for index in 1..=RUNS {
         let run = load_run(index);
         let anchor = Anchor {
@@ -204,11 +206,10 @@ fn the_anchored_rule_matches_the_published_vectors() {
         };
         let rule = Asert::new(params, anchor).expect("rule");
         for (iteration, (height, time, expected)) in run.lines.iter().enumerate() {
-            // Block timestamps are unsigned here. `run11` goes below zero.
-            let Ok(time) = u64::try_from(*time) else {
-                negative_times += 1;
-                continue;
-            };
+            // Block timestamps are unsigned here. No published time is below
+            // zero: `run11` and `run12` have blocks timed before their
+            // parents, which is a negative solve time, not a negative time.
+            let time = u64::try_from(*time).expect("published times are not negative");
             let target = rule.next_target(*height, time).expect("target");
             assert_eq!(
                 target_to_bits(target),
@@ -219,6 +220,32 @@ fn the_anchored_rule_matches_the_published_vectors() {
             checked += 1;
         }
     }
-    assert_eq!(checked + negative_times, TOTAL_LINES);
-    assert!(checked > 13_000, "only {checked} lines checked");
+    assert_eq!(checked, TOTAL_LINES);
+}
+
+/// The files are the published bytes: each one's SHA-256 is the sum the
+/// data README records. A test reading the lines could not tell a changed
+/// line ending or trailing space from the original.
+#[test]
+fn the_vector_files_have_their_recorded_checksums() {
+    let readme = std::fs::read_to_string(data_dir().join("README.md")).expect("read README");
+    let sums = readme
+        .split_once("```text\n")
+        .and_then(|(_, rest)| rest.split_once("```"))
+        .map(|(block, _)| block)
+        .expect("checksum block");
+    let mut names = Vec::new();
+    for line in sums.lines() {
+        let (sum, name) = line.split_once("  ").expect("a sum and a file name");
+        let bytes = std::fs::read(data_dir().join(name)).expect("read listed file");
+        let digest: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(digest, sum, "{name}");
+        names.push(name);
+    }
+    let mut expected: Vec<String> = (1..=RUNS).map(|index| format!("run{index:02}")).collect();
+    expected.push("LICENSE".to_owned());
+    assert_eq!(names, expected);
 }
