@@ -374,6 +374,27 @@ mod tests {
     }
 
     #[test]
+    fn characters_next_to_the_hex_digits_are_refused() {
+        // In ASCII, '/' and ':' sit either side of '0'..='9', '@' and 'G'
+        // either side of 'A'..='F', and '`' and 'g' either side of 'a'..='f'.
+        for outside in ['/', ':', '@', 'G', '`', 'g'] {
+            for position in [0, 63] {
+                let mut text = "0".repeat(64);
+                text.replace_range(position..=position, &outside.to_string());
+                assert_eq!(
+                    U256::from_hex(&text),
+                    Err(ParseU256Error::Digit),
+                    "{outside:?} at {position}"
+                );
+            }
+        }
+        for inside in ['0', '9', 'A', 'F', 'a', 'f'] {
+            let text = format!("{}{inside}", "0".repeat(63));
+            assert!(U256::from_hex(&text).is_ok(), "{inside:?}");
+        }
+    }
+
+    #[test]
     fn small_values_match_u128() {
         let mut generator = Generator(2);
         for _ in 0..2_000 {

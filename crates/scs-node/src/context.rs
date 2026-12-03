@@ -409,6 +409,65 @@ mod tests {
     }
 
     #[test]
+    fn the_median_rule_binds_from_the_first_block() {
+        // While the chain is shorter than eleven blocks, the median is taken
+        // over the blocks there are. Empty slots never count.
+        let mut context = at_genesis();
+        assert_eq!(
+            context.accept(block(1, GENESIS_TIME), LATE_CLOCK),
+            Err(ContextError::Timestamp(
+                TimestampError::NotAfterMedianTimePast {
+                    timestamp: GENESIS_TIME,
+                    median_time_past: GENESIS_TIME,
+                }
+            ))
+        );
+        context
+            .accept(block(1, GENESIS_TIME + 100), LATE_CLOCK)
+            .expect("block 1");
+        // Two timestamps: the later of the two middle values.
+        assert_eq!(context.median_time_past(), GENESIS_TIME + 100);
+        assert!(context
+            .accept(block(2, GENESIS_TIME + 100), LATE_CLOCK)
+            .is_err());
+        context
+            .accept(block(2, GENESIS_TIME + 300), LATE_CLOCK)
+            .expect("block 2");
+        // Three timestamps: the middle one, which is below the tip's.
+        assert_eq!(context.median_time_past(), GENESIS_TIME + 100);
+        assert!(context
+            .accept(block(3, GENESIS_TIME + 100), LATE_CLOCK)
+            .is_err());
+        context
+            .accept(block(3, GENESIS_TIME + 101), LATE_CLOCK)
+            .expect("block 3, earlier than the tip");
+        assert_eq!(context.tip_timestamp(), GENESIS_TIME + 101);
+    }
+
+    #[test]
+    fn a_wrong_height_is_reported_before_the_timestamp() {
+        // This block is at the wrong height and too far ahead of the clock.
+        // The height is checked first, so the error does not invite a retry.
+        let context = at_genesis();
+        let error = context
+            .check_next(block(5, GENESIS_TIME + 10_000), GENESIS_TIME)
+            .expect_err("wrong height");
+        assert_eq!(
+            error,
+            ContextError::HeightOutOfOrder {
+                expected: 1,
+                actual: 5,
+            }
+        );
+        assert!(!error.may_pass_later());
+        // The same timestamp at the right height is only too early to accept.
+        let early = context
+            .check_next(block(1, GENESIS_TIME + 10_000), GENESIS_TIME)
+            .expect_err("too far ahead");
+        assert!(early.may_pass_later());
+    }
+
+    #[test]
     fn a_timestamp_too_far_ahead_can_pass_later() {
         let mut context = on_schedule(3);
         let before = context;
@@ -504,6 +563,18 @@ mod tests {
         let mut trivial = ChainContext::testnet_genesis(GENESIS_TIME, U256::MAX).expect("context");
         trivial.accept(block(1, late), LATE_CLOCK).expect("block 1");
         assert_eq!(trivial.required_target(), U256::MAX);
+
+        // The exponent division truncates, so one or two seconds late change
+        // nothing. From three seconds on, block 2's target is easier.
+        for (lateness, easier) in [(1, false), (2, false), (3, true)] {
+            let mut context = at_genesis();
+            let timestamp = GENESIS_TIME + BLOCK_TIME + lateness;
+            context
+                .accept(block(1, timestamp), LATE_CLOCK)
+                .expect("block 1");
+            assert_eq!(context.required_target() > start(), easier, "{lateness}");
+            assert!(context.required_target() >= start());
+        }
     }
 
     #[test]

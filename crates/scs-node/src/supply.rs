@@ -40,7 +40,8 @@ pub struct BlockSupply {
 /// Issued and burned totals of a chain, one block at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SupplyLedger {
-    next_height: u64,
+    /// Height of the last block applied, or `None` before the genesis block.
+    tip_height: Option<u64>,
     issued: Atomic,
     burned: Atomic,
 }
@@ -50,7 +51,7 @@ impl SupplyLedger {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            next_height: 0,
+            tip_height: None,
             issued: Atomic::ZERO,
             burned: Atomic::ZERO,
         }
@@ -61,32 +62,45 @@ impl SupplyLedger {
     ///
     /// Issuance up to a height is fixed by the schedule, so only the burned
     /// total has to be stored between runs.
+    ///
+    /// Each block can burn only coins that existed before it, so a chain
+    /// can have burned at most what was issued up to the block below its
+    /// tip, and nothing at genesis. A larger total is refused: no chain
+    /// that [`Self::apply`] accepts reaches it.
     pub fn resume(tip_height: u64, burned: Atomic) -> Result<Self, SupplyError> {
-        let next_height = tip_height.checked_add(1).ok_or(SupplyError::Overflow)?;
-        let issued = schedule().cumulative_issued(tip_height)?;
-        if burned > issued {
+        let schedule = schedule();
+        let issued = schedule.cumulative_issued(tip_height)?;
+        let burnable = match tip_height.checked_sub(1) {
+            Some(previous) => schedule.cumulative_issued(previous)?,
+            None => Atomic::ZERO,
+        };
+        if burned > burnable {
             return Err(SupplyError::ExceedsSupply {
                 moved: burned,
-                supply: issued,
+                supply: burnable,
             });
         }
         Ok(Self {
-            next_height,
+            tip_height: Some(tip_height),
             issued,
             burned,
         })
     }
 
-    /// Height of the next block the ledger accepts.
+    /// Height of the next block the ledger accepts, or `None` once it has
+    /// applied the block at `u64::MAX`.
     #[must_use]
-    pub const fn next_height(&self) -> u64 {
-        self.next_height
+    pub const fn next_height(&self) -> Option<u64> {
+        match self.tip_height {
+            None => Some(0),
+            Some(tip) => tip.checked_add(1),
+        }
     }
 
     /// Height of the last block applied, if there is one.
     #[must_use]
     pub const fn tip_height(&self) -> Option<u64> {
-        self.next_height.checked_sub(1)
+        self.tip_height
     }
 
     /// Pre-mine plus every subsidy so far, before burns. Fees are not
@@ -123,9 +137,10 @@ impl SupplyLedger {
     ///
     /// A block that fails leaves the ledger as it was.
     pub fn apply(&mut self, block: BlockSupply) -> Result<(), SupplyError> {
-        if block.height != self.next_height {
+        let expected = self.next_height().ok_or(SupplyError::HeightOverflow)?;
+        if block.height != expected {
             return Err(SupplyError::HeightOutOfOrder {
-                expected: self.next_height,
+                expected,
                 actual: block.height,
             });
         }
@@ -160,12 +175,8 @@ impl SupplyLedger {
             .burned
             .checked_add(block.burned)
             .ok_or(SupplyError::Overflow)?;
-        let next_height = self
-            .next_height
-            .checked_add(1)
-            .ok_or(SupplyError::Overflow)?;
 
-        self.next_height = next_height;
+        self.tip_height = Some(block.height);
         self.issued = issued;
         self.burned = burned;
         Ok(())
@@ -187,9 +198,13 @@ fn schedule() -> Schedule {
 pub enum SupplyError {
     /// The block is not the next height.
     HeightOutOfOrder { expected: u64, actual: u64 },
+    /// The ledger has applied the block at `u64::MAX`, the last height there is.
+    HeightOverflow,
     /// The coinbase or the running issuance does not match the schedule.
     Emission(EmissionError),
-    /// Fees and burns add up to more than the supply before the block.
+    /// Fees and burns add up to more than the supply before the block. From
+    /// [`SupplyLedger::resume`]: the burned total is more than any chain of
+    /// that height can have burned.
     ExceedsSupply { moved: Atomic, supply: Atomic },
     /// A total does not fit its integer type.
     Overflow,
@@ -207,6 +222,7 @@ impl fmt::Display for SupplyError {
             Self::HeightOutOfOrder { expected, actual } => {
                 write!(f, "expected the block at height {expected}, got {actual}")
             }
+            Self::HeightOverflow => write!(f, "the chain is at the largest height there is"),
             Self::Emission(error) => write!(f, "{error}"),
             Self::ExceedsSupply { moved, supply } => {
                 write!(f, "fees and burns of {moved} exceed the supply of {supply}")
@@ -269,7 +285,7 @@ mod tests {
     fn an_empty_ledger_has_no_tip_and_no_supply() {
         let ledger = SupplyLedger::new();
         assert_eq!(ledger, SupplyLedger::default());
-        assert_eq!(ledger.next_height(), 0);
+        assert_eq!(ledger.next_height(), Some(0));
         assert_eq!(ledger.tip_height(), None);
         assert_eq!(ledger.issued(), Atomic::ZERO);
         assert_eq!(ledger.burned(), Atomic::ZERO);
@@ -280,7 +296,7 @@ mod tests {
     fn genesis_issues_the_premine_and_nothing_else() {
         let ledger = after_genesis();
         assert_eq!(ledger.tip_height(), Some(0));
-        assert_eq!(ledger.next_height(), 1);
+        assert_eq!(ledger.next_height(), Some(1));
         assert_eq!(ledger.issued().get(), PREMINE_ATOMIC);
         assert_eq!(ledger.supply().get(), 1_600_000 * ATOMIC_PER_COIN);
     }
@@ -470,10 +486,29 @@ mod tests {
         };
         assert_eq!(ledger.apply(burn_overflow), Err(SupplyError::Overflow));
         assert_eq!(ledger, after_genesis());
-        assert_eq!(
-            SupplyLedger::resume(u64::MAX, Atomic::ZERO),
-            Err(SupplyError::Overflow)
-        );
+    }
+
+    #[test]
+    fn the_last_height_has_no_successor() {
+        let schedule = Schedule::proposed();
+        let mut ledger = SupplyLedger::resume(u64::MAX - 1, Atomic::ZERO).expect("resume");
+        assert_eq!(ledger.next_height(), Some(u64::MAX));
+        ledger.apply(block(u64::MAX, 0, 0)).expect("the last block");
+        assert_eq!(ledger.tip_height(), Some(u64::MAX));
+        assert_eq!(ledger.next_height(), None);
+        assert_eq!(Ok(ledger.issued()), schedule.cumulative_issued(u64::MAX));
+
+        // There is no next height to apply, whatever the block says.
+        let last = ledger;
+        for height in [0, 1, u64::MAX] {
+            assert_eq!(
+                ledger.apply(block(height, 0, 0)),
+                Err(SupplyError::HeightOverflow)
+            );
+        }
+        assert_eq!(ledger, last);
+        // The same chain loaded from storage is the same ledger.
+        assert_eq!(SupplyLedger::resume(u64::MAX, Atomic::ZERO), Ok(last));
     }
 
     #[test]
@@ -516,16 +551,31 @@ mod tests {
     }
 
     #[test]
-    fn resume_refuses_a_burned_total_above_issuance() {
+    fn resume_refuses_a_burned_total_no_chain_can_reach() {
+        // Nothing exists before genesis, so a chain of one block has burned
+        // nothing.
         assert_eq!(
-            SupplyLedger::resume(0, atomic(PREMINE_ATOMIC + 1)),
+            SupplyLedger::resume(0, atomic(1)),
+            Err(SupplyError::ExceedsSupply {
+                moved: atomic(1),
+                supply: Atomic::ZERO,
+            })
+        );
+        // Block 1 can burn the pre-mine but not its own subsidy.
+        assert_eq!(
+            SupplyLedger::resume(1, atomic(PREMINE_ATOMIC + 1)),
             Err(SupplyError::ExceedsSupply {
                 moved: atomic(PREMINE_ATOMIC + 1),
                 supply: PREMINE,
             })
         );
-        let all_burned = SupplyLedger::resume(0, PREMINE).expect("everything burned");
-        assert_eq!(all_burned.supply(), Atomic::ZERO);
+        let mut walked = after_genesis();
+        walked
+            .apply(block(1, 0, PREMINE_ATOMIC))
+            .expect("burn the pre-mine");
+        let resumed = SupplyLedger::resume(1, PREMINE).expect("the largest burned total");
+        assert_eq!(resumed, walked);
+        assert_eq!(resumed.supply().get(), R0_ATOMIC);
     }
 
     #[test]
@@ -597,6 +647,7 @@ mod tests {
                 expected: 1,
                 actual: 2,
             },
+            SupplyError::HeightOverflow,
             SupplyError::ExceedsSupply {
                 moved: atomic(2),
                 supply: atomic(1),

@@ -195,3 +195,63 @@ fn one_timestamp_moves_the_next_target_by_a_bounded_amount() {
     early.accept(next(earliest), now).expect("after the median");
     assert_eq!(parts_per_million(early.required_target()), 997_138);
 }
+
+#[test]
+fn held_back_timestamps_add_up_until_a_true_one_arrives() {
+    let start = power_of_two(230);
+    let mut context = ChainContext::testnet_genesis(GENESIS_TIME, start).expect("context");
+    for height in 1..=1_000u64 {
+        let timestamp = GENESIS_TIME + BLOCK_TIME * height;
+        context
+            .accept(BlockTime { height, timestamp }, timestamp)
+            .expect("on-schedule block");
+    }
+
+    // Blocks still arrive every 120 seconds, but each one carries the
+    // earliest timestamp the median rule allows. Unlike the latest timestamp,
+    // this is not held to the clock, so the chain reads as further ahead of
+    // schedule with every block, and every target is harder than the last.
+    let mut clock = context.tip_timestamp();
+    let mut previous = context.required_target();
+    let checkpoints = [
+        (1, 997_138),
+        (10, 992_851),
+        (100, 950_889),
+        (1_000, 616_882),
+        // Two days of blocks: about one half-life ahead.
+        (1_440, 499_294),
+    ];
+    let mut checkpoint = checkpoints.iter().peekable();
+    for held_back in 1..=1_440u64 {
+        clock += BLOCK_TIME;
+        let block = BlockTime {
+            height: 1_000 + held_back,
+            timestamp: context.median_time_past() + 1,
+        };
+        context.accept(block, clock).expect("earliest timestamp");
+        let target = context.required_target();
+        assert!(target < previous, "block {held_back}");
+        previous = target;
+        if let Some(&&(at, ppm)) = checkpoint.peek() {
+            if at == held_back {
+                assert_eq!(parts_per_million(target), ppm, "after {at} blocks");
+                checkpoint.next();
+            }
+        }
+    }
+    assert!(checkpoint.next().is_none());
+
+    // The target depends only on the tip's height and timestamp, so one
+    // block with a true timestamp undoes all of it.
+    clock += BLOCK_TIME;
+    context
+        .accept(
+            BlockTime {
+                height: 2_441,
+                timestamp: clock,
+            },
+            clock,
+        )
+        .expect("true timestamp");
+    assert_eq!(context.required_target(), start);
+}

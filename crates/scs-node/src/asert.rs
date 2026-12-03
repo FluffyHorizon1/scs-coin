@@ -537,6 +537,38 @@ mod tests {
     }
 
     #[test]
+    fn every_early_clamp_returns_a_lower_cap() {
+        // Three places return the easiest target before the end. With a cap
+        // below 2^256 - 1, each has to return the cap and not 2^256 - 1.
+        let cap = power_of_two(224);
+        let params = AsertParams::new(600, 172_800, cap).expect("params");
+        // The drift times 65536 does not fit in an i128.
+        assert_eq!(params.scale(power_of_two(223), i128::MAX), Ok(cap));
+        // A left shift would carry a set bit to 2^256 or above.
+        assert_eq!(params.scale(power_of_two(223), HALF_LIFE * 40), Ok(cap));
+        // A right shift of one leaves the product in the fifth limb:
+        // 2^255 × 2^16 >> 1 is 2^270.
+        let cap = power_of_two(255);
+        let params = AsertParams::new(600, 172_800, cap).expect("params");
+        assert_eq!(params.scale(cap, HALF_LIFE * 15), Ok(cap));
+    }
+
+    #[test]
+    fn the_half_life_is_a_parameter() {
+        // Every other test uses the two-day half-life. This one uses one day.
+        let params = AsertParams::new(120, 86_400, U256::MAX).expect("params");
+        let anchor = power_of_two(200);
+        assert_eq!(params.scale(anchor, 86_400), Ok(power_of_two(201)));
+        assert_eq!(params.scale(anchor, -86_400), Ok(power_of_two(199)));
+        assert_eq!(params.scale(anchor, 172_800), Ok(power_of_two(202)));
+        // Half a half-life is the fraction 32768.
+        let expected = U256::from_u64(u64::from(factor(32_768)))
+            .checked_shl(200 - 16)
+            .expect("fits");
+        assert_eq!(params.scale(anchor, 43_200), Ok(expected));
+    }
+
+    #[test]
     fn the_exponent_division_truncates_toward_zero() {
         // 65536 / 172800 is below one, so a drift of -1 or +1 second leaves
         // the exponent at zero. A floored division would give -1 for the
