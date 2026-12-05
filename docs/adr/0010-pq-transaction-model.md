@@ -4,7 +4,7 @@
 - Date: 2026-12-05
 - Decision: Finnian (relayed by Han, 5 Dec 2026). No bot is a signer.
 
-**Testnet only.** This record does not authorise a launch, a mainnet, a token sale, a listing, or a release. The design is unstandardised and unaudited. "Quantum-resistant" is the design goal. It is not an audited property.
+**Testnet only.** This record does not authorise a launch, a mainnet, a token sale, a listing, or a release. The design is unstandardised and unaudited. "Quantum-resistant" names the design goal. It is not an audited property. We do not claim it is secure against all quantum attacks.
 
 ## Context
 
@@ -60,7 +60,7 @@ Keep RandomX. Grover is not a practical threat to it. This ADR does not retune R
 
 ### ADR 0008 and the limb split
 
-This ADR supersedes ADR 0008's planned Bulletproofs+ range proofs. Those proofs are not quantum-safe. An attacker who breaks binding can create coins out of nothing. The proofs will not be built. There is no Bulletproofs+ prover in this repository to remove. The `u128` limb split from pull request #14 stays as amount plumbing. It is integer arithmetic on the amount. It does not depend on a curve. `deny.toml` stays strict: the advisories that a Bulletproofs+ dependency would have pulled remain unignored.
+This ADR supersedes ADR 0008's planned Bulletproofs+ range proofs. An attacker who breaks their binding can create coins out of nothing. The proofs will not be built. There is no Bulletproofs+ prover in this repository to remove. The `u128` limb split from pull request #14 stays as amount plumbing. It is integer arithmetic on the amount. It does not depend on a curve. `deny.toml` stays strict: the advisories that a Bulletproofs+ dependency would have pulled remain unignored.
 
 ### Prover
 
@@ -92,6 +92,14 @@ The generic IOP-to-SNARG construction has a quantum-random-oracle argument (Chie
 ### Legal Counsel
 
 Legal Counsel's review of this design change is pending. Do not merge until it lands.
+
+### Design freeze
+
+These documents feed a regulator application pack. Drafts of that pack are due on Friday 18 December 2026. The design freezes on Wednesday 23 December 2026.
+
+Once frozen on 23 Dec 2026, any design change needs Finnian's OK and a controlled update. A controlled update is a dated amendment of this ADR, or a successor ADR, reviewed before it replaces this text. An example is the prover bake-off ruling Plonky3 out over [Plonky3 issue #2590](https://github.com/Plonky3/Plonky3/issues/2590).
+
+The freeze does not mean the design has been built or audited. We do not claim it is secure against all quantum attacks. Testnet only.
 
 ## Consequences
 

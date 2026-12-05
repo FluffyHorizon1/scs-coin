@@ -6,6 +6,21 @@ This document is the quantum adversary model for [ADR 0010](../adr/0010-pq-trans
 
 Status follows that ADR: Accepted as Finnian's decision, relayed by Han on 5 Dec 2026. Legal Counsel review pending; do not merge until it lands. No bot is a signer.
 
+## Status: unbuilt and unaudited
+
+The design described here is not built. It is not audited. We do not claim it is secure against all quantum attacks.
+
+- **There is no shielded testnet yet.** Planned step: do not describe a shielded network as running. A later genesis reset still needs Finnian's OK when it is actually proposed.
+- **No external cryptographic review has been done, and none is funded.** Planned step: keep that review as a hard gate before anything beyond testnet, and authorise no spend on it.
+- **No prover audit covers zero-knowledge.** [Plonky3 issue #2590](https://github.com/Plonky3/Plonky3/issues/2590) reports that `p3-batch-stark` sends LogUp terminals unmasked, so private lookup values leak even with hiding FRI. Planned step: test every bake-off candidate for that leak, and treat Plonky3 as eligible only if the bake-off shows a fix or a workaround.
+- **Poseidon2 has had less cryptanalysis than conservative hashes** such as SHA-3 or BLAKE. Planned step: review that choice internally before outside testnet users are admitted, and again in the external review before anything beyond testnet.
+- **The PQ libraries are unaudited.** Planned step: pin the verifier that is chosen, test it against FIPS known answers, and check it with a second implementation.
+- **FN-DSA is not standardised.** FIPS 206 is not a published standard. Mitigation: reserve an algorithm ID and do not implement the scheme.
+- **RandomX carries a rented-hashrate 51% risk.** Planned step: settle that risk before any public phase. This private testnet does not remove it.
+- **Throughput is roughly 0.1–0.17 tx/s at 4 MB blocks (an estimate).** The [block budget](block-fee-budget.md) floors are 0.100 and 0.175 spends per second at the 185–330 KB endpoints. Roughly 0.1–0.17 tx/s is that range, stated coarsely. Planned step: replace it with measured proof sizes before anyone quotes it as capacity.
+- **A new pool starts with a small anonymity set.** Mitigation: say the set is small wherever the testnet is described. A uniform transaction shape does not add users.
+- **The ZK argument and hash choice have only an internal review before outside testnet users join.** Mitigation: this is an accepted risk, recorded in this file and in ADR 0010. An external cryptographer review is still required before anything beyond testnet.
+
 ## Accepted risk
 
 Decided by Finnian, relayed by Han on 5 Dec 2026.
