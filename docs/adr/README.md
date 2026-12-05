@@ -7,14 +7,16 @@ The tail rate, the 18,000,000 target, the 1,600,000 pre-mine, and 15-decimal `u1
 | ADR | Decision |
 |---|---|
 | [0001](0001-from-scratch-rust.md) | Build the node and wallet from scratch in Rust. Reuse audited crates and published designs. |
-| [0002](0002-fully-private.md) | Fully private, in the sense Monero publishes: no transparent mode and no protocol-level view-key escrow. |
+| [0002](0002-fully-private.md) | Fully private. No transparent mode. Holder-initiated view keys superseded in part by [ADR 0010](0010-pq-transaction-model.md). |
 | [0003](0003-no-hard-peg.md) | No hard peg. Floating coin. Soft treasury stabiliser off consensus. |
-| [0004](0004-emission-target-and-premine.md) | 18,000,000 emission-curve target. 1,600,000 genesis pre-mine to the SCS treasury. |
+| [0004](0004-emission-target-and-premine.md) | 18,000,000 emission-curve target. 1,600,000 genesis pre-mine to the SCS treasury. The treasury view key is superseded in part by [ADR 0010](0010-pq-transaction-model.md). |
 | [0005](0005-tail-emission.md) | Perpetual tail of 0.3 coins per block from block 4,134,241. Supply grows past 18,000,000. |
 | [0006](0006-fifteen-decimals-u128.md) | 15 decimal places. Amounts and totals are `u128`. |
 | [0007](0007-product-payment-discount.md) | 15% discount when paying for SCS products in SCS Coin. Design only. Not live. Backlog: [#13](https://github.com/FluffyHorizon1/scs-coin/issues/13). |
-| [0008](0008-two-limb-range-proofs.md) | Provisional: one aggregated 64-bit Bulletproofs+ over two 64-bit limbs of a `u128` amount. Flagged for external audit. The prover is not linked. Superseded in part by [ADR 0010](0010-pq-transaction-model.md). |
-| [0010](0010-pq-transaction-model.md) | Post-quantum transaction model. Hash-based STARK shielded pool, private from day one. Finnian, relayed by Han, 5 Dec 2026. Legal Counsel review pending. |
+| [0008](0008-two-limb-range-proofs.md) | Provisional two-limb split of a `u128` amount. The Bulletproofs+ plan is superseded in part by [ADR 0010](0010-pq-transaction-model.md). The limb split remains. |
+| [0010](0010-pq-transaction-model.md) | Post-quantum transaction model. Hash-based STARK shielded pool, private from day one. Not built. Not audited. Finnian, relayed by Han, 5 Dec 2026. Legal Counsel review pending. |
+
+There is no ADR 0009. That number was used on a draft that was not merged and is not a decision of this repository. ADR 0010 is the next record after ADR 0008.
 
 ## Still open
 
@@ -29,3 +31,4 @@ These are listed so this pack does not pretend to close them. Owners are Finnian
 - Whether the first swap path is SCS ↔ BTC only, or also SCS ↔ XMR.
 - Sentinel PayCheck on the GBP path: **proposed** by the Sentinel PM, not confirmed.
 - External audit budget, and repository access. Settings and visibility stay with Finnian.
+- Off-chain treasury attestation. With no treasury view key, holdings cannot be proven from the chain after entry. Owner: Finnian. Signed statements and auditor access to wallet records are options. No method is chosen. [ADR 0010](0010-pq-transaction-model.md).

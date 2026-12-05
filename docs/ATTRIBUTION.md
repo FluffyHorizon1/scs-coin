@@ -57,7 +57,7 @@ Boolberry components in the Monero tree are MIT (Copyright (c) 2014 The Boolberr
 
 | Design or crate | How SCS uses it | Where the notice lives |
 |---|---|---|
-| CLSAG, RingCT, view keys, tail-emission rationale | Protocol shape in the docs. The numeric tail rate is SCS's own decision ([ADR 0005](adr/0005-tail-emission.md)), not another chain's rate. | Monero code is BSD-3-Clause, quoted above. Cite the papers. Do not paste them. |
+| CLSAG, RingCT, view keys, tail-emission rationale | Protocol shape cited in the 29 Nov docs. View keys are history, not the current design (superseded by [ADR 0010](adr/0010-pq-transaction-model.md)). The numeric tail rate is SCS's own decision ([ADR 0005](adr/0005-tail-emission.md)), not another chain's rate. | Monero code is BSD-3-Clause, quoted above. Cite the papers. Do not paste them. |
 | Carrot addressing | Published addressing design (key tiers, view tags, Janus protection). Not linked in the workspace. | <https://github.com/jeffro256/carrot>. Follow that repository's licence if code is linked later. |
 | Bulletproofs+ | Specified as the range proof. Provisional two-limb construction: [ADR 0008](adr/0008-two-limb-range-proofs.md). Not implemented in `scs-crypto`. | Paper: Chung, Han, Kim, Seo, ePrint 2020/735. <https://eprint.iacr.org/2020/735> |
 | FCMP++ | Later membership proofs, behind a versioned interface. Not a dependency. | <https://github.com/kayabaNerve/fcmp-plus-plus-paper>. Do not depend on it until Monero has activated it and published integration audits. |

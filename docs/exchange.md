@@ -115,13 +115,13 @@ Percentages and caps are SCS policy. No figure is proposed here.
 Chain-specific notes:
 
 - **BTC.** Descriptor or miniscript multisig for warm and cold. Taproot FROST can come later.
-- **XMR.** Monero-style multisig is the less mature option (FCMP++ stressnet listed multisig as not functional). Prefer an air-gapped cold signer with a view-only online wallet, and HSM or MPC for hot and warm.
+- **XMR.** Monero-style multisig is the less mature option (FCMP++ stressnet listed multisig as not functional). Prefer an air-gapped cold signer with a view-only online wallet, and HSM or MPC for hot and warm. That view-only wallet is a Monero wallet. SCS has no view key ([ADR 0010](adr/0010-pq-transaction-model.md)).
 - **SCS.** We control the format, so FROST over ed25519 is the plan, from an audited library (ZF FROST is the example named in the design input; its audit scope is not yet reviewed).
 - Many HSMs do not implement Monero-style derivation. That gap is filled by MPC or by the offline signer, not by a new derivation invented here.
 
 Withdrawal controls: per-user and global velocity limits, an address allow-list with a cool-down, a second person above a threshold, and a circuit breaker when reconciliation breaks. The threshold amounts are policy, unset here.
 
-Proof of reserves uses the private reserve proof in [ADR 0002](adr/0002-fully-private.md), given to auditors. Publishing exchange addresses would mark the exchange's flows on a chain whose whole point is that flows are not marked.
+Proof of reserves uses the private reserve proof in [ADR 0002](adr/0002-fully-private.md), given to auditors (superseded by ADR 0010). Publishing exchange addresses would mark the exchange's flows on a chain whose whole point is that flows are not marked. [ADR 0010](adr/0010-pq-transaction-model.md) decides there is no selective disclosure. How an exchange would show reserves is not decided here.
 
 Flow on the testnet: a requester submits a spend request; the policy engine evaluates it; the required approvers sign with hardware tokens; the coordinator collects `t` shares over mTLS; each signer re-checks policy and approvals; the signature is aggregated; the transaction is broadcast; the log and the SIEM have the whole trail.
 
