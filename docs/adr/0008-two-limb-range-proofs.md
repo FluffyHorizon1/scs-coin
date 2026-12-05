@@ -1,5 +1,7 @@
 # ADR 0008: Two 64-bit limbs for `u128` range proofs
 
+Superseded in part by [ADR 0010](0010-pq-transaction-model.md).
+
 - Status: Accepted (provisional, CTO 29 Nov 2026), flagged for external audit scope
 - Date: 2026-11-29
 - Decision: Provisional sign-off by the CTO, 29 Nov 2026. Option C in [TECH-INPUT.md](../TECH-INPUT.md) §2A.7.
