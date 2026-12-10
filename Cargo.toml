@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/scs-crypto",
     "crates/scs-emission",
+    "crates/scs-miner",
     "crates/scs-node",
     "crates/scs-wallet",
 ]
@@ -16,3 +17,9 @@ rust-version = "1.100.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# RandomX is C++ built by CMake from `randomx-rs`'s build script. Without
+# optimisation its 256 MiB cache takes many seconds to build, which makes
+# `cargo test` slow. This changes no hash.
+[profile.dev.package.randomx-rs]
+opt-level = 3

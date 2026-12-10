@@ -63,7 +63,7 @@ Boolberry components in the Monero tree are MIT (Copyright (c) 2014 The Boolberr
 | FCMP++ | Later membership proofs, behind a versioned interface. Not a dependency. | <https://github.com/kayabaNerve/fcmp-plus-plus-paper>. Do not depend on it until Monero has activated it and published integration audits. |
 | `curve25519-dalek`, `ed25519-dalek`, `subtle`, RustCrypto, `rand_core`, `getrandom` | Linked from `scs-crypto`. Not vendored. | Copyright lines in `NOTICE`. Versions in `THIRD_PARTY_LICENSES.md`. |
 | `monero-oxide`, `monero-clsag`, `monero-bulletproofs`, `monero-ed25519` | Evaluated and **not linked**. The design-input diagrams still say "CLSAG (from monero-oxide)". That label is the sketch, not the Cargo graph. | `THIRD_PARTY_LICENSES.md`: advisory failures (RUSTSEC-2026-0387, RUSTSEC-2026-0620) and 64-bit Bulletproofs+ that cannot cover a 15-decimal `u128`. `scs-crypto` keeps typed placeholders instead. |
-| RandomX | Named as the proof-of-work family. Not linked. | BSD-3-Clause (tevador/RandomX). `NOTICE` already says the notice is added here if RandomX is linked later. |
+| RandomX | The proof-of-work hash. Linked into `scs-miner` through `randomx-rs` 1.6.0, unmodified, and not copied into this repository. | BSD-3-Clause (tevador/RandomX, The Monero Project; bindings by The Tari Project). The copyright lines are in `NOTICE`. |
 | Bitcoin–Monero atomic swap papers, DLEQ (MRL-0010), FROST (RFC 9591) | Design requirements only. | `eigenwallet/core` and `xmr-btc-swap` are GPL-3.0. `deny.toml` rejects GPL. No code is copied. |
 
 ## Where the borrowed structure appears
