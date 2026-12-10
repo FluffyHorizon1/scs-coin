@@ -1,6 +1,6 @@
 # Wallet keys, keystore and backup
 
-**Private testnet and local use only. Not audited. Provisional.** No mainnet, no real funds. The algorithm choices below are a proposal in `crates/scs-wallet`, waiting on Finnian's decision. [ADR 0010](../adr/0010-pq-transaction-model.md) (draft PR #23) names the key algorithms. It does not specify wallet storage, and this document does not amend it.
+**Private testnet and local use only. Not audited.** No mainnet, no real funds. Finnian decided the keystore construction and cost on 10 Dec 2026 (§2). Seed derivation and the other items in §6 are still proposals in `crates/scs-wallet`. [ADR 0010](../adr/0010-pq-transaction-model.md) (draft PR #23) names the key algorithms. It does not specify wallet storage, and this document does not amend it.
 
 ## 1. One seed
 
@@ -41,7 +41,7 @@ Passphrase → Argon2id v1.3 (RFC 9106) with a fresh 32-byte salt → 32-byte ke
 
 Integers are little-endian. A reader rejects any other magic, version, network, id, length or trailing byte before running the KDF.
 
-**KDF policy.** New keystores use 64 MiB, 3 passes, 4 lanes (RFC 9106 §4, second option). A reader accepts at least 19 MiB of memory and at least 19 MiB × 2 passes of work, and at most 2 GiB, 16 passes and 16 lanes. The floor stops a too-cheap file; the ceiling stops a hostile file from forcing a huge allocation before its tag is checked.
+**KDF policy.** New keystores use 256 MiB, 3 passes, 4 lanes: four times the memory of RFC 9106 §4's second option, decided by Finnian on 10 Dec 2026. One unlock took about 0.8 s single-threaded on a 4-core cloud container; a device that cannot spare 256 MiB cannot open the keystore. A reader accepts at least 19 MiB of memory and at least 19 MiB × 2 passes of work, and at most 2 GiB, 16 passes and 16 lanes. The floor stops a too-cheap file; the ceiling stops a hostile file from forcing a huge allocation before its tag is checked.
 
 **Errors.** A wrong passphrase and a modified file give the same error.
 
@@ -75,7 +75,7 @@ Seeds, derived seeds, the Argon2id key, Argon2's working memory and decrypted pa
 
 None of these has a default in code beyond what is listed above.
 
-1. **Keystore algorithms and cost.** Argon2id + XChaCha20-Poly1305 at 64 MiB / 3 / 4 is proposed. Finnian to accept or change.
+1. ~~Keystore algorithms and cost.~~ Decided by Finnian, 10 Dec 2026: Argon2id + XChaCha20-Poly1305 at 256 MiB / 3 / 4.
 2. **Passphrase rules.** Minimum length or strength, and Unicode normalisation (the bytes are used as given; the same passphrase typed on two systems can differ).
 3. **Paper backup.** A word-list form of the seed (which list, checksum) is not built.
 4. **Split backup.** Dividing the seed across holders (for example for the treasury) is not built. The treasury uses SLH-DSA-SHA2-128s keys per ADR 0010, and its key holders and threshold are open.

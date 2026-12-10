@@ -17,9 +17,9 @@
 //! algorithm on the 256-bit key leaves about 2^128 work. The passphrase is
 //! the weak point, not the cipher.
 //!
-//! **Provisional.** The algorithm choice and [`KdfParams::RECOMMENDED`] are
-//! this crate's proposal, waiting on Finnian's decision. Nothing in ADR 0010
-//! specifies wallet storage.
+//! **Decided by Finnian, 10 Dec 2026:** Argon2id + XChaCha20-Poly1305, with
+//! [`KdfParams::RECOMMENDED`] at 256 MiB. Nothing in ADR 0010 specifies
+//! wallet storage; this is a wallet decision, not a consensus rule.
 //!
 //! # Byte layout
 //!
@@ -92,11 +92,12 @@ pub struct KdfParams {
 }
 
 impl KdfParams {
-    /// RFC 9106 §4, second recommended option: 64 MiB, 3 passes, 4 lanes.
-    /// Proposed default for new keystores. About a quarter of a second on a
-    /// current laptop, single-threaded.
+    /// Default for new keystores: 256 MiB, 3 passes, 4 lanes. Four times the
+    /// memory of RFC 9106 §4's second recommended option, chosen by Finnian
+    /// on 10 Dec 2026. Roughly a second per unlock on a current laptop,
+    /// single-threaded; devices without 256 MiB to spare cannot open it.
     pub const RECOMMENDED: Self = Self {
-        m_cost_kib: 64 * 1024,
+        m_cost_kib: 256 * 1024,
         t_cost: 3,
         p_cost: 4,
     };
