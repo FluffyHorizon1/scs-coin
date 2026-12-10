@@ -1,0 +1,163 @@
+//! Soundness and zero-knowledge checks for the prototype transfer AIR.
+
+use bakeoff_plonky3::ext5::*;
+use bakeoff_transfer::*;
+use p3_field::PrimeCharacteristicRing;
+use p3_matrix::dense::RowMajorMatrix;
+use p3_uni_stark::{prove, verify};
+use rand::SeedableRng;
+use rand::rngs::SmallRng;
+
+const P: Params = Params::PROVEN_128;
+const COIN: u128 = 1_000_000_000_000_000; // 10^15 atomic units (ADR 0006)
+
+struct Case {
+    air: TransferAir,
+    pv: Vec<Val>,
+    trace: RowMajorMatrix<Val>,
+}
+
+fn case(seed: u64, ins: &[u128], outs: &[u128], fee: u128) -> Case {
+    let mut rng = SmallRng::seed_from_u64(seed);
+    let (root, inputs, outputs) = random_transfer(&mut rng, ins, outs, fee);
+    build(&root, &inputs, &outputs, fee)
+}
+
+fn build(root: &Digest, inputs: &[Input], outputs: &[Note], fee: u128) -> Case {
+    let h = min_height(P, EXT_DEGREE, inputs.len(), outputs.len());
+    let air = TransferAir::new(inputs.len(), outputs.len(), h);
+    let pv = public_values(root, inputs, outputs, fee);
+    let trace = generate_trace(&air, inputs, outputs, fee);
+    Case { air, pv, trace }
+}
+
+/// Proves and verifies; `None` if the prover panicked (debug builds check
+/// every constraint) or refused.
+fn outcome(c: Case) -> Option<bool> {
+    let config = zk_config(P);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        prove(&config, &c.air, c.trace, &c.pv)
+            .ok()
+            .map(|p| verify(&config, &c.air, &p, &c.pv).is_ok())
+    }))
+    .ok()
+    .flatten()
+}
+
+fn rejected(label: &str, c: Case) {
+    let o = outcome(c);
+    eprintln!("{label}: {o:?}");
+    assert_ne!(o, Some(true), "{label}: an invalid transfer verified");
+}
+
+#[test]
+fn two_in_two_out_verifies() {
+    let c = case(1, &[7 * COIN, 5 * COIN], &[9 * COIN, 2 * COIN], COIN);
+    assert_eq!(c.air.height(), 256);
+    assert!(fee_limbs_canonical(&c.pv, 2, 2));
+    assert_eq!(outcome(c), Some(true));
+}
+
+#[test]
+fn large_values_use_every_limb() {
+    // The 1,600,000-coin genesis allocation needs more than 64 bits.
+    let big = 1_600_000 * COIN;
+    let c = case(2, &[big, u128::MAX - big], &[u128::MAX - 3, 2], 1);
+    assert_eq!(outcome(c), Some(true));
+}
+
+#[test]
+fn shapes_other_than_two_by_two_verify() {
+    assert_eq!(outcome(case(3, &[10], &[10], 0)), Some(true));
+    assert_eq!(outcome(case(4, &[10], &[3, 3, 3], 1)), Some(true));
+    assert_eq!(outcome(case(5, &[1, 2, 3, 4], &[9], 1)), Some(true));
+}
+
+#[test]
+fn creating_value_is_rejected() {
+    let mut rng = SmallRng::seed_from_u64(6);
+    let (root, inputs, mut outputs) = random_transfer(&mut rng, &[100, 50], &[120, 30], 0);
+    outputs[0] = Note::new(outputs[0].pk, 121, outputs[0].rho);
+    rejected("outputs exceed inputs", build(&root, &inputs, &outputs, 0));
+    let (root, inputs, outputs) = random_transfer(&mut rng, &[100, 50], &[120, 30], 0);
+    rejected("fee not covered", build(&root, &inputs, &outputs, 1));
+}
+
+#[test]
+fn wrapped_limb_is_rejected() {
+    // A "negative" output limb balances in the field, but fails the range check.
+    let mut rng = SmallRng::seed_from_u64(7);
+    let (root, inputs, mut outputs) = random_transfer(&mut rng, &[100, 0], &[100, 0], 0);
+    outputs[0].limbs[0] += Val::from_u32(5);
+    outputs[1].limbs[0] -= Val::from_u32(5);
+    rejected("negative limb", build(&root, &inputs, &outputs, 0));
+    // A limb of 2^16 carried by hand instead of into the next limb.
+    let (root, inputs, mut outputs) = random_transfer(&mut rng, &[1 << 16, 0], &[0, 1 << 16], 0);
+    outputs[1].limbs = [Val::ZERO; LIMBS];
+    outputs[1].limbs[0] = Val::from_u32(1 << 16);
+    rejected("limb of 2^16", build(&root, &inputs, &outputs, 0));
+}
+
+#[test]
+fn wrong_key_or_unknown_note_is_rejected() {
+    let mut rng = SmallRng::seed_from_u64(8);
+    let (root, mut inputs, outputs) = random_transfer(&mut rng, &[10, 10], &[20], 0);
+    inputs[0].sk[0] += Val::ONE; // not the owner's key
+    rejected("wrong spend key", build(&root, &inputs, &outputs, 0));
+    let (root, mut inputs, outputs) = random_transfer(&mut rng, &[10, 10], &[20], 0);
+    inputs[1].note = Note::new(inputs[1].note.pk, 10, [Val::ONE; RHO]); // not in the tree
+    rejected("note not in tree", build(&root, &inputs, &outputs, 0));
+}
+
+#[test]
+fn public_values_are_bound() {
+    let c = case(9, &[30, 12], &[40, 1], 1);
+    let config = zk_config(P);
+    let proof = prove(&config, &c.air, c.trace, &c.pv).expect("prove");
+    verify(&config, &c.air, &proof, &c.pv).expect("verify");
+    let fee0 = c.pv.len() - LIMBS;
+    for (idx, label) in [
+        (pv_root(), "root"),
+        (pv_nf(1) + 2, "nullifier"),
+        (pv_cm(2, 0) + 7, "output commitment"),
+        (fee0, "fee"),
+    ] {
+        let mut pv = c.pv.clone();
+        pv[idx] += Val::ONE;
+        assert!(verify(&config, &c.air, &proof, &pv).is_err(), "{label}");
+    }
+}
+
+#[test]
+fn non_canonical_fee_limb_is_flagged() {
+    let c = case(10, &[5], &[5], 0);
+    let mut pv = c.pv.clone();
+    let fee0 = pv.len() - LIMBS;
+    pv[fee0] = -Val::ONE;
+    assert!(!fee_limbs_canonical(&pv, 1, 1));
+}
+
+#[test]
+fn proofs_of_the_same_transfer_differ() {
+    let c = case(11, &[3, 4], &[6, 1], 0);
+    let config = zk_config(P);
+    let a = prove(&config, &c.air, c.trace.clone(), &c.pv).expect("prove");
+    let b = prove(&config, &c.air, c.trace, &c.pv).expect("prove");
+    assert_ne!(
+        postcard::to_allocvec(&a).unwrap(),
+        postcard::to_allocvec(&b).unwrap()
+    );
+    assert_ne!(a.opened_values.trace_local, b.opened_values.trace_local);
+}
+
+#[test]
+fn nullifier_does_not_depend_on_the_value_or_owner_pk_alone() {
+    // Same sk and rho give the same nullifier (double-spend detection);
+    // a different rho gives a different one.
+    let sk = [Val::from_u32(9); 8];
+    let rho = [Val::from_u32(4); RHO];
+    let mut rho2 = rho;
+    rho2[0] += Val::ONE;
+    assert_eq!(nullifier(&sk, &rho), nullifier(&sk, &rho));
+    assert_ne!(nullifier(&sk, &rho), nullifier(&sk, &rho2));
+}

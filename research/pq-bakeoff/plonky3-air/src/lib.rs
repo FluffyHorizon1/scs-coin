@@ -72,7 +72,7 @@ pub const TAG: u32 = 0x4e55_4c4c; // "NULL"
 type Linear = GenericPoseidon2LinearLayersKoalaBear;
 pub type Perm =
     Poseidon2Air<Val, Linear, WIDTH, SBOX_DEGREE, SBOX_REGISTERS, HALF_FULL_ROUNDS, PARTIAL_ROUNDS>;
-type PermCols<T> =
+pub type PermCols<T> =
     Poseidon2Cols<T, WIDTH, SBOX_DEGREE, SBOX_REGISTERS, HALF_FULL_ROUNDS, PARTIAL_ROUNDS>;
 
 /// Columns of one Poseidon2 permutation.
@@ -160,7 +160,8 @@ impl BaseAir<Val> for SpendAir {
     }
 }
 
-fn perm_output<T>(cols: &PermCols<T>) -> &[T; WIDTH] {
+/// The permutation's output columns in a row.
+pub fn perm_output<T>(cols: &PermCols<T>) -> &[T; WIDTH] {
     &cols.ending_full_rounds[HALF_FULL_ROUNDS - 1].post
 }
 

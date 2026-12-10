@@ -3,7 +3,7 @@
 # run. Testnet only.
 [workspace]
 resolver = "2"
-members = ["plonky3-air", "winterfell-air"]
+members = ["plonky3-air", "transfer-air", "winterfell-air"]
 
 [profile.release]
 debug = false

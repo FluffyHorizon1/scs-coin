@@ -14,6 +14,7 @@ The tail rate, the 18,000,000 target, the 1,600,000 pre-mine, and 15-decimal `u1
 | [0006](0006-fifteen-decimals-u128.md) | 15 decimal places. Amounts and totals are `u128`. |
 | [0007](0007-product-payment-discount.md) | 15% discount when paying for SCS products in SCS Coin. Design only. Not live. Backlog: [#13](https://github.com/FluffyHorizon1/scs-coin/issues/13). |
 | [0008](0008-two-limb-range-proofs.md) | Provisional: one aggregated 64-bit Bulletproofs+ over two 64-bit limbs of a `u128` amount. Flagged for external audit. The prover is not linked. |
+| [0011](0011-plonky3-prover.md) | Prover: Plonky3 uni-STARK with hiding FRI at 128 proven bits (KoalaBear, degree-5 extension). Testnet parameters. Decided 10 Dec 2026. ADR 0010 (pending in #23) leaves the prover to this choice. |
 
 ## Still open
 

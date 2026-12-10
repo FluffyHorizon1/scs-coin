@@ -36,6 +36,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bakeoff-transfer"
+version = "0.0.0"
+dependencies = [
+ "bakeoff-plonky3",
+ "p3-air",
+ "p3-commit",
+ "p3-field",
+ "p3-fri",
+ "p3-matrix",
+ "p3-uni-stark",
+ "postcard",
+ "rand",
+]
+
+[[package]]
 name = "bakeoff-winterfell"
 version = "0.0.0"
 dependencies = [
