@@ -1,9 +1,10 @@
 //! 64-bit limbs of an [`Amount`](crate::Amount).
 //!
-//! Provisional range-proof construction (ADR 0008): an amount is
-//! `lo + 2^64 · hi`, each limb is in `[0, 2^64)`, and one aggregated 64-bit
-//! Bulletproofs+ covers both limbs. This module is the integer half of that
-//! construction. It does not implement a commitment, a scalar, or a proof.
+//! An amount is `lo + 2^64 · hi` with each limb in `[0, 2^64)`. ADR 0008
+//! planned one aggregated 64-bit Bulletproofs+ over both limbs. ADR 0010
+//! supersedes that plan. The balance equation is to be proved inside the
+//! shielded-pool STARK instead. This module stays as integer plumbing. It
+//! does not implement a commitment, a scalar, or a proof.
 //!
 //! [`amounts_balance`] adds the `u128` values with checked arithmetic.
 //! [`limbs_balance`] adds the limbs in base `2^64`, folding the low-column

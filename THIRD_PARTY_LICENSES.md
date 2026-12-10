@@ -41,7 +41,7 @@ The `libcrux-*` support crates (`libcrux-intrinsics`, `-platform`, `-secrets`, `
 | Crate | Version considered | Licence | Decision |
 | --- | --- | --- | --- |
 | `monero-clsag` | 0.1.0 | MIT | Licence matches the allow-list. Not suitable: it depends on `monero-ed25519` 0.1.0. |
-| `monero-bulletproofs` | 0.1.0 | MIT | Licence matches the allow-list. Bulletproofs+ here proves amounts in `[0, 2^64)` only. Not suitable for the same dependency reasons. |
+| `monero-bulletproofs` | 0.1.0 | MIT | Licence matches the allow-list. No longer planned: ADR 0010 supersedes the Bulletproofs+ range proofs of ADR 0008. |
 | `monero-ed25519` | 0.1.0 | MIT | Requires `crypto-bigint` ^0.5, which is RUSTSEC-2026-0387 (constant-time defects; patched in `crypto-bigint` >= 0.7.6). Also requires `curve25519-dalek` ^4, which on x86_64 is RUSTSEC-2026-0620 (patched in >= 5.1.0). A tree that included these crates failed `cargo deny check advisories`. |
 | `monero-oxide` | 0.1.0 | MIT | Umbrella crate over the same 0.1.0 line, including the two crates above. Not linked. The upstream repository publishes a Cypher Stack audit of the Serai `/networks/monero` tree (PDF dated May 2025, published August 2025). SCS has not reviewed that PDF against crates.io 0.1.0, and the advisory failure is enough to keep the crates out. |
 | `ml-kem` | 0.3.7 | MIT OR Apache-2.0 | RustCrypto ML-KEM. Not linked: its README says it has never been independently audited, and `libcrux-ml-kem` carries a published formal-verification claim. Either would sit behind the same `scs_crypto::pq::ml_kem` API. |
@@ -49,6 +49,6 @@ The `libcrux-*` support crates (`libcrux-intrinsics`, `-platform`, `-secrets`, `
 | RandomX | — | BSD-3-Clause | Not linked. A later milestone that borrows it must retain the tevador/RandomX BSD-3-Clause notice. |
 | `xmr-btc-swap`, eigenwallet | — | GPL-3.0 | Design references only. No code is copied. The licence allow-list rejects GPL-3.0. |
 
-CLSAG and 64-bit Bulletproofs+ are typed placeholders in `scs-crypto` until a release clears both advisories. [ADR 0008](docs/adr/0008-two-limb-range-proofs.md) provisionally range-proofs a 15-decimal `u128` as two 64-bit limbs under one aggregated 64-bit Bulletproofs+. `scs-crypto` implements the integer split and the carry-aware balance check only. It does not implement Bulletproofs+, it does not implement a native 128-bit proof, and it does not fork `monero-oxide`.
+CLSAG is a typed placeholder in `scs-crypto` until a release clears both advisories. The Bulletproofs+ placeholder was removed: ADR 0010 supersedes [ADR 0008](docs/adr/0008-two-limb-range-proofs.md)'s range proofs. `scs-crypto` keeps the integer limb split and the carry-aware balance check only. It does not implement a range proof and does not fork `monero-oxide`.
 
 The `multisig` feature of `monero-clsag` (FROSTLASS) was not enabled during the evaluation. A separate FROSTLASS audit folder exists upstream and was not taken as a dependency.

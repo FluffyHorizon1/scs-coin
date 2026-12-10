@@ -4,9 +4,9 @@
 //! units, stored in a [`u128`]. At 15 decimals, `u64::MAX` atomic units are
 //! about 18,446.74 coins, so totals and large outputs do not fit in a `u64`.
 //!
-//! The provisional range proof splits each amount into two 64-bit limbs
-//! ([`crate::limbs`]) and proves both with one aggregated Bulletproofs+.
-//! The prover is not linked. See [`crate::range_proof`].
+//! [`crate::limbs`] splits an amount into two 64-bit limbs. That is integer
+//! arithmetic only. ADR 0010 moves the range proof into the shielded-pool
+//! STARK, which is not built yet.
 
 use core::fmt;
 

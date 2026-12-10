@@ -17,7 +17,7 @@ The code is a Cargo workspace on the stable toolchain pinned in `rust-toolchain.
 | `THIRD_PARTY_LICENSES.md` | Dependency licences and the monero-oxide evaluation. |
 | `SECURITY.md` | Testnet-only security note. |
 
-Amounts in `scs-crypto` are a `u128` newtype with 15 decimal places and checked arithmetic. The provisional range proof splits each amount into two 64-bit limbs ([ADR 0008](docs/adr/0008-two-limb-range-proofs.md)). The prover is not linked.
+Amounts in `scs-crypto` are a `u128` newtype with 15 decimal places and checked arithmetic. Each amount can be split into two 64-bit limbs. That split is integer plumbing. The Bulletproofs+ range proof that [ADR 0008](docs/adr/0008-two-limb-range-proofs.md) planned is superseded by ADR 0010 and is not built.
 
 ## Specs
 
