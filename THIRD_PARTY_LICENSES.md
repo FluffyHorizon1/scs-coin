@@ -32,6 +32,21 @@ Versions below are the ones resolved in `Cargo.lock`. Each crate's own
 
 The `libcrux-*` support crates (`libcrux-intrinsics`, `-platform`, `-secrets`, `-sha3`, `-traits`, `-macros`) and `hax-lib` are Apache-2.0 and come from the same Cryspen repository. `libcrux-traits` pulls `rand` 0.10 (MIT OR Apache-2.0).
 
+## Direct dependencies of `scs-wallet`
+
+`scs-wallet` also uses `scs-crypto`, `scs-emission`, `zeroize` and `getrandom` (above).
+
+| Crate | Version | Licence | Review status |
+| --- | --- | --- | --- |
+| `argon2` | 0.6.0 | MIT OR Apache-2.0 | RustCrypto Argon2id (RFC 9106) for the keystore passphrase KDF. Built with `alloc` and `zeroize`; the wallet supplies and zeroizes Argon2's working memory itself, because the crate frees its own allocation without clearing it. The pinned keystore vector was reproduced with argon2-cffi (the reference C implementation). No SCS-commissioned audit. |
+| `chacha20poly1305` | 0.11.0 | Apache-2.0 OR MIT | RustCrypto XChaCha20-Poly1305 for the keystore. XChaCha20 has no NIST or RFC standard; the construction follows the expired IETF draft `draft-irtf-cfrg-xchacha` and is libsodium's. The pinned keystore vector was reproduced with libsodium. The crate's README reports one NCC Group audit with no significant findings, of an earlier release; SCS has not checked how much of it carries to 0.11. No SCS-commissioned audit. |
+
+Transitive RustCrypto support crates (`aead`, `cipher`, `chacha20`, `poly1305`, `universal-hash`, `inout`, `base64ct`) are MIT OR Apache-2.0.
+
+## Direct dependencies of `scs-ledger`
+
+`scs-crypto` and `scs-emission` only. No third-party crate.
+
 ## Test data
 
 `crates/scs-crypto/tests/data/acvp/` holds NIST ACVP known-answer vectors for ML-KEM-768, ML-DSA-65 and SLH-DSA-SHA2-128s, from `usnistgov/ACVP-Server` at commit `c719d09ba78c58c8a2083f0967c23fafb2e088bc`. NIST-developed software is not subject to copyright protection in the United States; the NIST notice, the acknowledgement NIST asks for, and the date and nature of the format change are in that directory's `README.md`.

@@ -26,8 +26,8 @@ subtle (BSD-3-Clause):
   Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
 
 RustCrypto crates (MIT OR Apache-2.0), including sha2, sha3, blake2, digest,
-and zeroize: copyright is held by the RustCrypto project developers and the
-other holders named in each crate's LICENSE-MIT.
+zeroize, argon2 and chacha20poly1305: copyright is held by the RustCrypto
+project developers and the other holders named in each crate's LICENSE-MIT.
 
 rand_core (MIT OR Apache-2.0): Copyright (c) 2018-2026 The Rand Project Developers.
 
