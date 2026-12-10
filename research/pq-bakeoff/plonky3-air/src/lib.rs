@@ -13,8 +13,9 @@
 //! 8 elements (about 248 bits). It has no balance, range, output, or
 //! spend-authority constraints: those are the full circuit's job. The
 //! nullifier does not bind the leaf position. The Poseidon2 round constants
-//! are drawn from a fixed seed, not a published constant set; constants do not
-//! change proof size or prover time.
+//! are Plonky3's published Grain-LFSR set for width-16 KoalaBear. The bake-off
+//! numbers were measured with fixed-seed constants; constants do not change
+//! proof size or prover time.
 //!
 //! Trace layout, one Poseidon2 permutation per row. Spend `i` uses the block of
 //! rows starting at `i * BLOCK`:
@@ -41,7 +42,9 @@ use p3_fri::{FriParameters, HidingFriPcs, TwoAdicFriPcs};
 use p3_keccak::{Keccak256Hash, KeccakF};
 use p3_koala_bear::{
     GenericPoseidon2LinearLayersKoalaBear, KOALABEAR_POSEIDON2_HALF_FULL_ROUNDS,
-    KOALABEAR_POSEIDON2_PARTIAL_ROUNDS_16, KOALABEAR_S_BOX_DEGREE, KoalaBear,
+    KOALABEAR_POSEIDON2_PARTIAL_ROUNDS_16, KOALABEAR_POSEIDON2_RC_16_EXTERNAL_FINAL,
+    KOALABEAR_POSEIDON2_RC_16_EXTERNAL_INITIAL, KOALABEAR_POSEIDON2_RC_16_INTERNAL,
+    KOALABEAR_S_BOX_DEGREE, KoalaBear,
 };
 use p3_matrix::dense::RowMajorMatrix;
 use p3_merkle_tree::{MerkleTreeHidingMmcs, MerkleTreeMmcs};
@@ -50,7 +53,7 @@ use p3_poseidon2_air::{
 };
 use p3_symmetric::{CompressionFunctionFromHasher, PaddingFreeSponge, SerializingHasher};
 use p3_uni_stark::{StarkConfig, SubAirBuilder};
-use rand::rngs::{SmallRng, StdRng};
+use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
 pub type Val = KoalaBear;
@@ -94,8 +97,15 @@ const SEL_KEEP: usize = 5; // next row is in the same spend block
 const NUM_SEL: usize = 6;
 // Then one selector per spend for that spend's nullifier row.
 
+/// Plonky3's published width-16 KoalaBear Poseidon2 round constants
+/// (Grain LFSR, `R_F = 8`, `R_P = 20`), the same set
+/// `p3_koala_bear::default_koalabear_poseidon2_16` uses.
 pub fn round_constants() -> RoundConstants<Val, WIDTH, HALF_FULL_ROUNDS, PARTIAL_ROUNDS> {
-    RoundConstants::from_rng(&mut SmallRng::seed_from_u64(0x5c5_c01))
+    RoundConstants::new(
+        KOALABEAR_POSEIDON2_RC_16_EXTERNAL_INITIAL,
+        KOALABEAR_POSEIDON2_RC_16_INTERNAL,
+        KOALABEAR_POSEIDON2_RC_16_EXTERNAL_FINAL,
+    )
 }
 
 /// The reduced membership-plus-nullifier AIR for `spends` spends.

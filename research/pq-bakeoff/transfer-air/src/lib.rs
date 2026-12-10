@@ -37,6 +37,9 @@
 //! | output `k` | 32 | inner hash, `cm`; range check of the value |
 //! | balance | 8 | carry chain of `sum(in) - sum(out) - fee`, one limb per row |
 //!
+//! A [`BINDING`]-element transaction digest is a public value too, so each
+//! proof is tied to the rest of its transaction.
+//!
 //! Then padding up to a power of two that also meets the hiding PCS budget.
 
 use core::borrow::Borrow;
@@ -67,6 +70,13 @@ pub const RANGE_ROWS: usize = LIMBS * 4;
 pub const BAL_ROWS: usize = LIMBS;
 /// Elements of `rho`.
 pub const RHO: usize = 7;
+/// Elements of the transaction binding digest: a 256-bit hash as ten
+/// 26-bit limbs (each below the KoalaBear modulus).
+pub const BINDING: usize = 10;
+/// Bits of the balance carry, held in the sibling columns on balance rows.
+pub const CARRY_BITS: usize = DIGEST;
+/// Largest `n_in + n_out` the carry range covers.
+pub const MAX_NOTES: usize = (1 << CARRY_BITS) - 4;
 
 // Domain tags. Placeholders.
 pub const TAG_PK: u32 = 0x504b_4559; // "PKEY"
@@ -121,6 +131,9 @@ pub fn pv_cm(n_in: usize, k: usize) -> usize {
 pub fn pv_fee(n_in: usize, n_out: usize) -> usize {
     DIGEST * (1 + n_in + n_out)
 }
+pub fn pv_binding(n_in: usize, n_out: usize) -> usize {
+    pv_fee(n_in, n_out) + LIMBS
+}
 
 /// The transfer AIR for `n_in` inputs and `n_out` outputs.
 pub struct TransferAir {
@@ -144,7 +157,7 @@ pub fn min_height(p: Params, ext: usize, n_in: usize, n_out: usize) -> usize {
 
 impl TransferAir {
     pub fn new(n_in: usize, n_out: usize, height: usize) -> Self {
-        assert!(n_in >= 1 && n_out >= 1);
+        assert!(n_in >= 1 && n_out >= 1 && n_in + n_out <= MAX_NOTES);
         assert!(height.is_power_of_two() && height >= used_rows(n_in, n_out));
         let mut s = vec![vec![Val::ZERO; height]; NUM_SEL + n_in + n_out];
         let mut set = |sel: usize, row: usize| s[sel][row] = Val::ONE;
@@ -229,7 +242,7 @@ impl BaseAir<Val> for TransferAir {
         NUM_COLS
     }
     fn num_public_values(&self) -> usize {
-        DIGEST * (1 + self.n_in + self.n_out) + LIMBS
+        DIGEST * (1 + self.n_in + self.n_out) + LIMBS + BINDING
     }
     fn num_periodic_columns(&self) -> usize {
         self.selectors.len()
@@ -244,6 +257,15 @@ impl BaseAir<Val> for TransferAir {
 
 fn c(x: u32) -> Val {
     Val::from_u32(x)
+}
+
+/// Offset of the balance carry. On limb `t` the running sum lies in
+/// `[-(n_out + 1)(2^16 - 1), n_in (2^16 - 1)]` (fee counted as an output),
+/// so with a carry-in in the same range the carry-out lies in
+/// `[-(n_out + 2), n_in]`. An offset of `n_out + 2` and `CARRY_BITS` bits
+/// cover that while `n_in + n_out <= MAX_NOTES`.
+fn carry_offset(n_out: usize) -> u32 {
+    n_out as u32 + 2
 }
 
 impl<AB: AirBuilder<F = Val>> Air<AB> for TransferAir {
@@ -355,19 +377,28 @@ impl<AB: AirBuilder<F = Val>> Air<AB> for TransferAir {
                 .when_transition()
                 .assert_zero(x(next, BAL + k) - x(local, BAL + k) - delta);
         }
-        // Carry chain: on balance row t, BAL[t] - fee[t] + cin = carry * 2^16,
-        // with carry + 3 = b0 + 2 b1 + 4 b2 (so carry is in [-3, 4]) and b3 = 0.
-        let carry = x(local, NIB) + x(local, NIB + 1).double() + x(local, NIB + 2) * c(4)
-            - AB::Expr::from(c(3));
+        // Carry chain: on balance row t, BAL[t] - fee[t] + cin = carry * 2^16.
+        // carry + offset is held as CARRY_BITS booleans in the sibling
+        // columns, so carry lies in [-offset, 2^CARRY_BITS - 1 - offset],
+        // which covers every carry this shape can produce.
+        let offset = carry_offset(self.n_out);
+        let mut carry = -AB::Expr::from(c(offset));
+        for b in 0..CARRY_BITS {
+            carry += x(local, SIB + b) * c(1 << b);
+        }
         let fee0 = pv_fee(self.n_in, self.n_out);
+        let mut on_bal_row = AB::Expr::ZERO;
         for t in 0..LIMBS {
             let s = sel[S_BALROW + t].clone();
+            on_bal_row += s.clone();
             builder.assert_zero(
-                s.clone()
-                    * (x(local, BAL + t) - pis[fee0 + t].clone() + x(local, CIN)
-                        - carry.clone() * c(1 << LIMB_BITS)),
+                s * (x(local, BAL + t) - pis[fee0 + t].clone() + x(local, CIN)
+                    - carry.clone() * c(1 << LIMB_BITS)),
             );
-            builder.assert_zero(s * x(local, NIB + 3));
+        }
+        for b in 0..CARRY_BITS {
+            let v = x(local, SIB + b);
+            builder.assert_zero(on_bal_row.clone() * v.clone() * (v - AB::Expr::ONE));
         }
         builder.assert_zero(sel[S_CIN0].clone() * x(local, CIN));
         builder.assert_zero(sel[S_CIN_LINK].clone() * (x(next, CIN) - carry.clone()));
@@ -498,8 +529,41 @@ pub fn tree(leaves: &[Digest]) -> (Digest, Vec<Path>) {
     (levels[DEPTH][0], paths)
 }
 
-/// Public values: root, nullifiers, output commitments, fee limbs.
-pub fn public_values(root: &Digest, inputs: &[Input], outputs: &[Note], fee: u128) -> Vec<Val> {
+/// A 256-bit transaction hash as [`BINDING`] public elements of 26 bits each.
+///
+/// The proof commits to its public values in the Fiat-Shamir transcript, so a
+/// proof made for one binding digest does not verify under another. What the
+/// hash covers (the ML-KEM ciphertexts, the fee, the rest of the transaction)
+/// is a consensus decision outside this circuit.
+pub fn binding_from_hash(hash: &[u8; 32]) -> [Val; BINDING] {
+    let mut acc = 0u32;
+    let mut bits = 0;
+    let mut out = [Val::ZERO; BINDING];
+    let mut k = 0;
+    for &byte in hash.iter() {
+        for i in 0..8 {
+            acc |= u32::from(byte >> i & 1) << bits;
+            bits += 1;
+            if bits == 26 {
+                out[k] = c(acc);
+                k += 1;
+                acc = 0;
+                bits = 0;
+            }
+        }
+    }
+    out[k] = c(acc); // the last 22 bits
+    out
+}
+
+/// Public values: root, nullifiers, output commitments, fee limbs, binding.
+pub fn public_values(
+    root: &Digest,
+    inputs: &[Input],
+    outputs: &[Note],
+    fee: u128,
+    binding: &[Val; BINDING],
+) -> Vec<Val> {
     let mut pv = root.to_vec();
     for i in inputs {
         pv.extend_from_slice(&nullifier(&i.sk, &i.note.rho));
@@ -508,13 +572,14 @@ pub fn public_values(root: &Digest, inputs: &[Input], outputs: &[Note], fee: u12
         pv.extend_from_slice(&o.commitment());
     }
     pv.extend_from_slice(&limbs_of(fee));
+    pv.extend_from_slice(binding);
     pv
 }
 
 /// Checks a verifier must make outside the proof: every fee limb is below
 /// 2^16, so the limbs denote a `u128`.
 pub fn fee_limbs_canonical(pv: &[Val], n_in: usize, n_out: usize) -> bool {
-    pv[pv_fee(n_in, n_out)..]
+    pv[pv_fee(n_in, n_out)..pv_binding(n_in, n_out)]
         .iter()
         .all(|l| l.as_canonical_u32() < 1 << LIMB_BITS)
 }
@@ -661,13 +726,10 @@ pub fn generate_trace(
         let r = &mut rows[q + t];
         let x = signed(r[BAL + t]) - i64::from(fee_l[t].as_canonical_u32()) + cin;
         let carry = x.div_euclid(1 << LIMB_BITS);
-        let code = (carry + 3).clamp(0, 7) as u32;
-        r[NIB..NIB + 4].copy_from_slice(&[
-            Val::from_bool(code & 1 == 1),
-            Val::from_bool(code & 2 == 2),
-            Val::from_bool(code & 4 == 4),
-            Val::ZERO,
-        ]);
+        let code = (carry + i64::from(carry_offset(air.n_out))).clamp(0, (1 << CARRY_BITS) - 1);
+        for b in 0..CARRY_BITS {
+            r[SIB + b] = Val::from_bool(code >> b & 1 == 1);
+        }
         r[CIN] = from_signed(cin);
         cin = carry;
     }

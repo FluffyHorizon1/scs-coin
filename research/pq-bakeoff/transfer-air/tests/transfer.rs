@@ -26,7 +26,7 @@ fn case(seed: u64, ins: &[u128], outs: &[u128], fee: u128) -> Case {
 fn build(root: &Digest, inputs: &[Input], outputs: &[Note], fee: u128) -> Case {
     let h = min_height(P, EXT_DEGREE, inputs.len(), outputs.len());
     let air = TransferAir::new(inputs.len(), outputs.len(), h);
-    let pv = public_values(root, inputs, outputs, fee);
+    let pv = public_values(root, inputs, outputs, fee, &binding_from_hash(&[0x5c; 32]));
     let trace = generate_trace(&air, inputs, outputs, fee);
     Case { air, pv, trace }
 }
@@ -115,12 +115,12 @@ fn public_values_are_bound() {
     let config = zk_config(P);
     let proof = prove(&config, &c.air, c.trace, &c.pv).expect("prove");
     verify(&config, &c.air, &proof, &c.pv).expect("verify");
-    let fee0 = c.pv.len() - LIMBS;
     for (idx, label) in [
         (pv_root(), "root"),
         (pv_nf(1) + 2, "nullifier"),
         (pv_cm(2, 0) + 7, "output commitment"),
-        (fee0, "fee"),
+        (pv_fee(2, 2), "fee"),
+        (pv_binding(2, 2) + 9, "transaction binding"),
     ] {
         let mut pv = c.pv.clone();
         pv[idx] += Val::ONE;
@@ -132,8 +132,7 @@ fn public_values_are_bound() {
 fn non_canonical_fee_limb_is_flagged() {
     let c = case(10, &[5], &[5], 0);
     let mut pv = c.pv.clone();
-    let fee0 = pv.len() - LIMBS;
-    pv[fee0] = -Val::ONE;
+    pv[pv_fee(1, 1)] = -Val::ONE;
     assert!(!fee_limbs_canonical(&pv, 1, 1));
 }
 
@@ -160,4 +159,31 @@ fn nullifier_does_not_depend_on_the_value_or_owner_pk_alone() {
     rho2[0] += Val::ONE;
     assert_eq!(nullifier(&sk, &rho), nullifier(&sk, &rho));
     assert_ne!(nullifier(&sk, &rho), nullifier(&sk, &rho2));
+}
+
+#[test]
+fn wide_transfers_with_full_limbs_verify() {
+    // Every limb near its maximum, so the carries are as large as they get.
+    let m = u128::MAX / 16;
+    assert_eq!(
+        outcome(case(12, &[m; 6], &[m, m, m, m, m, m - 5], 5)),
+        Some(true)
+    );
+    assert_eq!(
+        outcome(case(13, &[m; 3], &[m / 2; 6], 3 * m - 6 * (m / 2))),
+        Some(true)
+    );
+}
+
+#[test]
+fn binding_digest_uses_all_256_bits() {
+    let a = binding_from_hash(&[0; 32]);
+    let mut h = [0u8; 32];
+    h[31] = 0x80;
+    let b = binding_from_hash(&h);
+    assert_ne!(a, b);
+    assert!(
+        b.iter()
+            .all(|v| p3_field::PrimeField32::as_canonical_u32(v) < 1 << 26)
+    );
 }

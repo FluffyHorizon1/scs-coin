@@ -42,7 +42,7 @@ fn main() {
         let (root, inputs, outputs) = random_transfer(&mut rng, &ins, &outs, 7);
         let height = min_height(p, EXT_DEGREE, n_in, n_out);
         let air = TransferAir::new(n_in, n_out, height);
-        let pv = public_values(&root, &inputs, &outputs, 7);
+        let pv = public_values(&root, &inputs, &outputs, 7, &binding_from_hash(&[0; 32]));
         let trace = generate_trace(&air, &inputs, &outputs, 7);
         let config = zk_config(p);
         let (mut pt, mut vt, mut size, mut degree_bits) = (Vec::new(), Vec::new(), 0, 0);

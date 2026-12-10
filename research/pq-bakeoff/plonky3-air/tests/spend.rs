@@ -176,3 +176,12 @@ fn small_secret_is_recoverable_without_hiding_and_not_with_it() {
         postcard::to_allocvec(&proof).unwrap()
     );
 }
+
+/// The AIR's permutation is the standard Plonky3 KoalaBear Poseidon2.
+#[test]
+fn permutation_matches_plonky3_default_poseidon2() {
+    use p3_symmetric::Permutation;
+    let input: [Val; WIDTH] = core::array::from_fn(|i| Val::from_u32(i as u32 * 7 + 1));
+    let reference = p3_koala_bear::default_koalabear_poseidon2_16().permute(input);
+    assert_eq!(permute(input).1, reference);
+}
