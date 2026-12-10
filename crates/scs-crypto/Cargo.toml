@@ -13,9 +13,12 @@ curve25519-dalek = { version = "5.1", default-features = false, features = ["all
 digest = { version = "0.11", default-features = false }
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast", "rand_core", "zeroize"] }
 getrandom = { version = "0.4", default-features = false, features = ["sys_rng"] }
+libcrux-ml-dsa = { version = "0.0.13", default-features = false, features = ["mldsa65"] }
+libcrux-ml-kem = { version = "0.0.13", default-features = false, features = ["mlkem768"] }
 rand_core = "0.10"
 sha2 = { version = "0.11", default-features = false }
 sha3 = { version = "0.11", default-features = false }
+slh-dsa = { version = "0.2", default-features = false, features = ["zeroize"] }
 subtle = { version = "2.5", default-features = false }
 zeroize = { version = "1.8", default-features = false }
 

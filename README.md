@@ -8,7 +8,7 @@ The code is a Cargo workspace on the stable toolchain pinned in `rust-toolchain.
 
 | Path | Role |
 | --- | --- |
-| `crates/scs-crypto` | Wrappers over dalek, RustCrypto, `subtle`, `zeroize`, and the OS CSPRNG. No cryptographic primitives are implemented here. |
+| `crates/scs-crypto` | Wrappers over dalek, RustCrypto, Cryspen `libcrux`, `subtle`, `zeroize`, and the OS CSPRNG. No cryptographic primitives are implemented here. `scs_crypto::pq` wraps the post-quantum algorithms ADR 0010 names (ML-KEM-768, ML-DSA-65, SLH-DSA-SHA2-128s), checked against NIST ACVP vectors. |
 | `crates/scs-emission` | Integer emission schedule and the testnet genesis record. No floating point. |
 | `crates/scs-node` | Placeholder for the node. No consensus logic. |
 | `crates/scs-wallet` | Placeholder for the wallet. No key logic. |

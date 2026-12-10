@@ -21,6 +21,14 @@
 //! [`Amount::split_limbs`](Amount::split_limbs) splits one amount into two
 //! 64-bit limbs. That split is integer arithmetic, not a proof.
 //!
+//! # Post-quantum primitives
+//!
+//! [`pq`] wraps ML-KEM-768 (FIPS 203), ML-DSA-65 (FIPS 204) and
+//! SLH-DSA-SHA2-128s (FIPS 205), the algorithms ADR 0010 names for note
+//! encryption, out-of-pool signing, and the treasury. Each is checked against
+//! NIST ACVP vectors. None of them is a claim of security against quantum
+//! adversaries: the design is unbuilt and unaudited.
+//!
 //! # Range proofs and CLSAG
 //!
 //! The provisional range proof for an [`Amount`] is one aggregated 64-bit
@@ -44,6 +52,7 @@ pub mod hash;
 pub mod hash_to_point;
 pub mod key;
 pub mod limbs;
+pub mod pq;
 pub mod range_proof;
 
 pub use amount::{Amount, ATOMIC_PER_COIN, DECIMALS};

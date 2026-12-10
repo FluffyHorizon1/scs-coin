@@ -16,3 +16,9 @@ rust-version = "1.100.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# SLH-DSA signing is thousands of SHA-256 calls, and the ACVP tests sign with
+# it. Optimise dependencies (not workspace crates) in debug builds so
+# `cargo test` stays fast. Release builds are unchanged.
+[profile.dev.package."*"]
+opt-level = 2
