@@ -13,7 +13,7 @@ The code is a Cargo workspace on the stable toolchain pinned in `rust-toolchain.
 | `crates/scs-node` | Placeholder for the node. No consensus logic. |
 | `crates/scs-wallet` | Placeholder for the wallet. No key logic. |
 | `deny.toml` | Licence allow-list, RustSec advisories, bans, and source policy. The advisory ignore list is empty. |
-| `.gitleaks.toml` | Secret scan. Default rules, plus an allowlist for the testnet placeholder treasury fixture. |
+| `.gitleaks.toml` | Secret scan. Default rules, plus an allowlist for the testnet placeholder treasury fixture and one for dependency names in `Cargo.lock` that the generic-key rule misreads. |
 | `THIRD_PARTY_LICENSES.md` | Dependency licences and the monero-oxide evaluation. |
 | `SECURITY.md` | Testnet-only security note. |
 
@@ -52,7 +52,7 @@ gitleaks detect --source . --config .gitleaks.toml --redact
 
 `cargo deny check` fails when a dependency's licence cannot be satisfied from the allow-list in `deny.toml` (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-DFS-2016, Unicode-3.0, Zlib, CC0-1.0). GPL, AGPL, and LGPL are not on that list. It also fails if a dependency pulls RUSTSEC-2026-0387 or RUSTSEC-2026-0620. Those advisories are not ignored.
 
-The gitleaks command needs the `gitleaks` binary (CI uses 8.30.1). `.gitleaks.toml` keeps the default rules and allowlists only the testnet placeholder treasury fixture.
+The gitleaks command needs the `gitleaks` binary (CI uses 8.30.1). `.gitleaks.toml` keeps the default rules. It allowlists the testnet placeholder treasury fixture, and pairs of dependency names in `Cargo.lock` for the `generic-api-key` rule only ([docs/supply-chain.md](docs/supply-chain.md)).
 
 ## Documentation
 

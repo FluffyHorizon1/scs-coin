@@ -13,3 +13,22 @@ regexes = [
     '''TESTNET-PLACEHOLDER-NOT-A-KEY!!!''',
     '''FAKEKEY!''',
 ]
+
+# Cargo.lock lists crates.io package names. The default generic-api-key rule
+# reads the dependency name "libcrux-secrets" followed by the next dependency
+# name as a secret. This exception applies to that one rule only, and only
+# when the file is Cargo.lock AND the whole match is two quoted lowercase
+# dependency names (the second optionally with a version). Every other rule,
+# every other file, and every other match in Cargo.lock are still scanned.
+# Approved by Finnian on 10 Dec 2026 (PR #24).
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Cargo.lock dependency names read as a key."
+condition = "AND"
+paths = ['''(^|/)Cargo\.lock$''']
+regexTarget = "match"
+regexes = [
+    '''\A[a-z0-9_-]+",\r?\n[+ ]? ?"[a-z0-9_-]+( [0-9][0-9A-Za-z.+-]*)?"\z''',
+]
