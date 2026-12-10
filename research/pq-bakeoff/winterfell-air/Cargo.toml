@@ -1,0 +1,10 @@
+[package]
+name = "bakeoff-winterfell"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "PQ-3a bake-off: shows that Winterfell 0.13 proofs are not zero knowledge."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+winterfell = "=0.13.1"

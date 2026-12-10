@@ -1,0 +1,9 @@
+# PQ-3a prover bake-off. Research code, not part of the main workspace, so
+# its dependencies do not enter the consensus crates' lockfile or cargo-deny
+# run. Testnet only.
+[workspace]
+resolver = "2"
+members = ["plonky3-air", "winterfell-air"]
+
+[profile.release]
+debug = false
