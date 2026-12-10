@@ -34,7 +34,7 @@ The bake-off ran on 10 Dec 2026 against the crates as published, using a reduced
 - **Planning sizes.** ADR 0010's 185–330 KB planning range holds for the reduced circuit. The full circuit's size must be measured before fee coefficients are set.
 - **Open decisions.** This ADR does not choose:
   - the in-circuit hash or its parameters (the bake-off used Poseidon2 with non-standard, fixed-seed round constants);
-  - the note format, the nullifier derivation, the key hierarchy, or the commitment hash for the Merkle tree;
+  - the exact note format, key hierarchy, or hash layout. The *pattern* is decided: on 10 Dec 2026 Finnian chose Orchard-style notes and nullifiers. New notes derive `rho` from the transaction's first nullifier, a separate nullifier key `nk` is used, and the nullifier is computed over `nk`, `rho` and `cm`. The prototype in `research/pq-bakeoff/transfer-air` implements that pattern;
   - whether spends are batched per proof or per block.
   Those stay open for Finnian.
 - **Changes after the freeze.** After ADR 0010's design freeze on 23 Dec 2026, a change to the prover or the target needs Finnian's OK and a controlled update.

@@ -77,7 +77,7 @@ fn shapes_other_than_two_by_two_verify() {
 fn creating_value_is_rejected() {
     let mut rng = SmallRng::seed_from_u64(6);
     let (root, inputs, mut outputs) = random_transfer(&mut rng, &[100, 50], &[120, 30], 0);
-    outputs[0] = Note::new(outputs[0].pk, 121, outputs[0].rho);
+    outputs[0].limbs = limbs_of(121);
     rejected("outputs exceed inputs", build(&root, &inputs, &outputs, 0));
     let (root, inputs, outputs) = random_transfer(&mut rng, &[100, 50], &[120, 30], 0);
     rejected("fee not covered", build(&root, &inputs, &outputs, 1));
@@ -105,7 +105,7 @@ fn wrong_key_or_unknown_note_is_rejected() {
     inputs[0].sk[0] += Val::ONE; // not the owner's key
     rejected("wrong spend key", build(&root, &inputs, &outputs, 0));
     let (root, mut inputs, outputs) = random_transfer(&mut rng, &[10, 10], &[20], 0);
-    inputs[1].note = Note::new(inputs[1].note.pk, 10, [Val::ONE; RHO]); // not in the tree
+    inputs[1].note.rcm[0] += Val::ONE; // a note that is not in the tree
     rejected("note not in tree", build(&root, &inputs, &outputs, 0));
 }
 
@@ -150,15 +150,38 @@ fn proofs_of_the_same_transfer_differ() {
 }
 
 #[test]
-fn nullifier_does_not_depend_on_the_value_or_owner_pk_alone() {
-    // Same sk and rho give the same nullifier (double-spend detection);
-    // a different rho gives a different one.
+fn output_rho_must_be_derived_from_the_first_nullifier() {
+    // A sender who picks rho freely (the faerie-gold attack) cannot prove.
+    let mut rng = SmallRng::seed_from_u64(14);
+    let (root, inputs, mut outputs) = random_transfer(&mut rng, &[10, 10], &[15, 5], 0);
+    outputs[1].rho = outputs[0].rho; // reuse output 0's rho
+    rejected("reused rho", build(&root, &inputs, &outputs, 0));
+    let (root, inputs, mut outputs) = random_transfer(&mut rng, &[10, 10], &[15, 5], 0);
+    outputs[0].rho[3] += Val::ONE;
+    rejected("chosen rho", build(&root, &inputs, &outputs, 0));
+}
+
+#[test]
+fn nullifiers_follow_the_orchard_rule() {
+    let mut rng = SmallRng::seed_from_u64(15);
+    let (_, inputs, outputs) = random_transfer(&mut rng, &[10, 10], &[15, 5], 0);
+    let nf0 = inputs[0].nullifier();
+    // Each output's rho is derived from nf_0 and its index, so the two new
+    // notes have distinct rho and, for one owner, distinct nullifiers.
+    assert_eq!(outputs[0].rho, derive_rho(&nf0, 0));
+    assert_eq!(outputs[1].rho, derive_rho(&nf0, 1));
+    assert_ne!(outputs[0].rho, outputs[1].rho);
     let sk = [Val::from_u32(9); 8];
-    let rho = [Val::from_u32(4); RHO];
-    let mut rho2 = rho;
-    rho2[0] += Val::ONE;
-    assert_eq!(nullifier(&sk, &rho), nullifier(&sk, &rho));
-    assert_ne!(nullifier(&sk, &rho), nullifier(&sk, &rho2));
+    let nk = nk_of(&sk);
+    let a = Note::new(pk_of(&sk), 5, outputs[0].rho, outputs[0].rcm);
+    let b = Note::new(pk_of(&sk), 5, outputs[1].rho, outputs[0].rcm);
+    assert_ne!(nullifier(&nk, &a), nullifier(&nk, &b));
+    // The nullifier also binds the whole note through cm.
+    let mut a2 = a.clone();
+    a2.rcm[0] += Val::ONE;
+    assert_ne!(nullifier(&nk, &a), nullifier(&nk, &a2));
+    // And it needs nk, which the owner key pk does not reveal.
+    assert_ne!(nk, pk_of(&sk));
 }
 
 #[test]

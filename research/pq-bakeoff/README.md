@@ -87,51 +87,71 @@ Sweep for one spend, degree 5, blowup 8:
 
 ## Prototype transfer circuit (after ADR 0011)
 
-Finnian chose Plonky3 at 128 proven bits on 10 Dec 2026 ([ADR 0011](../../docs/adr/0011-plonky3-prover.md)). `transfer-air` then extends the reduced AIR to a whole transfer: `n_in` spent notes and `n_out` new notes in one proof. It is research code, and **its note format, key and nullifier derivations are placeholders** that make the circuit concrete enough to measure. None of them is decided.
+Finnian chose Plonky3 at 128 proven bits ([ADR 0011](../../docs/adr/0011-plonky3-prover.md)) and Orchard-style notes and nullifiers, both on 10 Dec 2026. `transfer-air` proves a whole transfer, `n_in` spent notes and `n_out` new notes, in one proof. It is research code. The hash layout, the domain tags and the element counts are placeholders for review.
 
-For each transfer, the AIR proves:
+The hash `H` is one width-16 Poseidon2 permutation over KoalaBear, using Plonky3's published Grain-LFSR round constants. A test checks the AIR's permutation against Plonky3's reference permutation.
 
-- **Spend authority.** Knowledge of `sk` with `pk = H(sk || TAG_PK)`, where `pk` is the spent note's owner.
-- **Membership.** The spent note's commitment `cm = H(H(pk || value limbs) || rho || TAG_CM)` is in the depth-32 tree under the public root.
-- **Nullifier.** `nf = H(sk || rho || TAG_NF)` is public.
-- **Outputs.** Each output commitment is public and well formed.
-- **Range.** Every value is a `u128`, held as eight 16-bit limbs. Each limb is checked by bit decomposition, four bits per row, with no lookups.
-- **Balance.** `sum(in) = sum(out) + fee` holds over the integers. A running sum per limb ends in a carry chain against the public fee limbs. Each carry lies in [-3, 4]. See the carry bound below.
+**Keys:**
 
-Each spent note takes 36 rows and each new note takes 32. The balance chain adds 8 rows, so a 2-in/2-out transfer uses 144 rows and pads to the 256-row hiding minimum. The trace has 210 columns.
+- `pk = H(sk ‖ TAG_PK)`;
+- `nk = H(sk ‖ TAG_NK)`.
 
-The tests are in `transfer-air/tests/transfer.rs`. All 10 pass in release, and the honest cases also pass Plonky3's debug constraint check. The tests check that:
+**Notes and nullifiers:**
 
-- 2-in/2-out verifies;
-- values above 2^64 verify, including the 1,600,000-coin genesis amount and `u128::MAX`;
-- 1-in/1-out, 1-in/3-out and 4-in/1-out verify;
-- outputs above inputs are rejected, and so is an unpaid fee;
-- a "negative" limb that balances in the field is rejected, and so is a limb of 2^16;
-- a wrong spend key is rejected, and so is a note that isn't in the tree;
-- each public value is bound: the root, the nullifiers, the output commitments and the fee;
-- two proofs of the same transfer differ.
+- A note is `(pk, value, rho, rcm)`, with commitment `cm = H(H(pk ‖ value limbs) ‖ H(rho ‖ rcm)[..7] ‖ TAG_CM)`.
+- The nullifier is `nf = H(H(nk ‖ rho) ‖ cm[..7] ‖ TAG_NF)`.
+- Output `k` takes `rho = H(nf_0 ‖ k ‖ TAG_RHO)`, where `nf_0` is the transaction's first nullifier.
+- Nullifiers are unique on chain, so every new note gets a fresh `rho` and a fresh nullifier whatever the sender does. That closes the "faerie gold" attack, as Orchard's rule does.
+- `rcm` keeps `cm` hiding.
 
-Measured at ADR 0011's parameters (degree-5 extension, blowup 8, 80 queries, 16 grinding bits) with `cargo run --release -p bakeoff-transfer --bin bench 5`, single-threaded:
+The AIR proves:
+
+- **Spend authority.** Knowledge of `sk` behind the spent note's `pk`.
+- **Membership.** Each spent `cm` is in the depth-32 tree under the public root.
+- **Nullifiers.** Each nullifier is computed as above and made public.
+- **New notes.** Each output `cm` is public, with its `rho` derived as above.
+- **Range.** Every value is a `u128`, held as eight 16-bit limbs. Each limb is checked by bit decomposition with no lookups.
+- **Balance.** `sum(in) = sum(out) + fee` holds over the integers, through a carry chain against the public fee limbs.
+  - The carry has 8 bits, offset by the output count. Any values are provable for up to 252 notes per proof. This bounds completeness only: soundness holds because every limb equation stays far below the field size.
+- **Transaction binding.** A 256-bit transaction hash, as ten 26-bit elements, is a public value. Plonky3 absorbs public values into the Fiat-Shamir transcript, so a proof made for one transaction does not verify for another. Which fields that hash covers, such as the ML-KEM ciphertexts, is a consensus decision outside the circuit.
+
+**Trace shape.** A spent note takes 39 rows and a new note takes 32. The balance chain adds 8 rows. A 2-in/2-out transfer uses 150 rows, padded to the 256-row hiding minimum, across 243 columns.
+
+**Tests** (`transfer-air/tests/transfer.rs`). All 13 pass in release. In debug builds, Plonky3's constraint checker accepts every honest trace and panics on every dishonest one. The tests check:
+
+- **Valid transfers verify:**
+  - 2-in/2-out;
+  - values above 2^64, including the 1,600,000-coin genesis amount and `u128::MAX`;
+  - 1-in/1-out, 1-in/3-out and 4-in/1-out;
+  - 6-in/6-out and 3-in/6-out with every limb near its maximum.
+- **Invalid transfers are rejected:**
+  - outputs above inputs, and an unpaid fee;
+  - a "negative" limb that balances in the field, and a limb of 2^16;
+  - a wrong spend key, and a note that isn't in the tree;
+  - a reused or freely chosen output `rho`.
+- **Binding and randomness:**
+  - each public value is bound: the root, the nullifiers, the output commitments, the fee and the transaction binding;
+  - two proofs of the same transfer differ.
+
+**Measurements.** Taken at ADR 0011's parameters (degree-5 extension, blowup 8, 80 queries, 16 grinding bits) with `cargo run --release -p bakeoff-transfer --bin bench 5`, single-threaded:
 
 | Inputs | Outputs | Trace rows | Proof size | Prove | Verify | Proven bits |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 1 | 256 | 228 KB | 63 ms | 10 ms | 128 |
-| 1 | 2 | 256 | 225 KB | 85 ms | 10 ms | 128 |
-| 2 | 2 | 256 | 231 KB | 65 ms | 11 ms | 128 |
-| 4 | 2 | 256 | 228 KB | 82 ms | 11 ms | 128 |
-| 8 | 2 | 512 | 253 KB | 118 ms | 11 ms | 128 |
-| 16 | 2 | 1024 | 288 KB | 229 ms | 12 ms | 127 |
+| 1 | 1 | 256 | 242 KB | 69 ms | 11 ms | 128 |
+| 1 | 2 | 256 | 242 KB | 76 ms | 11 ms | 128 |
+| 2 | 2 | 256 | 241 KB | 67 ms | 11 ms | 128 |
+| 4 | 2 | 256 | 238 KB | 70 ms | 11 ms | 128 |
+| 8 | 2 | 512 | 264 KB | 132 ms | 11 ms | 128 |
+| 16 | 2 | 1024 | 295 KB | 246 ms | 12 ms | 127 |
 
-A 2-in/2-out transfer comes to about 231 KB, inside ADR 0010's 185–330 KB planning range. Up to four inputs cost no more, because the 256-row hiding minimum dominates.
+A 2-in/2-out transfer is about 241 KB, inside ADR 0010's 185–330 KB planning range. The Orchard-style rows and columns add about 10 KB over the earlier placeholder design.
 
-These pieces are still open for Finnian, and the prototype only stands in for them:
+**Still open for Finnian:**
 
-- **In-circuit hash and its constants.** Poseidon2 here uses fixed-seed constants.
-- **Note format and the `rho` rule.** Here `rho` is chosen by the sender, which leaves the "faerie gold" problem: if a sender reuses `rho`, two notes share a nullifier. One fix is to derive `rho` from the transaction's input nullifiers.
-- **Key hierarchy.** A single spend key here. ADR 0010 rules out view keys.
-- **Binding the proof to the rest of the transaction.** The ML-KEM ciphertexts and a transaction hash should become public inputs. Transaction-id binding is an open item in ADR 0010's threat model.
-- **Fee canonicality.** Consensus must reject a fee limb of 2^16 or more. `fee_limbs_canonical` shows the check.
-- **Carry bound.** This is a completeness limit, not a soundness one. A carry in [-3, 4] is enough for any values with up to 5 inputs and up to 2 outputs plus the fee. Larger shapes, such as the 1-in/3-out test and the 8- and 16-input bench rows, are only provable when their limb sums happen to stay small, as they do there. A real circuit sizes the carry bound to its maximum fan-in.
+- **Hash review.** Poseidon2 itself, its round counts, and the domain tags.
+- **Transaction hash contents.** What the transaction hash covers, and the transaction-id rule. Transaction-id binding is an open item in ADR 0010's threat model.
+- **Fee check.** Consensus must reject a fee limb of 2^16 or more. `fee_limbs_canonical` shows the check.
+- **Note plaintext.** The note plaintext format and its ML-KEM / AEAD encryption, which ADR 0010 leaves unspecified.
 
 ## What this means for ADR 0010
 
@@ -153,3 +173,5 @@ These are still Finnian's to decide:
 - whether to batch spends per proof;
 - the in-circuit hash and its parameters;
 - the open items listed under the prototype transfer circuit.
+
+The note and nullifier pattern is settled: Finnian chose Orchard-style on 10 Dec 2026.
