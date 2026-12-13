@@ -18,7 +18,7 @@ This directory is the M1 design pack for the private repository. It records arch
 | [Consensus parameters](specs/consensus-parameters.md) | 120-second blocks, ASERT, RandomX on the private testnet. The difficulty, timestamp, and supply rules are implemented in `crates/scs-node`. |
 | [Genesis pre-mine](specs/genesis-premine.md) | Testnet public 1,600,000 output. |
 | [Mining setup](mining.md) | `scs-miner` and `scripts/setup-miner.sh` for the private testnet, the job file format, and the mining decisions still open. |
-| [ADRs](adr/README.md) | From-scratch Rust build; fully private; no hard peg; 18M target and 1.6M pre-mine; 0.3-coin tail; 15 decimals and `u128`; 15% product-payment discount (design only, [#13](https://github.com/FluffyHorizon1/scs-coin/issues/13)); provisional two-limb range proofs. |
+| [ADRs](adr/README.md) | From-scratch Rust build; fully private; no hard peg; 18M target and 1.6M pre-mine; 0.3-coin tail; 15 decimals and `u128`; 15% product-payment discount (design only, [#13](https://github.com/FluffyHorizon1/scs-coin/issues/13)); provisional two-limb range proofs. [ADR 0010](adr/0010-pq-transaction-model.md) is the post-quantum transaction model and supersedes holder-initiated view keys and the treasury view key. |
 | [Supply chain](supply-chain.md) | CI controls in force, and the three that are planned but not turned on. |
 | [Attribution](ATTRIBUTION.md) | BSD-3-Clause notice where a published Monero design's structure is reused. |
 | [TECH-INPUT.md](TECH-INPUT.md) | Tech Lead design input, v4 (29 Nov 2026). Source for this pack. |
@@ -35,7 +35,7 @@ Private-testnet consensus parameters are in [consensus-parameters.md](specs/cons
 
 - Testnet and local networks only. Coins in this design are test coins.
 - No sale, pricing, or distribution of the genesis pre-mine. A notional unit price is not a parameter of this design.
-- Disclosure of wallet history is user-initiated or, for SCS's own wallets, operator-initiated. There is no protocol-level view-key escrow.
+- There are no view keys and no per-note or selective disclosure ([ADR 0010](adr/0010-pq-transaction-model.md), 5 Dec 2026). Earlier sentences that described holder-initiated view keys or a treasury view key are history. Coinbase and genesis values are visible on entry. Later treasury movements are private. Off-chain treasury attestation is open for Finnian.
 - Repo visibility, settings, and releases stay with Finnian. These documents are not a public announcement.
 
 ## Not in this repository

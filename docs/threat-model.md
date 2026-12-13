@@ -8,6 +8,8 @@ Version 1, built from TECH-INPUT v4 §5. Every adversary has an owner role, a mi
 
 The tail rate is decided in [ADR 0005](adr/0005-tail-emission.md) (0.3 coins per block). It is not pending. Fee steps and confirmation depth cited by a mitigation remain open for [#5](https://github.com/FluffyHorizon1/scs-coin/issues/5). This model does not restate superseded v3 figures.
 
+Holder-initiated view keys and a treasury view key are not the current design. [ADR 0010](adr/0010-pq-transaction-model.md) superseded those parts of [ADR 0002](adr/0002-fully-private.md) and [ADR 0004](adr/0004-emission-target-and-premine.md) on 5 Dec 2026. This file does not specify a view key. Coinbase and genesis values are visible on entry. Later treasury movements are private, and off-chain attestation of them is open for Finnian.
+
 ## 1. Assets
 
 | Asset | Why it is in the model |
