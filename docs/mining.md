@@ -8,8 +8,8 @@
 
 | Works | Not yet |
 |---|---|
-| Hardware check: CPUs, memory, large pages, L3, hardware AES, running as root | A block header, so there are no real block templates |
-| Configuration file, testnet only, unknown fields refused | A node RPC to fetch templates and submit blocks |
+| Hardware check: CPUs, memory, large pages, L3, hardware AES, running as root | A settled consensus block header. The devnet header is a local layout (`docs/follow-ups.md`) |
+| Configuration file, testnet only, unknown fields refused | A public or Stratum RPC. The devnet speaks job files on loopback only |
 | RandomX self-test against tevador/RandomX's published vectors (light, fast, JIT, interpreter) | A payout address: the wallet and ADR 0010's address format are not built |
 | Benchmark in light or fast mode | Pools or Stratum |
 | A block-format-agnostic job miner across threads, with every solution re-checked | A service file (systemd and similar): there is nothing long-running to supervise until a node exists |
@@ -59,7 +59,7 @@ None of these settings changes a hash. They change speed and memory.
 
 ## Job files
 
-There is no SCS block header yet, so the miner does not parse blocks. A job is opaque bytes plus where the nonce goes, as Monero's `get_block_template` hands a miner a hashing blob and a nonce position. When the node exists it will produce these; until then they can be written by hand.
+The miner does not parse blocks. A job is opaque bytes plus where the nonce goes, as Monero's `get_block_template` hands a miner a hashing blob and a nonce position. `scs-node` writes these files from its devnet-only header. The layout is not settled (`docs/follow-ups.md`). A job file can still be written by hand.
 
 ```toml
 version = 1

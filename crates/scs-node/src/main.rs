@@ -1,0 +1,214 @@
+//! `scs-node`: a single-node private-testnet devnet.
+//!
+//! It serves a block template as a job file on a loopback address, checks a
+//! solved header, and appends it. The chain is in memory. There is no
+//! mainnet, no peer-to-peer network, and no wallet.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use scs_miner::job::TargetRule;
+use scs_node::config::{DevnetConfig, DEFAULT_LISTEN};
+use scs_node::rpc::{DevnetServer, RandomXHeaderHasher};
+use scs_node::{Chain, ChainParams};
+
+const USAGE: &str = "\
+scs-node: single-node devnet for the SCS Coin private testnet (scs-testnet-1).
+Private testnet only. No mainnet exists and testnet coins have no value.
+The chain is kept in memory and is gone when this process exits.
+
+Usage:
+  scs-node [--config PATH] [--hash-compare le-at-most|be-at-most]
+           [--listen ADDR] [--genesis-timestamp SECONDS]
+  scs-node --help
+  scs-node --version
+
+--hash-compare is required, on the command line or in the config file.
+How a RandomX hash is compared with the target is open (B-N5). There is
+no default. devnet/scs-devnet.toml records one devnet-only choice.
+See docs/follow-ups.md.
+
+--listen must be a loopback address. It defaults to 127.0.0.1:18332.
+A config file must set network to scs-testnet-1. Any other name is refused.";
+
+enum RunError {
+    Usage(String),
+    Run(String),
+}
+
+struct Flags {
+    help: bool,
+    version: bool,
+    config: Option<PathBuf>,
+    hash_compare: Option<TargetRule>,
+    listen: Option<SocketAddr>,
+    genesis_timestamp: Option<u64>,
+}
+
+fn main() -> ExitCode {
+    match run(std::env::args().skip(1)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(RunError::Usage(msg)) => {
+            eprintln!("error: {msg}\n\n{USAGE}");
+            ExitCode::from(2)
+        }
+        Err(RunError::Run(msg)) => {
+            eprintln!("error: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
+    let flags = parse_args(args)?;
+    if flags.help {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    if flags.version {
+        println!("scs-node {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let file = match &flags.config {
+        Some(path) => {
+            let text = std::fs::read_to_string(path).map_err(|err| {
+                RunError::Run(format!("could not read {}: {err}", path.display()))
+            })?;
+            Some(DevnetConfig::parse(&text).map_err(|err| RunError::Run(err.to_string()))?)
+        }
+        None => None,
+    };
+    let hash_compare = flags
+        .hash_compare
+        .or_else(|| file.as_ref().map(DevnetConfig::hash_compare))
+        .ok_or_else(|| {
+            RunError::Usage(
+                "hash_compare is not set. Pass --hash-compare or --config. B-N5 has no default"
+                    .to_string(),
+            )
+        })?;
+    let listen = match flags
+        .listen
+        .or_else(|| file.as_ref().map(DevnetConfig::listen))
+    {
+        Some(addr) => addr,
+        None => DEFAULT_LISTEN.parse().map_err(|_| {
+            RunError::Run("the built-in listen address is not a socket address".to_string())
+        })?,
+    };
+    if !listen.ip().is_loopback() {
+        return Err(RunError::Usage(
+            "listen must be a loopback address".to_string(),
+        ));
+    }
+    let genesis_timestamp = flags
+        .genesis_timestamp
+        .or_else(|| file.as_ref().and_then(DevnetConfig::genesis_timestamp))
+        .map_or_else(unix_now, Ok)?;
+    let chain = Chain::open(ChainParams::devnet_only(hash_compare, genesis_timestamp))
+        .map_err(|err| RunError::Run(err.to_string()))?;
+    let height = chain.tip_height();
+    eprintln!("building the RandomX light-mode cache (256 MiB)");
+    let server = DevnetServer::start(listen, chain, || {
+        RandomXHeaderHasher::open().map_err(|err| err.to_string())
+    })
+    .map_err(|err| RunError::Run(err.to_string()))?;
+    println!("listening {}", server.addr());
+    println!("network scs-testnet-1");
+    println!("hash_compare {hash_compare} (devnet-only; B-N5 is open)");
+    println!("tip height {height}");
+    println!("GET /template   POST /submit   GET /tip");
+    loop {
+        thread::park();
+    }
+}
+
+fn parse_args(args: impl Iterator<Item = String>) -> Result<Flags, RunError> {
+    let args: Vec<String> = args.collect();
+    let mut flags = Flags {
+        help: false,
+        version: false,
+        config: None,
+        hash_compare: None,
+        listen: None,
+        genesis_timestamp: None,
+    };
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "--help" || arg == "-h" || arg == "help" {
+            flags.help = true;
+        } else if arg == "--version" || arg == "version" {
+            flags.version = true;
+        } else if let Some(value) = flag_value(&args, &mut index, arg, "--config")? {
+            flags.config = Some(PathBuf::from(value));
+        } else if let Some(value) = flag_value(&args, &mut index, arg, "--hash-compare")? {
+            flags.hash_compare = Some(TargetRule::parse(value).ok_or_else(|| {
+                RunError::Usage("hash-compare must be le-at-most or be-at-most".to_string())
+            })?);
+        } else if let Some(value) = flag_value(&args, &mut index, arg, "--listen")? {
+            let addr = value.parse::<SocketAddr>().map_err(|_| {
+                RunError::Usage("listen must be a loopback socket address".to_string())
+            })?;
+            if !addr.ip().is_loopback() {
+                return Err(RunError::Usage(
+                    "listen must be a loopback address".to_string(),
+                ));
+            }
+            flags.listen = Some(addr);
+        } else if let Some(value) = flag_value(&args, &mut index, arg, "--genesis-timestamp")? {
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(RunError::Usage(
+                    "genesis-timestamp must be a non-negative integer".to_string(),
+                ));
+            }
+            let timestamp = value.parse().map_err(|_| {
+                RunError::Usage("genesis-timestamp must be a non-negative integer".to_string())
+            })?;
+            flags.genesis_timestamp = Some(timestamp);
+        } else {
+            return Err(RunError::Usage(format!("unknown argument {arg}")));
+        }
+        index += 1;
+    }
+    Ok(flags)
+}
+
+/// The value of `name`, either inline (`--name=value`) or as the next argument.
+///
+/// Returns `Ok(None)` when `arg` is some other flag, so the caller can try
+/// the next name. Advances `index` when the value is a separate argument.
+fn flag_value<'a>(
+    args: &'a [String],
+    index: &mut usize,
+    arg: &'a str,
+    name: &str,
+) -> Result<Option<&'a str>, RunError> {
+    if arg == name {
+        let value = args
+            .get(*index + 1)
+            .ok_or_else(|| RunError::Usage(format!("{name} needs a value")))?;
+        *index += 1;
+        return Ok(Some(value.as_str()));
+    }
+    if let Some(value) = arg
+        .strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix('='))
+    {
+        if value.is_empty() {
+            return Err(RunError::Usage(format!("{name} needs a value")));
+        }
+        return Ok(Some(value));
+    }
+    Ok(None)
+}
+
+fn unix_now() -> Result<u64, RunError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .map_err(|_| RunError::Run("the clock is before 1970".to_string()))
+}
