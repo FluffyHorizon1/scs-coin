@@ -5,6 +5,8 @@
 > `OPTIONS.md` (named by issue #7) was not in the workspace and is not reconstructed here. Paths under `research/` cited below are not in this repository; see [docs/README.md](README.md).
 >
 > Do not implement superseded v3 figures (12 decimal places, `u64` amounts, a hard 18,000,000 cap, or a schedule with no tail). Difficulty parameters other than the era grid, coinbase maturity, and fee steps remain open for issues #4 and #5.
+>
+> **5 Dec 2026.** Holder-initiated view keys, selective disclosure in §4, the treasury view key, and issuer view keys below are history. [ADR 0010](adr/0010-pq-transaction-model.md) superseded them. This file is the 29 Nov source and is not rewritten. Do not read those passages as the current design.
 
 # SCS Coin — Technical input for Phase 1 options paper, section (c)
 
@@ -109,7 +111,7 @@ Sentinel PayCheck (SCS's own product, `FluffyHorizon1/sentinel-paycheck`, v0.9.0
 | Tx format | Versioned. Inputs: membership proof + key image (linkability tag); outputs: one-time stealth keys + Pedersen commitments + Bulletproofs+ aggregate range proof + encrypted amounts + view tags. **Signatures segregated from the txid** so txids are non-malleable (needed for presigned refund txs). Optional fields for swap features (§6). | Monero RingCT; Bulletproofs+ https://eprint.iacr.org/2020/735 |
 | Membership proof | v1: CLSAG rings (fixed ring size, well-studied). v2: FCMP++ (proofs over the whole output set using the Helios/Selene curve cycle) once Monero's integration audits finish. Keep a proof-system trait so v2 is a hard-fork switch, not a rewrite. | FCMP++ paper: https://github.com/kayabaNerve/fcmp-plus-plus-paper ; status: stressnet v0.19.0.0-beta.3.1 (26 Oct 2026) https://github.com/seraphis-migration/monero/releases/tag/v0.19.0.0-beta.3.1 |
 | Key scheme / addresses | Adopt Carrot (published Monero addressing design: backwards-compatible addresses, new key tiers, view tags, Janus-attack protection, forward-secrecy properties claimed — to be verified by our review). | https://github.com/jeffro256/carrot |
-| View keys | Full view key (incoming + outgoing visibility per Carrot tiers), incoming-only view key, per-tx keys for payment proofs. | Monero docs: https://www.getmonero.org/resources/moneropedia/viewkey.html |
+| View keys (superseded by ADR 0010) | Full view key (incoming + outgoing visibility per Carrot tiers), incoming-only view key, per-tx keys for payment proofs. | Monero docs: https://www.getmonero.org/resources/moneropedia/viewkey.html |
 | Wallet | Rust library + CLI; deterministic seed; view-only and offline cold-signing flows from day one (needed by exchange custody). | monero-oxide `monero-wallet` crate |
 | RPC | JSON-RPC + typed Rust client; bound to localhost / private network on testnet; no public endpoints. | — |
 
@@ -214,7 +216,7 @@ Finnian chose a tail, and on 29 Nov 2026 at 22:03 GMT set it at **0.3 coins per 
 |---|---|
 | Genesis output | Block 0 contains one special output of **1,600,000 coins with the amount in the clear** (1.6 × 10²¹ atomic units at 15 decimals; commitment opened in the block), so every supply audit includes it. Nothing else is created at genesis. |
 | Owner key | A **treasury threshold key** under the zero-trust design in §7B (FROST over ed25519, shares on separate hardware-backed signers held by different people; threshold and holders are Finnian's open decision). On the private testnet: test key shares only. |
-| Verifiability | The genesis block hash, the pre-mine amount, and the treasury's public spend key are published in the chain spec, so anyone can check them. Any later treasury spend is a normal private tx. To keep the treasury accountable, SCS can share the **treasury's view key with auditors** and publish periodic treasury balance reports (D4 forbids protocol-level disclosure, but SCS may disclose its own wallets). |
+| Verifiability | The genesis block hash, the pre-mine amount, and the treasury's public spend key are published in the chain spec, so anyone can check them. Any later treasury spend is a normal private tx. To keep the treasury accountable, SCS can share the **treasury's view key with auditors** and publish periodic treasury balance reports (D4 forbids protocol-level disclosure, but SCS may disclose its own wallets). (superseded by ADR 0010) |
 | Optional time-lock / vesting (option for Finnian) | (a) No lock. (b) Split into tranches with consensus-enforced unlock heights, e.g. equal tranches unlocking once per era (illustrative, no figures proposed). (c) A single cliff. Locks make the pre-mine's release schedule public and verifiable; the cost is that locked outputs are distinguishable on-chain, which is acceptable for a known public treasury output. |
 | Spending controls | §7B: every spend authorised per request against policy, threshold-signed, mutually authenticated signer services, hash-chained audit log, SIEM alerts. |
 
@@ -271,11 +273,13 @@ Sources: Djed paper https://eprint.iacr.org/2021/1069 ; Zephyr whitepaper https:
 - **Supply invariant**: `circulating(asset) = Σ public mints − Σ public burns`. Validators enforce that every non-mint tx balances per asset (Pedersen commitment balance with asset-specific generators, or explicit per-asset balance proofs). Anyone can compute supply from public mint/burn records alone.
 - **Defence in depth against hidden inflation**: (i) consensus-level per-asset balance check plus independent re-verification by a second implementation or a fuzz-differential verifier; (ii) periodic **supply proof** — the issuer publishes a proof that the sum of all unspent commitments for the asset equals the public supply (possible because the issuer can compute it from public data; if asset tags are hidden this needs further research — flag); (iii) monitoring that alerts if anything other than a mint tx creates the asset.
 - **Reserve attestations**: off-chain, independent accountant attestation of GBP reserves ≥ public supply, plus on-chain publication of a hash of each attestation. PS26/10 sets the UK rules for backing assets, safeguarding and redemption (FCA regime expected from 25 Oct 2027); PM to own.
-- **Issuer view keys**: the issuer's own treasury wallets use view keys shared with auditors so treasury movements are fully visible; holders' wallets remain private.
+- **Issuer view keys** (superseded by ADR 0010): the issuer's own treasury wallets use view keys shared with auditors so treasury movements are fully visible; holders' wallets remain private.
 
 ---
 
 ## 4. Selective disclosure, view keys and payment proofs (compliance tooling)
+
+(superseded by ADR 0010)
 
 | Mechanism | What it reveals | Who uses it |
 |---|---|---|
@@ -335,7 +339,7 @@ Swap matrix:
 
 | Pair | Scripted side | Notes |
 |---|---|---|
-| SCS ↔ BTC | BTC (Taproot/segwit) — same as BTC↔XMR protocol, with SCS in Monero's role. | Lowest-risk path: SCS needs only joint keys, shared view key, DLEQ. |
+| SCS ↔ BTC | BTC (Taproot/segwit) — same as BTC↔XMR protocol, with SCS in Monero's role. | Lowest-risk path: SCS needs only joint keys, shared view key (superseded by ADR 0010), DLEQ. |
 | SCS ↔ XMR | **SCS** (XMR is scriptless) | Requires SCS swap-output type with timelocks, adaptor sigs, non-malleable txids. This is the main reason to add those features. |
 | Via exchange | n/a | Custodial conversion on the in-house exchange (§7) as the simple default. |
 

@@ -52,6 +52,7 @@ pub mod hash_to_point;
 pub mod key;
 pub mod limbs;
 pub mod pq;
+pub mod scalar;
 
 pub use amount::{Amount, ATOMIC_PER_COIN, DECIMALS};
 pub use clsag::{verify as verify_clsag, ClsagError, ClsagSignature};

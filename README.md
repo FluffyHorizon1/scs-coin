@@ -10,8 +10,10 @@ The code is a Cargo workspace on the stable toolchain pinned in `rust-toolchain.
 | --- | --- |
 | `crates/scs-crypto` | Wrappers over dalek, RustCrypto, Cryspen `libcrux`, `subtle`, `zeroize`, and the OS CSPRNG. No cryptographic primitives are implemented here. `scs_crypto::pq` wraps the post-quantum algorithms ADR 0010 names (ML-KEM-768, ML-DSA-65, SLH-DSA-SHA2-128s), checked against NIST ACVP vectors. |
 | `crates/scs-emission` | Integer emission schedule and the testnet genesis record. No floating point. |
-| `crates/scs-node` | Placeholder for the node. No consensus logic. |
+| `crates/scs-miner` | `scs-miner`, the testnet mining setup program: hardware check, configuration, RandomX self-test, benchmark, and a job miner. See [docs/mining.md](docs/mining.md). |
+| `crates/scs-node` | Consensus rules that need no private-transaction cryptography: ASERT difficulty, timestamp rules, the running supply check, and the version-1 coinbase transaction (bytes and ids). No block format, proof-of-work hashing, storage, or networking, and no standard or burn transactions. |
 | `crates/scs-wallet` | Placeholder for the wallet. No key logic. |
+| `scripts/setup-miner.sh` | One-step miner setup for Linux and macOS: checks build tools, builds `scs-miner`, writes its configuration, runs the self-test and a benchmark. |
 | `deny.toml` | Licence allow-list, RustSec advisories, bans, and source policy. The advisory ignore list is empty. |
 | `.gitleaks.toml` | Secret scan. Default rules, plus an allowlist for the testnet placeholder treasury fixture and one for dependency names in `Cargo.lock` that the generic-key rule misreads. |
 | `THIRD_PARTY_LICENSES.md` | Dependency licences and the monero-oxide evaluation. |
@@ -31,11 +33,27 @@ The reference implementation is `scs-emission`. The tail is 0.3 coins per block,
 cargo run -p scs-emission --example emit_vectors > research/emission-vectors.txt
 ```
 
+The difficulty rule, the timestamp rules, the supply check, and the version-1 coinbase codec are in `scs-node`. The difficulty rule is checked against the 14,000 test vectors published with the aserti3-2d specification, and against `research/asert-vectors.txt` for the SCS parameters. The coinbase codec is checked against `research/tx-vectors.txt`, from a second implementation in `research/tx_reference.py`. This prints how the rule follows a change in hashrate, with a modelled miner and no hashing:
+
+```bash
+cargo run -p scs-node --example difficulty_sim
+```
+
 ## Build and test
+
+`scs-miner` links RandomX, which is C++, so building the workspace needs CMake and a C++ compiler as well as Rust (for example `sudo apt install build-essential cmake`).
 
 ```bash
 cargo test --workspace
 ```
+
+## Mining on the private testnet
+
+```bash
+scripts/setup-miner.sh
+```
+
+That builds `scs-miner`, writes `~/.scs-testnet/scs-miner.toml` for this machine, checks RandomX against its published test vectors, and runs a short benchmark. There is no SCS node or block header yet, so the miner mines job files rather than a live chain. [docs/mining.md](docs/mining.md) has the details and the open decisions.
 
 ## Run the same checks as CI
 

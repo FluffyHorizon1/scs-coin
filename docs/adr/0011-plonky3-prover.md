@@ -6,7 +6,7 @@
 
 ## Context
 
-[ADR 0010](0010-pq-transaction-model.md) (draft, PR #23) proves membership, nullifier correctness, balance, range and spend authority in one hash-based STARK. It leaves the prover to the PQ-3a bake-off. It names three candidates: Plonky3 (uni-stark with hiding FRI), Stwo and Winterfell. The proof must be zero knowledge.
+[ADR 0010](0010-pq-transaction-model.md) proves membership, nullifier correctness, balance, range and spend authority in one hash-based STARK. It leaves the prover to the PQ-3a bake-off. It names three candidates: Plonky3 (uni-stark with hiding FRI), Stwo and Winterfell. The proof must be zero knowledge.
 
 The bake-off ran on 10 Dec 2026 against the crates as published, using a reduced membership-plus-nullifier AIR:
 

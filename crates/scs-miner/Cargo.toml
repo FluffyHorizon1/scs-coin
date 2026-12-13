@@ -1,0 +1,24 @@
+[package]
+name = "scs-miner"
+description = "Testnet mining setup program for SCS Coin: hardware check, configuration, RandomX self-test, benchmark, and a job miner. Private testnet only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "scs-miner"
+path = "src/main.rs"
+
+[dependencies]
+# Rust bindings over tevador/RandomX (BSD-3-Clause), built from the C++
+# source the crate ships, with CMake. Pinned exactly: `pow.rs` relies on this
+# release's `Debug` output to detect a VM that RandomX failed to create.
+randomx-rs = "=1.6.0"
+scs-emission = { path = "../scs-emission", version = "0.0.0" }
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+toml = { version = "1.2", default-features = false, features = ["std", "serde", "parse"] }
