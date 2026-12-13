@@ -1,6 +1,6 @@
 # PQ-3a prover bake-off
 
-Research code for the prover choice that [ADR 0010](../../docs/adr/0010-pq-transaction-model.md) (draft, PR #23) leaves to "the PQ-3a bake-off". This is a separate Cargo workspace, so none of these dependencies enter the main lockfile, `cargo deny` run or consensus crates. Testnet planning only. Nothing here is audited, and nothing here claims security against quantum adversaries.
+Research code for the prover choice that [ADR 0010](../../docs/adr/0010-pq-transaction-model.md) leaves to "the PQ-3a bake-off". This is a separate Cargo workspace, so none of these dependencies enter the main lockfile, `cargo deny` run or consensus crates. Testnet planning only. Nothing here is audited, and nothing here claims security against quantum adversaries.
 
 Measured on 10 Dec 2026 against the crates as published on crates.io: Plonky3 0.8.0, Winterfell 0.13.1 and Stwo 2.3.0.
 

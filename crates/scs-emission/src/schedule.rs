@@ -123,7 +123,9 @@ impl Schedule {
         let Some(numerator) = part.get().checked_mul(100_000) else {
             return Err(EmissionError::Overflow);
         };
-        let rounded = numerator + whole.get() / 2;
+        let Some(rounded) = numerator.checked_add(whole.get() / 2) else {
+            return Err(EmissionError::Overflow);
+        };
         u64::try_from(rounded / whole.get()).map_err(|_| EmissionError::Overflow)
     }
 
@@ -272,3 +274,27 @@ impl fmt::Display for EmissionError {
 }
 
 impl std::error::Error for EmissionError {}
+
+#[cfg(test)]
+mod tests {
+    use super::{EmissionError, Schedule};
+    use crate::atomic::Atomic;
+
+    #[test]
+    fn ratio_millis_percent_overflows_instead_of_wrapping() {
+        let part = Atomic::new(u128::MAX / 100_000);
+        let whole = Atomic::new(u128::MAX);
+        assert_eq!(
+            Schedule::ratio_millis_percent(part, whole),
+            Err(EmissionError::Overflow)
+        );
+        assert_eq!(
+            Schedule::ratio_millis_percent(Atomic::new(u128::MAX), Atomic::new(1)),
+            Err(EmissionError::Overflow)
+        );
+        assert_eq!(
+            Schedule::ratio_millis_percent(Atomic::new(1), Atomic::ZERO),
+            Err(EmissionError::DivideByZero)
+        );
+    }
+}

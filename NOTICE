@@ -34,9 +34,35 @@ rand_core (MIT OR Apache-2.0): Copyright (c) 2018-2026 The Rand Project Develope
 getrandom (MIT OR Apache-2.0): Copyright (c) 2018-2026 The rust-random Project
 Developers and Copyright (c) 2014 The Rust Project Developers.
 
+RandomX (BSD-3-Clause), compiled into scs-miner from the source that
+randomx-rs ships:
+  Copyright (c) 2018-2019, tevador <tevador@gmail.com>
+  Copyright (c) 2014-2019, The Monero Project
+  All rights reserved.
+
+randomx-rs (BSD-3-Clause), the Rust bindings scs-miner uses:
+  Copyright (c) 2019, The Tari Project
+
+The full BSD-3-Clause text for both is the LICENSE file in the randomx-rs
+crate and in its RandomX directory, and it must be retained with any
+scs-miner binary.
+
+toml, serde, cmake, cc, bitflags, libc, thiserror, and their dependencies
+(MIT OR Apache-2.0, or MIT): copyright is held by the authors named in each
+crate's licence files.
+
+aserti3-2d test vectors (MIT), in crates/scs-node/tests/data/aserti3-2d:
+  Copyright (c) 2018. The source repository's licence file names no holder.
+  The files are unmodified copies from the Bitcoin Cash Node qa-assets
+  repository. The MIT licence text is the LICENSE file in that directory.
+  They are test data and are not compiled into any crate.
+
+The difficulty rule in scs-node follows the Bitcoin Cash aserti3-2d
+specification, which is dual-licensed CC0 1.0 Universal and GNU
+All-Permissive. No text of that specification is copied.
+
 The BSD-3-Clause licence forbids using the copyright holder's name, or the
 names of contributors, to endorse or promote a derived product. The name
 "Monero" and the names of Monero contributors are not used to endorse SCS Coin.
-No Monero project source is copied into this repository. RandomX is not linked;
-if it is added later, its BSD-3-Clause notice (tevador/RandomX) will be
-retained here. `xmr-btc-swap` and eigenwallet are GPL-3.0 and are not copied.
+No Monero project source is copied into this repository. RandomX is linked
+into scs-miner from the randomx-rs crate, not copied here; its notice is above. `xmr-btc-swap` and eigenwallet are GPL-3.0 and are not copied.

@@ -4,6 +4,7 @@ members = [
     "crates/scs-crypto",
     "crates/scs-emission",
     "crates/scs-ledger",
+    "crates/scs-miner",
     "crates/scs-node",
     "crates/scs-wallet",
 ]
@@ -24,11 +25,8 @@ unsafe_code = "forbid"
 [profile.dev.package."*"]
 opt-level = 2
 
-# The wallet keystore's Argon2id runs tens of MiB through BLAKE2b. Unoptimised
-# that takes seconds per call, so tests that use the real KDF policy would
-# crawl. Optimise just those two crates in dev and test builds.
-[profile.dev.package.argon2]
-opt-level = 3
-
-[profile.dev.package.blake2]
+# RandomX is C++ built by CMake from `randomx-rs`'s build script. Without
+# optimisation its 256 MiB cache takes many seconds to build, which makes
+# `cargo test` slow. This changes no hash.
+[profile.dev.package.randomx-rs]
 opt-level = 3

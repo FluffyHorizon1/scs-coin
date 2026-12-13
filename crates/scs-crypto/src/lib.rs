@@ -31,16 +31,22 @@
 //!
 //! # Range proofs and CLSAG
 //!
-//! ADR 0010 supersedes ADR 0008's planned Bulletproofs+ range proofs, so this
-//! crate has no range-proof module. Amount range and balance are to be
-//! proved inside the shielded-pool STARK. The `u128` limb split in
-//! [`limbs`] stays as integer amount plumbing.
+//! The provisional range proof for an [`Amount`] is one aggregated 64-bit
+//! Bulletproofs+ over both limbs (ADR 0008). [`range_proof::AmountRangeProof`]
+//! is uninhabited until that prover is linked. This crate does not implement
+//! Bulletproofs+ and does not fork `monero-oxide`.
 //!
-//! `monero-clsag` 0.1.0 is MIT and passed the licence allow-list. It is not a
-//! dependency: that release line pulls RUSTSEC-2026-0387 (`crypto-bigint`
-//! 0.5) and RUSTSEC-2026-0620 (`curve25519-dalek` 4.x on x86_64).
-//! [`clsag::ClsagSignature`] is uninhabited until a release clears both
-//! advisories. See that module.
+//! ADR 0010 supersedes that Bulletproofs+ plan. Amount range and balance are
+//! to be proved inside the shielded-pool STARK. The `u128` limb split in
+//! [`limbs`] stays as integer amount plumbing, and the uninhabited
+//! placeholder in [`range_proof`] remains.
+//!
+//! `monero-clsag` and `monero-bulletproofs` 0.1.0 are MIT, and they passed
+//! the licence allow-list. They are not dependencies: that release line pulls
+//! RUSTSEC-2026-0387 (`crypto-bigint` 0.5) and RUSTSEC-2026-0620
+//! (`curve25519-dalek` 4.x on x86_64). [`clsag::ClsagSignature`] and
+//! [`range_proof::BulletproofsPlus`] are uninhabited until a release clears
+//! both advisories. See those modules.
 
 #![forbid(unsafe_code)]
 
@@ -53,6 +59,8 @@ pub mod kdf;
 pub mod key;
 pub mod limbs;
 pub mod pq;
+pub mod range_proof;
+pub mod scalar;
 
 pub use amount::{Amount, ATOMIC_PER_COIN, DECIMALS};
 pub use clsag::{verify as verify_clsag, ClsagError, ClsagSignature};
@@ -60,3 +68,7 @@ pub use hash::{blake2b_512, domain_separated_sha3_256, sha3_256};
 pub use hash_to_point::{hash_to_ristretto, ristretto_from_uniform_bytes};
 pub use key::{PublicKey, SecretKey, Signature};
 pub use limbs::{amounts_balance, limbs_balance, AmountLimbs, LIMB_BASE};
+pub use range_proof::{
+    amount_range_proof, prove_bulletproofs_plus, AmountRangeProof, AmountRangeProofError,
+    BulletproofsPlus, BulletproofsPlusError,
+};

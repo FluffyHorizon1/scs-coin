@@ -4,6 +4,8 @@
 
 This document is the system picture for M1. Decisions are the ADRs. The transaction byte layout is [specs/tx-format.md](specs/tx-format.md). Adversaries are the [threat model](threat-model.md). The source write-up is [TECH-INPUT.md](TECH-INPUT.md) v4, updated where Finnian has since decided the tail rate and a product-payment discount.
 
+**5 Dec 2026.** Holder-initiated view keys, view-only wallets, selective disclosure, and the treasury view key in this picture are history. [ADR 0010](adr/0010-pq-transaction-model.md) superseded them. Diagram labels that say "view", "view-only", or "selective disclosure" are that earlier picture.
+
 Supply is an 18,000,000 emission-curve target: 1,600,000 coins pre-mined at genesis into the SCS treasury, and 16,400,000 coins mined by proof of work, then a tail of 0.3 coins per block ([ADR 0004](adr/0004-emission-target-and-premine.md), [ADR 0005](adr/0005-tail-emission.md)). Amounts use 15 decimal places as `u128` ([ADR 0006](adr/0006-fifteen-decimals-u128.md)). The tail rate is decided. It is not pending. Difficulty parameters other than the era grid, coinbase maturity, and fee steps remain open for [#5](https://github.com/FluffyHorizon1/scs-coin/issues/5). Superseded v3 figures (12 decimal places, `u64` amounts, a hard 18,000,000 cap, no tail) must not be implemented.
 
 Diagrams below are the ones from TECH-INPUT v4. Sentinel PayCheck is marked **proposed** in both.
@@ -15,7 +17,7 @@ Diagrams below are the ones from TECH-INPUT v4. Sentinel PayCheck is marked **pr
 | D1 | From-scratch Rust node and wallet; audited crates for primitives | [ADR 0001](adr/0001-from-scratch-rust.md) |
 | D2 | Conversion between SCS Coin, GBP, XMR, and BTC | [Conversion](conversion.md) |
 | D3 | SCS runs its own exchange; a partner ramp is only a fallback sketch | [Exchange](exchange.md) |
-| D4 | Fully private; disclosure is user- or operator-initiated | [ADR 0002](adr/0002-fully-private.md) |
+| D4 | Fully private. No transparent mode. Holder-initiated disclosure in ADR 0002 is history | [ADR 0002](adr/0002-fully-private.md), superseded in part by [ADR 0010](adr/0010-pq-transaction-model.md) |
 | D5 | No hard peg; soft stabiliser outside consensus | [ADR 0003](adr/0003-no-hard-peg.md), [Stabiliser](treasury-stabiliser.md) |
 | D6 | 18,000,000 emission-curve target; 1,600,000 genesis pre-mine | [ADR 0004](adr/0004-emission-target-and-premine.md) |
 | D7 | Perpetual tail of 0.3 coins per block from block 4,134,241. Supply may pass 18,000,000. | [ADR 0005](adr/0005-tail-emission.md) |
@@ -75,8 +77,8 @@ The diagram's "CLSAG (from monero-oxide)" label is the design-input sketch. The 
 | Transactions | Versioned. Inputs carry a membership proof and a key image. Outputs carry a one-time stealth key, a Pedersen commitment, a view tag, and an encrypted amount. An aggregated Bulletproofs+ range proof sits in the witness. Signatures stay out of the transaction id. | [Transaction spec](specs/tx-format.md). RingCT and Bulletproofs+ as published designs: see [ATTRIBUTION.md](ATTRIBUTION.md). Bulletproofs+: <https://eprint.iacr.org/2020/735>. |
 | Membership | Version 1 is CLSAG over a fixed ring, behind a proof-system field. A later version is FCMP++ over the whole output set (Helios/Selene cycle), switched by hard fork. | FCMP++ paper: <https://github.com/kayabaNerve/fcmp-plus-plus-paper>. Do not ship a dependency on FCMP++ until Monero has activated it and the integration audits are published. |
 | Addresses | Carrot-style: spend and view tiers, view tags, Janus-attack protection. Forward-secrecy claims in the Carrot write-up are to be checked in our own review before we rely on them. | <https://github.com/jeffro256/carrot> |
-| View keys | Full view, incoming-only view, and per-transaction keys for payment proofs. | [ADR 0002](adr/0002-fully-private.md). Moneropedia view-key article: <https://www.getmonero.org/resources/moneropedia/viewkey.html> |
-| Wallet | Rust library and CLI, deterministic seed, view-only wallet, offline cold signing. | Needed by exchange custody. The `monero-wallet` crate is a reference, not code we copy. |
+| View keys | Full view, incoming-only view, and per-transaction keys for payment proofs. History, not the current design (superseded by ADR 0010). | [ADR 0002](adr/0002-fully-private.md). Moneropedia view-key article: <https://www.getmonero.org/resources/moneropedia/viewkey.html> |
+| Wallet | Rust library and CLI, deterministic seed, offline cold signing. The view-only wallet in the earlier picture is history (superseded by ADR 0010). | Needed by exchange custody. The `monero-wallet` crate is a reference, not code we copy. |
 | RPC | JSON-RPC and a typed Rust client. On the testnet, bind to localhost or a private network only. | No public endpoint in this phase. |
 
 Storage is local to a node (LMDB or redb). Chain state is the set of outputs, the set of spent key images, and, once FCMP++ exists, the membership tree. The host filesystem is not a durability story for the exchange ledger; that ledger is specified separately and lives in the exchange's own store.
@@ -146,6 +148,8 @@ What the chain cannot show is how many coins are lost. That is inherent to hidde
 Defence in depth, recorded here so M2 does not skip it: a second verifier or differential tests against the audited crate, fuzzing of proof verification, and a supply monitor that recomputes the schedule. Haven 2024 is the reminder that a single flawed range check can mint coins the privacy rules then hide.
 
 ## 6. Selective disclosure
+
+This section is history (superseded by ADR 0010). [ADR 0010](adr/0010-pq-transaction-model.md) decides there are no view keys and no per-note or selective disclosure. The table below is the 29 Nov text, kept so the earlier design can be read.
 
 Disclosure is scoped to a key the holder already has, or to a proof they generate for one transaction. There is no protocol-wide master key ([ADR 0002](adr/0002-fully-private.md)).
 
