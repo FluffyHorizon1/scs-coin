@@ -23,6 +23,10 @@ impl TreeHasher for TestHash {
         m[33..].copy_from_slice(r);
         scs_crypto::domain_separated_sha3_256(b"test/tree", &m)
     }
+    fn canonicalize(&self, bytes: &[u8; 32]) -> Option<[u8; 32]> {
+        // One encoding: the raw digest. There is no second form to fold.
+        Some(*bytes)
+    }
 }
 
 /// A different hash, to check the journal refuses to mix them.
@@ -40,6 +44,9 @@ impl TreeHasher for OtherHash {
         m[32..].copy_from_slice(r);
         scs_crypto::sha3_256(&m)
     }
+    fn canonicalize(&self, bytes: &[u8; 32]) -> Option<[u8; 32]> {
+        Some(*bytes)
+    }
 }
 
 pub fn params(max_age: Option<u64>, max_reorg_depth: u64) -> LedgerParams {
@@ -51,14 +58,14 @@ pub fn params(max_age: Option<u64>, max_reorg_depth: u64) -> LedgerParams {
 }
 
 pub fn nf(i: u64) -> Nullifier {
-    Nullifier(scs_crypto::domain_separated_sha3_256(
+    Nullifier::from_bytes(scs_crypto::domain_separated_sha3_256(
         b"test/nf",
         &i.to_le_bytes(),
     ))
 }
 
 pub fn cm(i: u64) -> NoteCommitment {
-    NoteCommitment(scs_crypto::domain_separated_sha3_256(
+    NoteCommitment::from_bytes(scs_crypto::domain_separated_sha3_256(
         b"test/cm",
         &i.to_le_bytes(),
     ))

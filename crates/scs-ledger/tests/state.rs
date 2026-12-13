@@ -3,7 +3,7 @@
 mod common;
 
 use common::{cm, delta, nf, params, TestHash};
-use scs_ledger::{AnchorRule, LedgerError, LedgerParams, LedgerState, Root};
+use scs_ledger::{AnchorRule, LedgerError, LedgerParams, LedgerState, Root, TreeHasher};
 
 fn ledger(max_age: Option<u64>, reorg: u64) -> LedgerState<TestHash> {
     LedgerState::new(TestHash, params(max_age, reorg)).expect("params")
@@ -65,7 +65,7 @@ fn anchors_must_be_earlier_roots() {
     let mut l = ledger(None, 10);
     let a0 = genesis(&mut l, 3);
     // A root the tree never had.
-    let bogus = Root([9u8; 32]);
+    let bogus = Root::from_bytes([9u8; 32]);
     assert_eq!(
         l.apply(delta(1, &[1], &[], &[bogus])).unwrap_err(),
         LedgerError::UnknownAnchor(bogus)
@@ -298,4 +298,122 @@ fn randomized_against_a_simple_model() {
         assert_eq!(l.next_height(), model.len() as u64 + 1);
     }
     let _ = cm(0);
+}
+
+/// KoalaBear prime, p = 2^31 − 2^24 + 1. The prototype circuit packs eight
+/// little-endian limbs of this field into 32 bytes. A limb in `p .. 2^32`
+/// is the same field element as `limb - p` and must not be a second nullifier.
+const KOALABEAR_P: u32 = (1 << 31) - (1 << 24) + 1;
+
+#[derive(Clone, Debug)]
+struct LimbHash;
+
+impl scs_ledger::TreeHasher for LimbHash {
+    const ID: &'static [u8] = b"test/koala-limbs";
+    fn empty_leaf(&self) -> [u8; 32] {
+        [0; 32]
+    }
+    fn combine(&self, level: u8, left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        for i in 0..8 {
+            let a = u32::from_le_bytes(left[4 * i..4 * i + 4].try_into().unwrap());
+            let b = u32::from_le_bytes(right[4 * i..4 * i + 4].try_into().unwrap());
+            let mixed = (u64::from(a) + u64::from(b) + u64::from(level)) % u64::from(KOALABEAR_P);
+            let reduced = u32::try_from(mixed).expect("limb is reduced below p");
+            out[4 * i..4 * i + 4].copy_from_slice(&reduced.to_le_bytes());
+        }
+        out
+    }
+    fn canonicalize(&self, bytes: &[u8; 32]) -> Option<[u8; 32]> {
+        let mut out = [0u8; 32];
+        for i in 0..8 {
+            let limb = u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap());
+            let reduced = u32::try_from(u64::from(limb) % u64::from(KOALABEAR_P)).unwrap();
+            out[4 * i..4 * i + 4].copy_from_slice(&reduced.to_le_bytes());
+        }
+        Some(out)
+    }
+}
+
+fn limb_nullifier(first: u32) -> scs_ledger::Nullifier {
+    let mut bytes = [0u8; 32];
+    bytes[..4].copy_from_slice(&first.to_le_bytes());
+    scs_ledger::Nullifier::from_bytes(bytes)
+}
+
+#[test]
+fn a_noncanonical_encoding_cannot_double_spend() {
+    let mut ledger = LedgerState::new(LimbHash, params(None, 10)).expect("params");
+    let canonical = limb_nullifier(1);
+    let alias = limb_nullifier(1 + KOALABEAR_P);
+    assert!(LimbHash.is_canonical(canonical.as_bytes()));
+    assert!(!LimbHash.is_canonical(alias.as_bytes()));
+    assert_eq!(
+        LimbHash.canonicalize(alias.as_bytes()),
+        Some(*canonical.as_bytes())
+    );
+    assert!(!ledger.is_spent(&alias), "the note is not spent yet");
+
+    let err = ledger
+        .apply(scs_ledger::BlockDelta {
+            height: 0,
+            nullifiers: vec![alias],
+            commitments: vec![],
+            anchors: vec![],
+        })
+        .unwrap_err();
+    assert_eq!(err, LedgerError::NonCanonical("nullifier"));
+    assert_eq!(ledger.nullifier_count(), 0);
+    assert_eq!(ledger.next_height(), 0);
+
+    ledger
+        .apply(scs_ledger::BlockDelta {
+            height: 0,
+            nullifiers: vec![canonical],
+            commitments: vec![],
+            anchors: vec![],
+        })
+        .expect("canonical spend");
+    let before = ledger.state_digest();
+    assert!(ledger.is_spent(&canonical));
+    assert!(
+        ledger.is_spent(&alias),
+        "lookup must see the other encoding as the spent nullifier"
+    );
+
+    let err = ledger
+        .apply(scs_ledger::BlockDelta {
+            height: 1,
+            nullifiers: vec![alias],
+            commitments: vec![],
+            anchors: vec![],
+        })
+        .unwrap_err();
+    assert_eq!(err, LedgerError::NonCanonical("nullifier"));
+    assert_eq!(ledger.state_digest(), before);
+    assert_eq!(ledger.nullifier_count(), 1);
+    assert_eq!(ledger.next_height(), 1);
+
+    let bad_note = scs_ledger::NoteCommitment::from_bytes(*alias.as_bytes());
+    let err = ledger
+        .check(&scs_ledger::BlockDelta {
+            height: 1,
+            nullifiers: vec![],
+            commitments: vec![bad_note],
+            anchors: vec![],
+        })
+        .unwrap_err();
+    assert_eq!(err, LedgerError::NonCanonical("commitment"));
+
+    let bad_anchor = Root::from_bytes(*alias.as_bytes());
+    let err = ledger
+        .check(&scs_ledger::BlockDelta {
+            height: 1,
+            nullifiers: vec![],
+            commitments: vec![],
+            anchors: vec![bad_anchor],
+        })
+        .unwrap_err();
+    assert_eq!(err, LedgerError::NonCanonical("anchor"));
+    assert_eq!(ledger.state_digest(), before);
 }

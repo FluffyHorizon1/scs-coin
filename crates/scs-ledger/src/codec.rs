@@ -15,9 +15,9 @@ pub(crate) fn encode_delta(d: &BlockDelta) -> Vec<u8> {
     let n = d.nullifiers.len() + d.commitments.len() + d.anchors.len();
     let mut out = Vec::with_capacity(8 + 12 + 32 * n);
     out.extend_from_slice(&d.height.to_le_bytes());
-    put_list(&mut out, d.nullifiers.iter().map(|x| &x.0));
-    put_list(&mut out, d.commitments.iter().map(|x| &x.0));
-    put_list(&mut out, d.anchors.iter().map(|x| &x.0));
+    put_list(&mut out, d.nullifiers.iter().map(Nullifier::as_bytes));
+    put_list(&mut out, d.commitments.iter().map(NoteCommitment::as_bytes));
+    put_list(&mut out, d.anchors.iter().map(Root::as_bytes));
     out
 }
 
@@ -34,9 +34,13 @@ fn put_list<'a>(out: &mut Vec<u8>, items: impl ExactSizeIterator<Item = &'a [u8;
 pub(crate) fn decode_delta(bytes: &[u8]) -> Option<(BlockDelta, &[u8])> {
     let mut r = Reader(bytes);
     let height = r.u64()?;
-    let nullifiers = r.list()?.into_iter().map(Nullifier).collect();
-    let commitments = r.list()?.into_iter().map(NoteCommitment).collect();
-    let anchors = r.list()?.into_iter().map(Root).collect();
+    let nullifiers = r.list()?.into_iter().map(Nullifier::from_bytes).collect();
+    let commitments = r
+        .list()?
+        .into_iter()
+        .map(NoteCommitment::from_bytes)
+        .collect();
+    let anchors = r.list()?.into_iter().map(Root::from_bytes).collect();
     Some((
         BlockDelta {
             height,
@@ -109,9 +113,16 @@ mod tests {
     fn sample() -> BlockDelta {
         BlockDelta {
             height: 7,
-            nullifiers: vec![Nullifier([1; 32]), Nullifier([2; 32])],
-            commitments: vec![NoteCommitment([3; 32])],
-            anchors: vec![Root([4; 32]), Root([4; 32]), Root([5; 32])],
+            nullifiers: vec![
+                Nullifier::from_bytes([1; 32]),
+                Nullifier::from_bytes([2; 32]),
+            ],
+            commitments: vec![NoteCommitment::from_bytes([3; 32])],
+            anchors: vec![
+                Root::from_bytes([4; 32]),
+                Root::from_bytes([4; 32]),
+                Root::from_bytes([5; 32]),
+            ],
         }
     }
 
