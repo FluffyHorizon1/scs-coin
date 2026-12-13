@@ -51,6 +51,16 @@ toml, serde, cmake, cc, bitflags, libc, thiserror, and their dependencies
 (MIT OR Apache-2.0, or MIT): copyright is held by the authors named in each
 crate's licence files.
 
+aserti3-2d test vectors (MIT), in crates/scs-node/tests/data/aserti3-2d:
+  Copyright (c) 2018. The source repository's licence file names no holder.
+  The files are unmodified copies from the Bitcoin Cash Node qa-assets
+  repository. The MIT licence text is the LICENSE file in that directory.
+  They are test data and are not compiled into any crate.
+
+The difficulty rule in scs-node follows the Bitcoin Cash aserti3-2d
+specification, which is dual-licensed CC0 1.0 Universal and GNU
+All-Permissive. No text of that specification is copied.
+
 The BSD-3-Clause licence forbids using the copyright holder's name, or the
 names of contributors, to endorse or promote a derived product. The name
 "Monero" and the names of Monero contributors are not used to endorse SCS Coin.

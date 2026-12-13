@@ -45,6 +45,7 @@ pub mod hash_to_point;
 pub mod key;
 pub mod limbs;
 pub mod range_proof;
+pub mod scalar;
 
 pub use amount::{Amount, ATOMIC_PER_COIN, DECIMALS};
 pub use clsag::{verify as verify_clsag, ClsagError, ClsagSignature};

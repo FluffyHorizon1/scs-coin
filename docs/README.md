@@ -13,9 +13,9 @@ This directory is the M1 design pack for the private repository. It records arch
 | [In-house exchange](exchange.md) | Custodial CLOB, wallets, signing, and GBP rails. Testnet only. |
 | [Treasury stabiliser](treasury-stabiliser.md) | Soft floor and buybacks from GBP reserves. Not a peg. Testnet only. |
 | [Threat model](threat-model.md) | Assets, adversaries, privacy goals, mitigations, owners, residual risk. |
-| [Transaction format](specs/tx-format.md) | Versioned transactions, proofs, serialisation, non-malleable ids, fees. |
+| [Transaction format](specs/tx-format.md) | Versioned transactions, proofs, serialisation, non-malleable ids, fees. The version-1 coinbase and the ids are implemented in `crates/scs-node`. |
 | [Emission spec](specs/emission.md) | 15-decimal `u128` schedule and the 0.3-coin tail. Reference code is `crates/scs-emission`. |
-| [Consensus parameters](specs/consensus-parameters.md) | 120-second blocks, ASERT, RandomX on the private testnet. |
+| [Consensus parameters](specs/consensus-parameters.md) | 120-second blocks, ASERT, RandomX on the private testnet. The difficulty, timestamp, and supply rules are implemented in `crates/scs-node`. |
 | [Genesis pre-mine](specs/genesis-premine.md) | Testnet public 1,600,000 output. |
 | [Mining setup](mining.md) | `scs-miner` and `scripts/setup-miner.sh` for the private testnet, the job file format, and the mining decisions still open. |
 | [ADRs](adr/README.md) | From-scratch Rust build; fully private; no hard peg; 18M target and 1.6M pre-mine; 0.3-coin tail; 15 decimals and `u128`; 15% product-payment discount (design only, [#13](https://github.com/FluffyHorizon1/scs-coin/issues/13)); provisional two-limb range proofs. |
@@ -42,7 +42,7 @@ Private-testnet consensus parameters are in [consensus-parameters.md](specs/cons
 
 [Issue #7](https://github.com/FluffyHorizon1/scs-coin/issues/7) also names `OPTIONS.md` (Phase 1 design and legal options paper) at `/workspace/scs-coin/OPTIONS.md`. That file was not in the workspace when this pack was written. It is not reconstructed here. The paper contains legal analysis and is desk research, not legal advice.
 
-`research/emission-model.txt` and `research/emission-vectors.txt` are in the repo (#12). `TECH-INPUT.md` still cites files that are not:
+`research/emission-model.txt` and `research/emission-vectors.txt` are in the repo (#12). So are `research/asert_reference.py` and `research/asert-vectors.txt`, the reference and vectors for the difficulty rule. `TECH-INPUT.md` still cites files that are not:
 
 - `research/TECH-INPUT-v3-backup.md`, `research/TECH-INPUT-v2-backup.md`, `research/TECH-INPUT-v1-backup.md`
 - `research/ps26-9.txt`, `research/ps26-11.txt` (local copies named in the design input)

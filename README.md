@@ -11,7 +11,7 @@ The code is a Cargo workspace on the stable toolchain pinned in `rust-toolchain.
 | `crates/scs-crypto` | Wrappers over dalek, RustCrypto, `subtle`, `zeroize`, and the OS CSPRNG. No cryptographic primitives are implemented here. |
 | `crates/scs-emission` | Integer emission schedule and the testnet genesis record. No floating point. |
 | `crates/scs-miner` | `scs-miner`, the testnet mining setup program: hardware check, configuration, RandomX self-test, benchmark, and a job miner. See [docs/mining.md](docs/mining.md). |
-| `crates/scs-node` | Placeholder for the node. No consensus logic. |
+| `crates/scs-node` | Consensus rules that need no private-transaction cryptography: ASERT difficulty, timestamp rules, the running supply check, and the version-1 coinbase transaction (bytes and ids). No block format, proof-of-work hashing, storage, or networking, and no standard or burn transactions. |
 | `crates/scs-wallet` | Placeholder for the wallet. No key logic. |
 | `scripts/setup-miner.sh` | One-step miner setup for Linux and macOS: checks build tools, builds `scs-miner`, writes its configuration, runs the self-test and a benchmark. |
 | `deny.toml` | Licence allow-list, RustSec advisories, bans, and source policy. The advisory ignore list is empty. |
@@ -31,6 +31,12 @@ The reference implementation is `scs-emission`. The tail is 0.3 coins per block,
 
 ```bash
 cargo run -p scs-emission --example emit_vectors > research/emission-vectors.txt
+```
+
+The difficulty rule, the timestamp rules, the supply check, and the version-1 coinbase codec are in `scs-node`. The difficulty rule is checked against the 14,000 test vectors published with the aserti3-2d specification, and against `research/asert-vectors.txt` for the SCS parameters. The coinbase codec is checked against `research/tx-vectors.txt`, from a second implementation in `research/tx_reference.py`. This prints how the rule follows a change in hashrate, with a modelled miner and no hashing:
+
+```bash
+cargo run -p scs-node --example difficulty_sim
 ```
 
 ## Build and test
