@@ -10,8 +10,10 @@ The code is a Cargo workspace on the stable toolchain pinned in `rust-toolchain.
 | --- | --- |
 | `crates/scs-crypto` | Wrappers over dalek, RustCrypto, `subtle`, `zeroize`, and the OS CSPRNG. No cryptographic primitives are implemented here. |
 | `crates/scs-emission` | Integer emission schedule and the testnet genesis record. No floating point. |
+| `crates/scs-miner` | `scs-miner`, the testnet mining setup program: hardware check, configuration, RandomX self-test, benchmark, and a job miner. See [docs/mining.md](docs/mining.md). |
 | `crates/scs-node` | Consensus rules that need no private-transaction cryptography: ASERT difficulty, timestamp rules, the running supply check, and the version-1 coinbase transaction (bytes and ids). No block format, proof-of-work hashing, storage, or networking, and no standard or burn transactions. |
 | `crates/scs-wallet` | Placeholder for the wallet. No key logic. |
+| `scripts/setup-miner.sh` | One-step miner setup for Linux and macOS: checks build tools, builds `scs-miner`, writes its configuration, runs the self-test and a benchmark. |
 | `deny.toml` | Licence allow-list, RustSec advisories, bans, and source policy. The advisory ignore list is empty. |
 | `.gitleaks.toml` | Secret scan. Default rules, plus an allowlist for the testnet placeholder treasury fixture. |
 | `THIRD_PARTY_LICENSES.md` | Dependency licences and the monero-oxide evaluation. |
@@ -39,9 +41,19 @@ cargo run -p scs-node --example difficulty_sim
 
 ## Build and test
 
+`scs-miner` links RandomX, which is C++, so building the workspace needs CMake and a C++ compiler as well as Rust (for example `sudo apt install build-essential cmake`).
+
 ```bash
 cargo test --workspace
 ```
+
+## Mining on the private testnet
+
+```bash
+scripts/setup-miner.sh
+```
+
+That builds `scs-miner`, writes `~/.scs-testnet/scs-miner.toml` for this machine, checks RandomX against its published test vectors, and runs a short benchmark. There is no SCS node or block header yet, so the miner mines job files rather than a live chain. [docs/mining.md](docs/mining.md) has the details and the open decisions.
 
 ## Run the same checks as CI
 
