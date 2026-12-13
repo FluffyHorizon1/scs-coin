@@ -35,7 +35,7 @@ Versions below are the ones resolved in `Cargo.lock`. Each crate's own
 | --- | --- | --- | --- |
 | `randomx-rs` | 1.6.0 (pinned with `=`) | BSD-3-Clause | Tari's Rust bindings over tevador/RandomX, built with CMake from the RandomX source the crate ships. The default RandomX configuration (the one Monero uses): `scs-miner selftest` and the tests check tevador/RandomX's published vectors with the JIT, the interpreter, and the full dataset. Does not check `randomx_create_vm` for NULL; `scs-miner` guards against that (see `docs/mining.md`), which is why the version is pinned exactly. Its cache and dataset are not `Send`, so each miner thread builds its own. RandomX itself has published audits (Trail of Bits, X41 D-Sec, Kudelski, QuarksLab, 2019). No SCS-commissioned audit. |
 | `toml` | 1.2.3 | MIT OR Apache-2.0 | Reads the miner's configuration and job files. Default features off; `parse` and `serde` only. No SCS-commissioned audit. |
-| `serde` | 1.0.229 | MIT OR Apache-2.0 | Derives the file structures. No SCS-commissioned audit. |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | Derives the file structures. No SCS-commissioned audit. |
 
 `randomx-rs` brings `bitflags` 1.3.2, `libc`, and `thiserror` 1.0.69, and at build time `cmake` 0.1.58 and `cc` 1.13.0 (all MIT OR Apache-2.0). `toml` brings `toml_parser`, `toml_datetime`, `serde_spanned`, and `winnow` (MIT OR Apache-2.0, or MIT).
 
