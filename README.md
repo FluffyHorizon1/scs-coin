@@ -8,18 +8,18 @@ The code is a Cargo workspace on the stable toolchain pinned in `rust-toolchain.
 
 | Path | Role |
 | --- | --- |
-| `crates/scs-crypto` | Wrappers over dalek, RustCrypto, `subtle`, `zeroize`, and the OS CSPRNG. No cryptographic primitives are implemented here. |
+| `crates/scs-crypto` | Wrappers over dalek, RustCrypto, Cryspen `libcrux`, `subtle`, `zeroize`, and the OS CSPRNG. No cryptographic primitives are implemented here. `scs_crypto::pq` wraps the post-quantum algorithms ADR 0010 names (ML-KEM-768, ML-DSA-65, SLH-DSA-SHA2-128s), checked against NIST ACVP vectors. |
 | `crates/scs-emission` | Integer emission schedule and the testnet genesis record. No floating point. |
 | `crates/scs-miner` | `scs-miner`, the testnet mining setup program: hardware check, configuration, RandomX self-test, benchmark, and a job miner. See [docs/mining.md](docs/mining.md). |
 | `crates/scs-node` | Consensus rules that need no private-transaction cryptography: ASERT difficulty, timestamp rules, the running supply check, and the version-1 coinbase transaction (bytes and ids). No block format, proof-of-work hashing, storage, or networking, and no standard or burn transactions. |
 | `crates/scs-wallet` | Placeholder for the wallet. No key logic. |
 | `scripts/setup-miner.sh` | One-step miner setup for Linux and macOS: checks build tools, builds `scs-miner`, writes its configuration, runs the self-test and a benchmark. |
 | `deny.toml` | Licence allow-list, RustSec advisories, bans, and source policy. The advisory ignore list is empty. |
-| `.gitleaks.toml` | Secret scan. Default rules, plus an allowlist for the testnet placeholder treasury fixture. |
+| `.gitleaks.toml` | Secret scan. Default rules, plus an allowlist for the testnet placeholder treasury fixture and one for dependency names in `Cargo.lock` that the generic-key rule misreads. |
 | `THIRD_PARTY_LICENSES.md` | Dependency licences and the monero-oxide evaluation. |
 | `SECURITY.md` | Testnet-only security note. |
 
-Amounts in `scs-crypto` are a `u128` newtype with 15 decimal places and checked arithmetic. The provisional range proof splits each amount into two 64-bit limbs ([ADR 0008](docs/adr/0008-two-limb-range-proofs.md)). The prover is not linked.
+Amounts in `scs-crypto` are a `u128` newtype with 15 decimal places and checked arithmetic. Each amount can be split into two 64-bit limbs. That split is integer plumbing. The Bulletproofs+ range proof that [ADR 0008](docs/adr/0008-two-limb-range-proofs.md) planned is superseded by ADR 0010 and is not built.
 
 ## Specs
 
@@ -70,7 +70,7 @@ gitleaks detect --source . --config .gitleaks.toml --redact
 
 `cargo deny check` fails when a dependency's licence cannot be satisfied from the allow-list in `deny.toml` (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-DFS-2016, Unicode-3.0, Zlib, CC0-1.0). GPL, AGPL, and LGPL are not on that list. It also fails if a dependency pulls RUSTSEC-2026-0387 or RUSTSEC-2026-0620. Those advisories are not ignored.
 
-The gitleaks command needs the `gitleaks` binary (CI uses 8.30.1). `.gitleaks.toml` keeps the default rules and allowlists only the testnet placeholder treasury fixture.
+The gitleaks command needs the `gitleaks` binary (CI uses 8.30.1). `.gitleaks.toml` keeps the default rules. It allowlists the testnet placeholder treasury fixture, and pairs of dependency names in `Cargo.lock` for the `generic-api-key` rule only ([docs/supply-chain.md](docs/supply-chain.md)).
 
 ## Documentation
 

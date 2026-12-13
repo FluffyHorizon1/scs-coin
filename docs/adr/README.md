@@ -1,6 +1,6 @@
 # Architecture decision records
 
-Decisions recorded for SCS Coin. ADR 0001–0008 are 29 November 2026. ADR 0010 is 5 December 2026. Sources for 0001–0008 are the Tech Lead design input ([TECH-INPUT.md](../TECH-INPUT.md), v4) and the relayed decisions named there. ADR 0010 records Finnian's decision, relayed by Han. This index is the short form. The records themselves are the text to review.
+Decisions recorded for SCS Coin. ADR 0001–0008 are 29 November 2026. ADR 0010 is 5 December 2026. ADR 0011 is 10 December 2026. Sources for 0001–0008 are the Tech Lead design input ([TECH-INPUT.md](../TECH-INPUT.md), v4) and the relayed decisions named there. ADR 0010 records Finnian's decision, relayed by Han. ADR 0011 records Finnian's prover choice. This index is the short form. The records themselves are the text to review.
 
 The tail rate, the 18,000,000 target, the 1,600,000 pre-mine, and 15-decimal `u128` amounts are decided. Private-testnet consensus parameters are in [consensus-parameters.md](../specs/consensus-parameters.md) (#12). Merge-mining versus a RandomX-family variant stays open for Finnian. These ADRs do not restate superseded v3 figures (12 decimal places, `u64` amounts, a hard cap, no tail).
 
@@ -15,6 +15,7 @@ The tail rate, the 18,000,000 target, the 1,600,000 pre-mine, and 15-decimal `u1
 | [0007](0007-product-payment-discount.md) | 15% discount when paying for SCS products in SCS Coin. Design only. Not live. Backlog: [#13](https://github.com/FluffyHorizon1/scs-coin/issues/13). |
 | [0008](0008-two-limb-range-proofs.md) | Provisional two-limb split of a `u128` amount. The Bulletproofs+ plan is superseded in part by [ADR 0010](0010-pq-transaction-model.md). The limb split remains. |
 | [0010](0010-pq-transaction-model.md) | Post-quantum transaction model. Hash-based STARK shielded pool, private from day one. Not built. Not audited. Finnian, relayed by Han, 5 Dec 2026. Legal Counsel review pending. |
+| [0011](0011-plonky3-prover.md) | Prover: Plonky3 uni-STARK with hiding FRI at 128 proven bits (KoalaBear, degree-5 extension). Testnet parameters. Orchard-style notes and nullifiers. Decided by Finnian, 10 Dec 2026. |
 
 There is no ADR 0009. That number was used on a draft that was not merged and is not a decision of this repository. ADR 0010 is the next record after ADR 0008.
 

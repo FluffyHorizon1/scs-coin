@@ -1,0 +1,24 @@
+[package]
+name = "bakeoff-plonky3"
+description = "PQ-3a bake-off: reduced membership-plus-nullifier AIR on Plonky3 uni-stark with hiding FRI. Research code, testnet only."
+version = "0.0.0"
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+
+[dependencies]
+p3-air = "=0.8.0"
+p3-challenger = "=0.8.0"
+p3-commit = "=0.8.0"
+p3-dft = "=0.8.0"
+p3-field = "=0.8.0"
+p3-fri = "=0.8.0"
+p3-keccak = "=0.8.0"
+p3-koala-bear = "=0.8.0"
+p3-matrix = "=0.8.0"
+p3-merkle-tree = "=0.8.0"
+p3-poseidon2-air = "=0.8.0"
+p3-symmetric = "=0.8.0"
+p3-uni-stark = "=0.8.0"
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+rand = { version = "0.10.1", features = ["std_rng", "sys_rng"] }

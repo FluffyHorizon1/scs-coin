@@ -1,0 +1,18 @@
+[package]
+name = "bakeoff-transfer"
+description = "Prototype 2-in/2-out shielded transfer AIR on Plonky3 uni-stark with hiding FRI (ADR 0011). Research code, testnet only."
+version = "0.0.0"
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+
+[dependencies]
+p3-commit = "=0.8.0"
+p3-fri = "=0.8.0"
+bakeoff-plonky3 = { path = "../plonky3-air" }
+p3-air = "=0.8.0"
+p3-field = "=0.8.0"
+p3-matrix = "=0.8.0"
+p3-uni-stark = "=0.8.0"
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+rand = { version = "0.10.1", features = ["std_rng", "sys_rng"] }

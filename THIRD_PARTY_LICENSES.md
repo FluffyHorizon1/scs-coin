@@ -24,8 +24,13 @@ Versions below are the ones resolved in `Cargo.lock`. Each crate's own
 | `zeroize` | 1.9.2 | MIT OR Apache-2.0 | Secret zeroization. `ed25519-dalek` clears the signing seed on drop through this crate. No SCS-commissioned audit. |
 | `rand_core` | 0.10.1 | MIT OR Apache-2.0 | RNG traits. 0.10 removed `OsRng`. No SCS-commissioned audit. |
 | `getrandom` | 0.4.3 | MIT OR Apache-2.0 | `SysRng` reads the operating-system CSPRNG and implements `rand_core::TryCryptoRng`. Wrapped in `rand_core::UnwrapErr` for key generation. No SCS-commissioned audit. |
+| `libcrux-ml-kem` | 0.0.13 | Apache-2.0 | ML-KEM-768 (FIPS 203) for ADR 0010 note encryption. Cryspen states that the portable and AVX2 code is formally verified with hax and F* (panic freedom, functional correctness, secret independence). SCS has not reviewed that proof. Checked against NIST ACVP vectors. No SCS-commissioned audit. |
+| `libcrux-ml-dsa` | 0.0.13 | Apache-2.0 | ML-DSA-65 (FIPS 204) for ADR 0010 node identity, release signing, and cold-device approval. Cryspen states that field arithmetic, NTT, and serialisation are formally verified; the rest is tested. The crate does not zeroize its signing key, so `scs-crypto` clears it on drop. Checked against NIST ACVP vectors. No SCS-commissioned audit. |
+| `slh-dsa` | 0.2.0 | MIT OR Apache-2.0 | RustCrypto SLH-DSA-SHA2-128s (FIPS 205) for ADR 0010 treasury and recovery keys. The crate's README says it has never been independently audited. Checked against NIST ACVP vectors. No SCS-commissioned audit. |
 
 `fiat-crypto` 0.3.0 (MIT OR Apache-2.0 OR BSD-1-Clause) is a transitive dependency of `curve25519-dalek` 5. The expression is satisfied by MIT or Apache-2.0. It is the formally verified field-arithmetic backend option; this repository does not modify it.
+
+The `libcrux-*` support crates (`libcrux-intrinsics`, `-platform`, `-secrets`, `-sha3`, `-traits`, `-macros`) and `hax-lib` are Apache-2.0 and come from the same Cryspen repository. `libcrux-traits` pulls `rand` 0.10 (MIT OR Apache-2.0).
 
 ## Direct dependencies of `scs-miner`
 
@@ -39,18 +44,24 @@ Versions below are the ones resolved in `Cargo.lock`. Each crate's own
 
 `randomx-rs` brings `bitflags` 1.3.2, `libc`, and `thiserror` 1.0.69, and at build time `cmake` 0.1.58 and `cc` 1.13.0 (all MIT OR Apache-2.0). `toml` brings `toml_parser`, `toml_datetime`, `serde_spanned`, and `winnow` (MIT OR Apache-2.0, or MIT).
 
+## Test data
+
+`crates/scs-crypto/tests/data/acvp/` holds NIST ACVP known-answer vectors for ML-KEM-768, ML-DSA-65 and SLH-DSA-SHA2-128s, from `usnistgov/ACVP-Server` at commit `c719d09ba78c58c8a2083f0967c23fafb2e088bc`. NIST-developed software is not subject to copyright protection in the United States; the NIST notice, the acknowledgement NIST asks for, and the date and nature of the format change are in that directory's `README.md`.
+
 ## Evaluated and not linked
 
 | Crate | Version considered | Licence | Decision |
 | --- | --- | --- | --- |
 | `monero-clsag` | 0.1.0 | MIT | Licence matches the allow-list. Not suitable: it depends on `monero-ed25519` 0.1.0. |
-| `monero-bulletproofs` | 0.1.0 | MIT | Licence matches the allow-list. Bulletproofs+ here proves amounts in `[0, 2^64)` only. Not suitable for the same dependency reasons. |
+| `monero-bulletproofs` | 0.1.0 | MIT | Licence matches the allow-list. No longer planned: ADR 0010 supersedes the Bulletproofs+ range proofs of ADR 0008. |
 | `monero-ed25519` | 0.1.0 | MIT | Requires `crypto-bigint` ^0.5, which is RUSTSEC-2026-0387 (constant-time defects; patched in `crypto-bigint` >= 0.7.6). Also requires `curve25519-dalek` ^4, which on x86_64 is RUSTSEC-2026-0620 (patched in >= 5.1.0). A tree that included these crates failed `cargo deny check advisories`. |
 | `monero-oxide` | 0.1.0 | MIT | Umbrella crate over the same 0.1.0 line, including the two crates above. Not linked. The upstream repository publishes a Cypher Stack audit of the Serai `/networks/monero` tree (PDF dated May 2025, published August 2025). SCS has not reviewed that PDF against crates.io 0.1.0, and the advisory failure is enough to keep the crates out. |
+| `ml-kem` | 0.3.7 | MIT OR Apache-2.0 | RustCrypto ML-KEM. Not linked: its README says it has never been independently audited, and `libcrux-ml-kem` carries a published formal-verification claim. Either would sit behind the same `scs_crypto::pq::ml_kem` API. |
+| `ml-dsa` | 0.1.3 | MIT OR Apache-2.0 | RustCrypto ML-DSA. Not linked, for the same reason as `ml-kem`. |
 | `rust-randomx` | 0.7.6 | MIT | Not used. It marks its VM wrapper `Send + Sync` and hashes through `&self`, so two threads could drive one RandomX VM at once, and it does not check allocations for NULL. `randomx-rs` is used instead. |
 | `xmr-btc-swap`, eigenwallet | — | GPL-3.0 | Design references only. No code is copied. The licence allow-list rejects GPL-3.0. |
 
-CLSAG and 64-bit Bulletproofs+ are typed placeholders in `scs-crypto` until a release clears both advisories. [ADR 0008](docs/adr/0008-two-limb-range-proofs.md) provisionally range-proofs a 15-decimal `u128` as two 64-bit limbs under one aggregated 64-bit Bulletproofs+. `scs-crypto` implements the integer split and the carry-aware balance check only. It does not implement Bulletproofs+, it does not implement a native 128-bit proof, and it does not fork `monero-oxide`.
+CLSAG and 64-bit Bulletproofs+ are typed placeholders in `scs-crypto`. ADR 0010 supersedes [ADR 0008](docs/adr/0008-two-limb-range-proofs.md)'s range proofs; the uninhabited Bulletproofs+ placeholder remains, and the integer limb split and the carry-aware balance check stay. `scs-crypto` does not implement Bulletproofs+, it does not implement a native 128-bit proof, and it does not fork `monero-oxide`.
 
 The `multisig` feature of `monero-clsag` (FROSTLASS) was not enabled during the evaluation. A separate FROSTLASS audit folder exists upstream and was not taken as a dependency.
 
