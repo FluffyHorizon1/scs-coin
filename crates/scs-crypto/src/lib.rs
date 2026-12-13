@@ -55,6 +55,7 @@ pub mod amount;
 pub mod clsag;
 pub mod hash;
 pub mod hash_to_point;
+pub mod kdf;
 pub mod key;
 pub mod limbs;
 pub mod pq;

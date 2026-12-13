@@ -10,9 +10,10 @@ The code is a Cargo workspace on the stable toolchain pinned in `rust-toolchain.
 | --- | --- |
 | `crates/scs-crypto` | Wrappers over dalek, RustCrypto, Cryspen `libcrux`, `subtle`, `zeroize`, and the OS CSPRNG. No cryptographic primitives are implemented here. `scs_crypto::pq` wraps the post-quantum algorithms ADR 0010 names (ML-KEM-768, ML-DSA-65, SLH-DSA-SHA2-128s), checked against NIST ACVP vectors. |
 | `crates/scs-emission` | Integer emission schedule and the testnet genesis record. No floating point. |
+| `crates/scs-ledger` | Shielded-pool ledger state for ADR 0010: nullifier set, append-only note-commitment tree (hash is a parameter, since the in-circuit hash is open), anchors, exact rollback, and a hash-chained crash-safe journal. |
 | `crates/scs-miner` | `scs-miner`, the testnet mining setup program: hardware check, configuration, RandomX self-test, benchmark, and a job miner. See [docs/mining.md](docs/mining.md). |
 | `crates/scs-node` | Consensus rules that need no private-transaction cryptography: ASERT difficulty, timestamp rules, the running supply check, and the version-1 coinbase transaction (bytes and ids). No block format, proof-of-work hashing, storage, or networking, and no standard or burn transactions. |
-| `crates/scs-wallet` | Placeholder for the wallet. No key logic. |
+| `crates/scs-wallet` | Wallet key handling: one 32-byte seed, ML-KEM-768 receive and ML-DSA-65 approval keys derived from it, a passphrase-encrypted keystore (Argon2id at 256 MiB, XChaCha20-Poly1305), owner-only atomic files, and verified backups. No addresses, scanning or transactions yet. |
 | `scripts/setup-miner.sh` | One-step miner setup for Linux and macOS: checks build tools, builds `scs-miner`, writes its configuration, runs the self-test and a benchmark. |
 | `deny.toml` | Licence allow-list, RustSec advisories, bans, and source policy. The advisory ignore list is empty. |
 | `.gitleaks.toml` | Secret scan. Default rules, plus an allowlist for the testnet placeholder treasury fixture and one for dependency names in `Cargo.lock` that the generic-key rule misreads. |
@@ -26,6 +27,8 @@ Amounts in `scs-crypto` are a `u128` newtype with 15 decimal places and checked 
 - [Emission](docs/specs/emission.md) — 15-decimal `u128` schedule, halving, and the tail
 - [Consensus parameters](docs/specs/consensus-parameters.md) — 120-second blocks, ASERT, RandomX on the private testnet, testnet network id
 - [Genesis pre-mine](docs/specs/genesis-premine.md) — testnet-only public 1,600,000 output and the FROST treasury design
+- [Wallet keystore](docs/specs/wallet-keystore.md) — seed derivation, keystore v1 byte format, backup rules
+- [Ledger storage](docs/specs/ledger-storage.md) — ledger rules, rollback, and the journal format
 
 The reference implementation is `scs-emission`. The tail is 0.3 coins per block, decided by Finnian on 29 Nov 2026 at 22:03 GMT. There is no mainnet genesis and no mainnet network id.
 

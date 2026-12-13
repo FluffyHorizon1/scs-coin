@@ -1,11 +1,22 @@
 [package]
 name = "scs-wallet"
-description = "Placeholder for the SCS Coin wallet. No key logic. Testnet only."
+description = "SCS Coin wallet key handling: seed derivation, encrypted keystore, backup. Testnet only."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
+
+[dependencies]
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["zeroize"] }
+getrandom = { version = "0.4", default-features = false }
+scs-crypto = { path = "../scs-crypto", version = "0.0.0" }
+scs-emission = { path = "../scs-emission", version = "0.0.0" }
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+getrandom = { version = "0.4", default-features = false }
 
 [lints]
 workspace = true

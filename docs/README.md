@@ -17,6 +17,8 @@ This directory is the M1 design pack for the private repository. It records arch
 | [Emission spec](specs/emission.md) | 15-decimal `u128` schedule and the 0.3-coin tail. Reference code is `crates/scs-emission`. |
 | [Consensus parameters](specs/consensus-parameters.md) | 120-second blocks, ASERT, RandomX on the private testnet. The difficulty, timestamp, and supply rules are implemented in `crates/scs-node`. |
 | [Genesis pre-mine](specs/genesis-premine.md) | Testnet public 1,600,000 output. |
+| [Wallet keystore](specs/wallet-keystore.md) | Seed derivation, keystore v1 format, backup. Keystore construction and cost decided 10 Dec 2026. |
+| [Ledger storage](specs/ledger-storage.md) | Nullifier set, commitment tree, anchors, rollback, crash-safe journal. |
 | [Mining setup](mining.md) | `scs-miner` and `scripts/setup-miner.sh` for the private testnet, the job file format, and the mining decisions still open. |
 | [ADRs](adr/README.md) | From-scratch Rust build; fully private; no hard peg; 18M target and 1.6M pre-mine; 0.3-coin tail; 15 decimals and `u128`; 15% product-payment discount (design only, [#13](https://github.com/FluffyHorizon1/scs-coin/issues/13)); provisional two-limb range proofs. [ADR 0010](adr/0010-pq-transaction-model.md) is the post-quantum transaction model and supersedes holder-initiated view keys and the treasury view key. [ADR 0011](adr/0011-plonky3-prover.md) records the Plonky3 prover. |
 | [Supply chain](supply-chain.md) | CI controls in force, and the three that are planned but not turned on. |

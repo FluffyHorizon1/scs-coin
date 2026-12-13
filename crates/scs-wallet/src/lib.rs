@@ -1,19 +1,47 @@
-//! Placeholder for the SCS Coin wallet.
+//! SCS Coin wallet key handling.
 //!
-//! Keys and transaction construction live in `scs-crypto` once a transaction
-//! format exists. This crate is private testnet and local development only.
+//! **Private testnet and local development only. Not audited.** There is no
+//! mainnet configuration, and this crate must not hold real funds.
+//!
+//! What is here:
+//!
+//! - [`seed`]: the 32-byte master seed, and derivation of every key from it.
+//! - [`keys`]: the ML-KEM-768 receive keys, ML-DSA-65 approval keys and the
+//!   in-pool spend seed that ADR 0010 names, and a wallet fingerprint.
+//! - [`keystore`]: the seed sealed under a passphrase (Argon2id and
+//!   XChaCha20-Poly1305), with a strict, versioned byte format.
+//! - [`fs`]: atomic, owner-only keystore files.
+//! - [`backup`]: export, verify, restore and passphrase change.
+//!
+//! What is not: addresses, note scanning, note encryption (ADR 0010 leaves
+//! its AEAD, KDF and note format open), transaction building, proving, and
+//! any network or RPC code.
+//!
+//! # Secret handling
+//!
+//! - Every secret lives in a type that zeroizes on drop: the seed, derived
+//!   seeds, the Argon2id key and its working memory, and decrypted payloads.
+//! - No secret type is `Clone`, and every `Debug` impl prints a redacted
+//!   marker.
+//! - Expanded secret keys are rebuilt from the seed when needed and dropped
+//!   after use. Only the 32-byte seed is ever stored, and only encrypted.
+//! - A wrong passphrase and a tampered file give the same error.
+//!
+//! Zeroizing is best effort. It clears the buffers this crate owns. It does
+//! not clear copies the compiler or the operating system made (registers,
+//! moved stack frames, swap, core dumps). Run a wallet with swap encrypted
+//! and core dumps off.
 
 #![forbid(unsafe_code)]
 
-/// Workspace marker for the future wallet crate.
-pub const PLACEHOLDER: &str = "scs-wallet";
+pub mod backup;
+mod error;
+pub mod fs;
+pub mod keys;
+pub mod keystore;
+pub mod seed;
 
-#[cfg(test)]
-mod tests {
-    use super::PLACEHOLDER;
-
-    #[test]
-    fn placeholder_names_the_wallet_crate() {
-        assert_eq!(PLACEHOLDER, "scs-wallet");
-    }
-}
+pub use error::WalletError;
+pub use keys::{Fingerprint, WalletKeys};
+pub use keystore::{KdfParams, Keystore, Passphrase};
+pub use seed::MasterSeed;

@@ -1,0 +1,15 @@
+[package]
+name = "scs-ledger"
+description = "SCS Coin shielded-pool ledger state: nullifier set, note-commitment tree, anchors, and a crash-safe journal. Testnet only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+scs-crypto = { path = "../scs-crypto", version = "0.0.0" }
+scs-emission = { path = "../scs-emission", version = "0.0.0" }
+
+[lints]
+workspace = true
