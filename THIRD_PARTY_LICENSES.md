@@ -18,7 +18,7 @@ Versions below are the ones resolved in `Cargo.lock`. Each crate's own
 | `ed25519-dalek` | 3.0.0 | BSD-3-Clause | Dalek Ed25519 signatures, on `curve25519-dalek` 5.1. No SCS-commissioned audit. |
 | `sha2` | 0.11.2 | MIT OR Apache-2.0 | RustCrypto SHA-512, used by dalek's hash-to-Ristretto. No SCS-commissioned audit. |
 | `sha3` | 0.11.0 | MIT OR Apache-2.0 | RustCrypto SHA3-256 (FIPS 202). No SCS-commissioned audit. |
-| `blake2` | 0.11.0 | MIT OR Apache-2.0 | RustCrypto BLAKE2b-512 (RFC 7693). No SCS-commissioned audit. |
+| `blake2` | 0.11.0 | MIT OR Apache-2.0 | RustCrypto BLAKE2b-256 and BLAKE2b-512 (RFC 7693). No SCS-commissioned audit. |
 | `digest` | 0.11.3 | MIT OR Apache-2.0 | RustCrypto digest trait used by the hashes above. No SCS-commissioned audit. |
 | `subtle` | 2.6.1 | BSD-3-Clause | Constant-time comparison. No SCS-commissioned audit. |
 | `zeroize` | 1.9.2 | MIT OR Apache-2.0 | Secret zeroization. `ed25519-dalek` clears the signing seed on drop through this crate. No SCS-commissioned audit. |
@@ -26,6 +26,18 @@ Versions below are the ones resolved in `Cargo.lock`. Each crate's own
 | `getrandom` | 0.4.3 | MIT OR Apache-2.0 | `SysRng` reads the operating-system CSPRNG and implements `rand_core::TryCryptoRng`. Wrapped in `rand_core::UnwrapErr` for key generation. No SCS-commissioned audit. |
 
 `fiat-crypto` 0.3.0 (MIT OR Apache-2.0 OR BSD-1-Clause) is a transitive dependency of `curve25519-dalek` 5. The expression is satisfied by MIT or Apache-2.0. It is the formally verified field-arithmetic backend option; this repository does not modify it.
+
+## Direct dependencies of `scs-miner`
+
+`scs-miner` is the testnet mining setup program. It is not consensus code.
+
+| Crate | Version | Licence | Review status |
+| --- | --- | --- | --- |
+| `randomx-rs` | 1.6.0 (pinned with `=`) | BSD-3-Clause | Tari's Rust bindings over tevador/RandomX, built with CMake from the RandomX source the crate ships. The default RandomX configuration (the one Monero uses): `scs-miner selftest` and the tests check tevador/RandomX's published vectors with the JIT, the interpreter, and the full dataset. Does not check `randomx_create_vm` for NULL; `scs-miner` guards against that (see `docs/mining.md`), which is why the version is pinned exactly. Its cache and dataset are not `Send`, so each miner thread builds its own. RandomX itself has published audits (Trail of Bits, X41 D-Sec, Kudelski, QuarksLab, 2019). No SCS-commissioned audit. |
+| `toml` | 1.2.3 | MIT OR Apache-2.0 | Reads the miner's configuration and job files. Default features off; `parse` and `serde` only. No SCS-commissioned audit. |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | Derives the file structures. No SCS-commissioned audit. |
+
+`randomx-rs` brings `bitflags` 1.3.2, `libc`, and `thiserror` 1.0.69, and at build time `cmake` 0.1.58 and `cc` 1.13.0 (all MIT OR Apache-2.0). `toml` brings `toml_parser`, `toml_datetime`, `serde_spanned`, and `winnow` (MIT OR Apache-2.0, or MIT).
 
 ## Evaluated and not linked
 
@@ -35,9 +47,18 @@ Versions below are the ones resolved in `Cargo.lock`. Each crate's own
 | `monero-bulletproofs` | 0.1.0 | MIT | Licence matches the allow-list. Bulletproofs+ here proves amounts in `[0, 2^64)` only. Not suitable for the same dependency reasons. |
 | `monero-ed25519` | 0.1.0 | MIT | Requires `crypto-bigint` ^0.5, which is RUSTSEC-2026-0387 (constant-time defects; patched in `crypto-bigint` >= 0.7.6). Also requires `curve25519-dalek` ^4, which on x86_64 is RUSTSEC-2026-0620 (patched in >= 5.1.0). A tree that included these crates failed `cargo deny check advisories`. |
 | `monero-oxide` | 0.1.0 | MIT | Umbrella crate over the same 0.1.0 line, including the two crates above. Not linked. The upstream repository publishes a Cypher Stack audit of the Serai `/networks/monero` tree (PDF dated May 2025, published August 2025). SCS has not reviewed that PDF against crates.io 0.1.0, and the advisory failure is enough to keep the crates out. |
-| RandomX | — | BSD-3-Clause | Not linked. A later milestone that borrows it must retain the tevador/RandomX BSD-3-Clause notice. |
+| `rust-randomx` | 0.7.6 | MIT | Not used. It marks its VM wrapper `Send + Sync` and hashes through `&self`, so two threads could drive one RandomX VM at once, and it does not check allocations for NULL. `randomx-rs` is used instead. |
 | `xmr-btc-swap`, eigenwallet | — | GPL-3.0 | Design references only. No code is copied. The licence allow-list rejects GPL-3.0. |
 
 CLSAG and 64-bit Bulletproofs+ are typed placeholders in `scs-crypto` until a release clears both advisories. [ADR 0008](docs/adr/0008-two-limb-range-proofs.md) provisionally range-proofs a 15-decimal `u128` as two 64-bit limbs under one aggregated 64-bit Bulletproofs+. `scs-crypto` implements the integer split and the carry-aware balance check only. It does not implement Bulletproofs+, it does not implement a native 128-bit proof, and it does not fork `monero-oxide`.
 
 The `multisig` feature of `monero-clsag` (FROSTLASS) was not enabled during the evaluation. A separate FROSTLASS audit folder exists upstream and was not taken as a dependency.
+
+## Specifications and test data
+
+These are not Cargo dependencies, so `cargo deny check` does not see them.
+
+| Item | Licence | Use |
+| --- | --- | --- |
+| aserti3-2d specification, <https://upgradespecs.bitcoincashnode.org/2020-11-15-asert/> | Dual: CC0 1.0 Universal and GNU All-Permissive | `scs-node` implements the difficulty rule from it. No text of the specification is copied. |
+| aserti3-2d test vectors, `run01` to `run12`, from <https://gitlab.com/bitcoin-cash-node/bchn-sw/qa-assets> at commit `e1a6a9d4b0cc701b9fdd57204a4d611af419b3d0` | MIT | Copied unmodified into `crates/scs-node/tests/data/aserti3-2d/` and read by one test file. That repository's `LICENSE` file is beside them. `README.md` in the same directory records the source and the SHA-256 of each file. |
