@@ -32,10 +32,6 @@ Versions below are the ones resolved in `Cargo.lock`. Each crate's own
 
 The `libcrux-*` support crates (`libcrux-intrinsics`, `-platform`, `-secrets`, `-sha3`, `-traits`, `-macros`) and `hax-lib` are Apache-2.0 and come from the same Cryspen repository. `libcrux-traits` pulls `rand` 0.10 (MIT OR Apache-2.0).
 
-## Test data
-
-`crates/scs-crypto/tests/data/acvp/` holds NIST ACVP known-answer vectors for ML-KEM-768, ML-DSA-65 and SLH-DSA-SHA2-128s, from `usnistgov/ACVP-Server` at commit `c719d09ba78c58c8a2083f0967c23fafb2e088bc`. NIST-developed software is not subject to copyright protection in the United States; the NIST notice, the acknowledgement NIST asks for, and the date and nature of the format change are in that directory's `README.md`.
-
 ## Direct dependencies of `scs-miner`
 
 `scs-miner` is the testnet mining setup program. It is not consensus code.
@@ -47,6 +43,10 @@ The `libcrux-*` support crates (`libcrux-intrinsics`, `-platform`, `-secrets`, `
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | Derives the file structures. No SCS-commissioned audit. |
 
 `randomx-rs` brings `bitflags` 1.3.2, `libc`, and `thiserror` 1.0.69, and at build time `cmake` 0.1.58 and `cc` 1.13.0 (all MIT OR Apache-2.0). `toml` brings `toml_parser`, `toml_datetime`, `serde_spanned`, and `winnow` (MIT OR Apache-2.0, or MIT).
+
+## Test data
+
+`crates/scs-crypto/tests/data/acvp/` holds NIST ACVP known-answer vectors for ML-KEM-768, ML-DSA-65 and SLH-DSA-SHA2-128s, from `usnistgov/ACVP-Server` at commit `c719d09ba78c58c8a2083f0967c23fafb2e088bc`. NIST-developed software is not subject to copyright protection in the United States; the NIST notice, the acknowledgement NIST asks for, and the date and nature of the format change are in that directory's `README.md`.
 
 ## Evaluated and not linked
 
@@ -61,7 +61,7 @@ The `libcrux-*` support crates (`libcrux-intrinsics`, `-platform`, `-secrets`, `
 | `rust-randomx` | 0.7.6 | MIT | Not used. It marks its VM wrapper `Send + Sync` and hashes through `&self`, so two threads could drive one RandomX VM at once, and it does not check allocations for NULL. `randomx-rs` is used instead. |
 | `xmr-btc-swap`, eigenwallet | — | GPL-3.0 | Design references only. No code is copied. The licence allow-list rejects GPL-3.0. |
 
-CLSAG is a typed placeholder in `scs-crypto` until a release clears both advisories. The Bulletproofs+ placeholder was removed: ADR 0010 supersedes [ADR 0008](docs/adr/0008-two-limb-range-proofs.md)'s range proofs. `scs-crypto` keeps the integer limb split and the carry-aware balance check only. It does not implement a range proof and does not fork `monero-oxide`.
+CLSAG and 64-bit Bulletproofs+ are typed placeholders in `scs-crypto`. ADR 0010 supersedes [ADR 0008](docs/adr/0008-two-limb-range-proofs.md)'s range proofs; the uninhabited Bulletproofs+ placeholder remains, and the integer limb split and the carry-aware balance check stay. `scs-crypto` does not implement Bulletproofs+, it does not implement a native 128-bit proof, and it does not fork `monero-oxide`.
 
 The `multisig` feature of `monero-clsag` (FROSTLASS) was not enabled during the evaluation. A separate FROSTLASS audit folder exists upstream and was not taken as a dependency.
 

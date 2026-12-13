@@ -117,7 +117,7 @@ Each item below is open. None of them is solved. Recording the gap is not a miti
 4. **Key and address reuse.** Nothing sets a lifetime for the ML-KEM decapsulation key, for addresses, or for the ML-DSA-65 node-identity and release-signing keys. FIPS 205 limits SLH-DSA-SHA2-128s to at most 2^64 signatures per key. This design has not set a count or a rotation rule under that limit. Reuse is not shown to be safe, and it is not forbidden by a written rule.
 5. **ML-KEM decapsulation timing.** Restated from §5.1 so it is not missed. Implicit rejection and the timing of trial decapsulation of every output are unmeasured. No constant-time requirement is adopted.
 6. **Quantum-vulnerable parts that remain.** The design aim does not remove them, and this list does not claim they are gone.
-   - `scs-crypto` still depends on `curve25519-dalek` and `ed25519-dalek`. The `BulletproofsPlus` placeholder (`range_proof.rs`) has been removed, as ADR 0010 asked.
+   - `scs-crypto` still depends on `curve25519-dalek` and `ed25519-dalek`. `range_proof.rs` still holds the uninhabited `BulletproofsPlus` placeholder.
    - The 29 Nov architecture, transaction notes, and TECH-INPUT still describe Pedersen commitments, CLSAG, Carrot addressing, and Ed25519. ADR 0010 is the later transaction-model decision. Those earlier descriptions have not been deleted, and the replacement is not built.
    - Peer identity, wallet storage, RPC, and release tooling are not specified as ML-DSA-65 or as any other parameter. Naming ML-DSA-65 in ADR 0010 is not an implementation.
    - Exchange notes for BTC and XMR custody still use those chains' classical keys. That is a property of those chains. It is not an SCS replacement, and it is not analysed here.

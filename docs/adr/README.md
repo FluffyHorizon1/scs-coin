@@ -1,6 +1,6 @@
 # Architecture decision records
 
-Decisions recorded for SCS Coin. ADR 0001–0008 are 29 November 2026. ADR 0010 is 5 December 2026. Sources for 0001–0008 are the Tech Lead design input ([TECH-INPUT.md](../TECH-INPUT.md), v4) and the relayed decisions named there. ADR 0010 records Finnian's decision, relayed by Han. This index is the short form. The records themselves are the text to review.
+Decisions recorded for SCS Coin. ADR 0001–0008 are 29 November 2026. ADR 0010 is 5 December 2026. ADR 0011 is 10 December 2026. Sources for 0001–0008 are the Tech Lead design input ([TECH-INPUT.md](../TECH-INPUT.md), v4) and the relayed decisions named there. ADR 0010 records Finnian's decision, relayed by Han. ADR 0011 records Finnian's prover choice. This index is the short form. The records themselves are the text to review.
 
 The tail rate, the 18,000,000 target, the 1,600,000 pre-mine, and 15-decimal `u128` amounts are decided. Private-testnet consensus parameters are in [consensus-parameters.md](../specs/consensus-parameters.md) (#12). Merge-mining versus a RandomX-family variant stays open for Finnian. These ADRs do not restate superseded v3 figures (12 decimal places, `u64` amounts, a hard cap, no tail).
 
