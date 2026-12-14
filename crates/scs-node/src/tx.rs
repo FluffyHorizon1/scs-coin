@@ -1,5 +1,12 @@
 //! Version-1 transactions: the coinbase codec and the transaction ids.
 //!
+//! This version-1 coinbase is the Pedersen commitment and one-time stealth
+//! key in `docs/specs/tx-format.md`. ADR 0010
+//! (`docs/adr/0010-pq-transaction-model.md`) replaces that design at the
+//! PQ-4 testnet genesis reset: coinbase notes enter the shielded pool as
+//! hash commitments, with the value visible on entry. The replacement is
+//! not built. Not audited. This module still implements the version-1 codec.
+//!
 //! `docs/specs/tx-format.md` defines the format. This module decodes and
 //! encodes the one transaction type a node can check without
 //! private-transaction cryptography: the coinbase (§9). Decoding and then
@@ -29,13 +36,9 @@
 //!
 //! What it leaves to other code:
 //!
-//! - Standard and burn transactions are refused with
-//!   [`TxError::Unsupported`]. A standard transaction needs CLSAG and
-//!   range-proof verification, and a burn needs CLSAG and the burn tag's
-//!   hash-to-point (§10). The CLSAG and Bulletproofs+ crates are not
-//!   dependencies while their releases pull RUSTSEC-2026-0387 and
-//!   RUSTSEC-2026-0620, so a node has to refuse both types for now in any
-//!   case.
+//! - Standard and burn transactions are refused with `TxError::Unsupported`.
+//!   Their version-1 design (CLSAG, Bulletproofs+) is superseded by ADR 0010
+//!   and will not be built.
 //! - Points are kept as bytes and not decoded: §16 still lists the group
 //!   encoding as open. Checking that `commitment` is
 //!   `blinding·G + public_amount·H` needs the generator `H`, which this

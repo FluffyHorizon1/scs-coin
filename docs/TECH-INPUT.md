@@ -36,7 +36,7 @@ Companion Page (same content, with diagrams): see the "SCS Coin Phase 1 technica
 
 | Topic | Recommendation | Confidence |
 |---|---|---|
-| Codebase | From-scratch Rust node and wallet, reusing audited Rust crates (curve25519-dalek, monero-oxide primitives where licence and audit allow) and Monero's **published designs** (CLSAG, Bulletproofs+, Carrot addressing, FCMP++ when stable). No new cryptographic primitives. | Medium-high |
+| Codebase | From-scratch Rust node and wallet, reusing audited Rust crates (audit scope to be confirmed; no SCS-commissioned audit) (curve25519-dalek, monero-oxide primitives where licence and audit allow) and Monero's **published designs** (CLSAG, Bulletproofs+, Carrot addressing, FCMP++ when stable). No new cryptographic primitives. | Medium-high |
 | Spend privacy | Phase 1 prototype: CLSAG-style rings (well-studied) behind a versioned proof interface; plan migration to full-chain membership proofs (FCMP++) once Monero's integration audits complete. FCMP++ has **no mainnet date** as of late Nov 2026. | Medium |
 | Swap support | Design the SCS chain to be "swap-ready": 2-of-2 key aggregation on its spend key, adaptor-signature support, non-malleable txids, and a narrow timelock/refund feature. That lets SCS act as the **scripted side** in SCS↔XMR swaps and either side in SCS↔BTC swaps. | Medium (research needed on adaptor sigs over the chosen spend proof) |
 | Stable value | **Decided (D5): no hard peg.** Floating, fully private coin with a soft treasury stabiliser run through the exchange (§7A). No oracle or peg logic in consensus. | High |
@@ -57,7 +57,7 @@ Per the relayed direction, the base case is a **new build**. For the record, the
   - *Confidential Assets* research (Poelstra et al., "Confidential Assets", 2017, used in Elements/Liquid): hidden asset tags + surjection proofs; academically sound, but combining with Monero-style rings/FCMP is non-trivial and unaudited in that combination.
   - *Hybrid*: Rust node from scratch, but reuse `monero-oxide` crates for primitives (CLSAG, Bulletproofs+, address encoding) rather than reimplementing them. **This is what "from scratch" should mean in practice.**
 
-**Recommendation**: new Rust node/wallet; reuse audited Rust crates for every primitive; no in-house reimplementation of curve arithmetic, range proofs, ring signatures or hash-to-curve.
+**Recommendation**: new Rust node/wallet; reuse audited Rust crates (audit scope to be confirmed; no SCS-commissioned audit) for every primitive; no in-house reimplementation of curve arithmetic, range proofs, ring signatures or hash-to-curve.
 
 ---
 
@@ -140,7 +140,7 @@ Monetary design: D5 (no hard peg, PoW, 957-day halvings), D6 (18M emission-curve
 | Emission check | **Per-block emission check replaces the hard-cap check**: every block's coinbase must equal exactly `reward(h) + fees`. The node also keeps a running `issued = pre-mine + Σ subsidies` and asserts it equals the closed-form schedule for that height. | With a tail there is no fixed cap to compare against; the schedule itself is the invariant. |
 | Coinbase | Amount **public** (cleartext), output to a one-time stealth key, spendable after a maturity window (Monero uses 60 blocks; proposal: same) | Public coinbase amounts make total emission auditable (§2A.5). |
 | Difficulty | **ASERT** (absolutely scheduled exponential rise targets, as Bitcoin Cash `aserti3-2d`), LWMA as fallback | Per-block, stateless, resistant to oscillation and hashrate-switching games that hurt small chains. Monero's 720-block windowed algorithm reacts slowly to sudden hashrate swings. Needs strict timestamp rules: median-time-past and a future-time limit. |
-| Mining algorithm | **RandomX-family** CPU PoW; decision on merge-mining before any public phase (§2A.3) | CPU-friendly, audited, BSD-3. On the private testnet the algorithm barely matters; use RandomX with testnet keys. |
+| Mining algorithm | **RandomX-family** CPU PoW; decision on merge-mining before any public phase (§2A.3) | CPU-friendly, audited (audit scope to be confirmed; no SCS-commissioned audit), BSD-3. On the private testnet the algorithm barely matters; use RandomX with testnet keys. |
 
 ### 2A.2 Emission schedule
 
@@ -234,12 +234,12 @@ At 15 decimals a 64-bit amount holds at most 18,446.74 coins, so the standard 64
 | Option | How | Proof size (BP+, 2 outputs / 16 outputs) | Verification | Risk |
 |---|---|---|---|---|
 | A. Keep 64-bit proofs, cap each output below 2⁶⁴ atomic | Consensus rule: per-output amount < 18,446.74 coins; large values split across outputs | 640 B / 832 B (unchanged) | Unchanged | Treasury and exchange need many outputs per move (≈ 87 outputs for 1.6M); larger txs, more fee, odd tx shapes that fingerprint the treasury |
-| B. Native 128-bit Bulletproofs+ (`n = 128`) | Generalise the prover/verifier to 128-bit ranges | 704 B / 896 B (+64 B) | Roughly 2× the range-proof multi-exponentiation work (estimate; benchmark needed) | Needs new or modified BP+ code: audited Monero/`monero-oxide` BP+ is 64-bit; dalek's `bulletproofs` crate is original Bulletproofs and supports up to 64 bits. New code = new audit |
-| C. **Two 64-bit limbs per amount (recommended)** | Amount `v = v_lo + 2⁶⁴·v_hi`; commit `C = C_lo + 2⁶⁴·C_hi` (blinding `r = r_lo + 2⁶⁴·r_hi`); prove both limbs in one aggregated 64-bit BP+ | Same as B: 704 B / 896 B (aggregation of 2m 64-bit values = one 128m-bit proof) | Same as B (≈ 2×) | Reuses the audited 64-bit BP+ unchanged; only the limb-combination check is new, which is small and easy to review |
+| B. Native 128-bit Bulletproofs+ (`n = 128`) | Generalise the prover/verifier to 128-bit ranges | 704 B / 896 B (+64 B) | Roughly 2× the range-proof multi-exponentiation work (estimate; benchmark needed) | Needs new or modified BP+ code: audited Monero/`monero-oxide` BP+ (audit scope to be confirmed; no SCS-commissioned audit) is 64-bit; dalek's `bulletproofs` crate is original Bulletproofs and supports up to 64 bits. New code = new audit |
+| C. **Two 64-bit limbs per amount (recommended)** | Amount `v = v_lo + 2⁶⁴·v_hi`; commit `C = C_lo + 2⁶⁴·C_hi` (blinding `r = r_lo + 2⁶⁴·r_hi`); prove both limbs in one aggregated 64-bit BP+ | Same as B: 704 B / 896 B (aggregation of 2m 64-bit values = one 128m-bit proof) | Same as B (≈ 2×) | Reuses the audited 64-bit BP+ unchanged (audit scope to be confirmed; no SCS-commissioned audit); only the limb-combination check is new, which is small and easy to review |
 
 Proof sizes use the BP+ formula of 2⌈log₂(n·m)⌉ + 3 group elements plus 3 scalars at 32 bytes each (Chung et al., https://eprint.iacr.org/2020/735); verification costs are estimates to confirm by benchmark in M2.
 
-**Recommendation: option C.** It gives a full 128-bit range, keeps the audited 64-bit prover, and costs about 64 extra bytes per transaction plus roughly double range-proof verification time (mitigated by batch verification). Also cap outputs per tx (16, as Monero) so commitment sums can't wrap.
+**Recommendation: option C.** It gives a full 128-bit range, keeps the audited 64-bit prover (audit scope to be confirmed; no SCS-commissioned audit), and costs about 64 extra bytes per transaction plus roughly double range-proof verification time (mitigated by batch verification). Also cap outputs per tx (16, as Monero) so commitment sums can't wrap.
 
 ---
 
@@ -419,7 +419,7 @@ flowchart TB
 - **Tiering**: hot (automated withdrawals, strict caps), warm (policy-gated, multi-approver top-ups of hot), cold (offline, multi-person ceremony). Percentages and caps are a policy decision for SCS; no figures proposed.
 - **BTC**: native multisig via descriptors/miniscript (BDK / rust-bitcoin, well-reviewed) for warm/cold; Taproot FROST threshold signing possible later.
 - **Zero-trust key management** for all warm/cold and treasury keys: see §7B (D9).
-- **SCS / XMR**: Monero-style multisig is less mature (FCMP++ stressnet lists multisig as not functional yet), so prefer: cold = offline air-gapped signer with view-only online wallet (cold-signing workflow); hot/warm = HSM-held or MPC keys. For SCS we control the format, so plan FROST (RFC 9591, https://www.rfc-editor.org/rfc/rfc9591) over ed25519 using an audited implementation (e.g. ZF FROST — verify audit status before use).
+- **SCS / XMR**: Monero-style multisig is less mature (FCMP++ stressnet lists multisig as not functional yet), so prefer: cold = offline air-gapped signer with view-only online wallet (cold-signing workflow); hot/warm = HSM-held or MPC keys. For SCS we control the format, so plan FROST (RFC 9591, https://www.rfc-editor.org/rfc/rfc9591) over ed25519 using an audited implementation (audit scope to be confirmed; no SCS-commissioned audit; e.g. ZF FROST).
 - **HSM**: FIPS 140-3 validated HSMs (PKCS#11) for hot/warm policy keys; note many HSMs do not natively support Monero-style key derivation → MPC or offline signer for SCS/XMR.
 - **Withdrawal controls**: per-user and global velocity limits, address allow-listing with cool-down, 4-eyes approval above thresholds, automatic circuit breakers on reconciliation mismatch.
 - **Proof of reserves**: private reserve proofs (§4) to auditors; avoid public address disclosure that would de-anonymise exchange flows.
@@ -519,7 +519,7 @@ An issuer-run price floor and buybacks of the issuer's own coin, on the issuer's
 
 | Principle | Design |
 |---|---|
-| No single trusted holder | Keys never exist whole anywhere. SCS/XMR-style ed25519 keys use **FROST** threshold signing (RFC 9591) with distributed key generation; BTC uses Taproot FROST or descriptor multisig (BDK/rust-bitcoin). Library: an audited FROST implementation (e.g. ZF FROST `frost-ed25519` / `frost-secp256k1`; confirm audit scope before use). No in-house threshold crypto. |
+| No single trusted holder | Keys never exist whole anywhere. SCS/XMR-style ed25519 keys use **FROST** threshold signing (RFC 9591) with distributed key generation; BTC uses Taproot FROST or descriptor multisig (BDK/rust-bitcoin). Library: an audited FROST implementation (audit scope to be confirmed; no SCS-commissioned audit; e.g. ZF FROST `frost-ed25519` / `frost-secp256k1`). No in-house threshold crypto. |
 | Per-request authorisation | Every spend is a signed **spend request** (amount, destination, purpose, ticket id, expiry). A **policy engine** checks it against rules (limits, allow-listed destinations, time windows, velocity, required approvers) before any signer is contacted. Approvals are per request, never standing. |
 | Independent re-verification | Each signer node runs its own copy of the policy check and verifies the approvals' signatures itself before producing a share, so a compromised coordinator can't push an unapproved tx. |
 | Hardware-backed keys | Each share sealed in an HSM or secure enclave (FIPS 140-3 validated where possible); for ed25519 FROST shares that HSMs can't compute natively, use enclave-isolated signers or HSM-wrapped share storage with in-enclave signing. Approver keys on hardware tokens. |
@@ -552,7 +552,7 @@ Open decisions for Finnian: threshold (e.g. 3-of-5 for treasury, lower for hot),
 | Milestone | Deliverable | Gate |
 |---|---|---|
 | M0 (now) | This design pack; decisions from Finnian (§10). | Finnian sign-off. |
-| M1 (approved via Mort; repo `FluffyHorizon1/scs-coin` created by Mort) | Rust workspace + CI with `cargo-deny`; crypto wrapper crate around audited libs; tx format spec; emission + genesis spec with reference implementation and test vectors matching `research/emission-model.txt`; test vectors from Monero/monero-oxide. | Code review via open PRs; licence check. |
+| M1 (approved via Mort; repo `FluffyHorizon1/scs-coin` created by Mort) | Rust workspace + CI with `cargo-deny`; crypto wrapper crate around audited libs (audit scope to be confirmed; no SCS-commissioned audit); tx format spec; emission + genesis spec with reference implementation and test vectors matching `research/emission-model.txt`; test vectors from Monero/monero-oxide. | Code review via open PRs; licence check. |
 | M2 | Single-node devnet: block production (PoA or trivial PoW), CLSAG + Bulletproofs+ validation, wallet send/receive, view keys. | Property tests, fuzzing of validation, supply-invariant tests. |
 | M3 | Multi-node private testnet (local/VPN only): P2P, Dandelion++, Tor transport, RPC (localhost). | Adversarial tests: invalid blocks, double spends, malformed proofs. |
 | M4 | Swap-ready features: swap-output type, timelocks, non-malleable txid; SCS↔BTC regtest swap. | External cryptography review of swap design. |

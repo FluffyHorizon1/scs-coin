@@ -68,7 +68,7 @@ Open, and left open in the code:
 
 The same zero-trust pattern is what v4 applies to the stabiliser account and to exchange warm and cold wallets. Those wallets are not created here.
 
-SCS can later share the treasury view key with auditors and publish balance reports (superseded by ADR 0010). That is an operational disclosure of SCS's own wallet. It is not a protocol field, and this crate does not carry a view key. [ADR 0010](../adr/0010-pq-transaction-model.md) decides there is no treasury view key. Later movements cannot be proven from the chain. Off-chain attestation is open for Finnian.
+An earlier note said SCS could later share a treasury view key with auditors and publish balance reports. That note is superseded history. [ADR 0010](../adr/0010-pq-transaction-model.md) decides there is no treasury view key. It is not a protocol field, and this crate does not carry a view key. Later movements cannot be proven from the chain. Off-chain attestation is open for Finnian.
 
 ## Concentration
 

@@ -73,7 +73,7 @@ At most **16** outputs per transaction. That cap is Monero's published cap, adop
 
 Integers are little-endian. `u128` is 16 bytes. Points and key images are 32 bytes. A list is a `u32` count followed by that many elements. The count must match, and it must sit under the maximum in this spec. There is no padding. A parser that stops early or leaves bytes over is looking at an invalid transaction.
 
-Canonicality is consensus. A non-canonical encoding of the same logical transaction is a different byte string and is invalid even if a proof would have passed. In particular: ring indexes strictly increase; `extra` tags are sorted ascending and unique; discriminants are only the listed values; scalar material inside proof blobs must pass the audited crate's canonical-scalar check.
+Canonicality is consensus. A non-canonical encoding of the same logical transaction is a different byte string and is invalid even if a proof would have passed. In particular: ring indexes strictly increase; `extra` tags are sorted ascending and unique; discriminants are only the listed values; scalar material inside proof blobs must pass the audited crate's canonical-scalar check (audit scope to be confirmed; no SCS-commissioned audit).
 
 ```text
 tx        = version || tx_type || prefix || witness
@@ -151,7 +151,7 @@ input = input_type:u8=3 || height:u64
 
 ## 7. Membership proofs
 
-Version 1 uses CLSAG (Concise Linkable Spontaneous Anonymous Group signatures), the published successor to MLSAG used for Monero RingCT. Credit and the BSD-3 notice: [ATTRIBUTION.md](../ATTRIBUTION.md). The implementation is the audited crate wrapped by #2, not an SCS rewrite.
+Version 1 uses CLSAG (Concise Linkable Spontaneous Anonymous Group signatures), the published successor to MLSAG used for Monero RingCT. Credit and the BSD-3 notice: [ATTRIBUTION.md](../ATTRIBUTION.md). The implementation is the audited crate (audit scope to be confirmed; no SCS-commissioned audit) wrapped by #2, not an SCS rewrite.
 
 What one CLSAG signature must show, for the ring in the matching input:
 
@@ -207,17 +207,17 @@ range_proof_len  = u32
 range_proof_blob = bytes[range_proof_len]
 ```
 
-The blob is the canonical aggregated Bulletproofs+ encoding from the audited crate (paper: Chung, Han, Kim, Seo, <https://eprint.iacr.org/2020/735>). Verification cost and size formulas in the design input are estimates for #4/#5 and M2 to benchmark. They are not consensus constants.
+The blob is the canonical aggregated Bulletproofs+ encoding from the audited crate (audit scope to be confirmed; no SCS-commissioned audit) (paper: Chung, Han, Kim, Seo, <https://eprint.iacr.org/2020/735>). Verification cost and size formulas in the design input are estimates for #4/#5 and M2 to benchmark. They are not consensus constants.
 
 ### 8.3 Open question: 15 decimal places do not fit a 64-bit range
 
-A 64-bit Bulletproofs+ proves `v ∈ [0, 2^64)`. At 15 decimal places, `2^64 - 1` atomic units is only about **18,446.74 coins**. The genesis treasury output is 1,600,000 coins. An exchange cold-wallet sweep of that output cannot be a single 64-bit range. Monero's published proofs and the `monero-oxide` proofs this project intends to wrap are 64-bit. dalek's original Bulletproofs crate, as recorded in the design input, is also limited to 64-bit ranges. So "use the audited 64-bit prover unchanged, on the raw `u128`" does not work.
+A 64-bit Bulletproofs+ proves `v ∈ [0, 2^64)`. At 15 decimal places, `2^64 - 1` atomic units is only about **18,446.74 coins**. The genesis treasury output is 1,600,000 coins. An exchange cold-wallet sweep of that output cannot be a single 64-bit range. Monero's published proofs and the `monero-oxide` proofs this project intends to wrap are 64-bit. dalek's original Bulletproofs crate, as recorded in the design input, is also limited to 64-bit ranges. So "use the audited 64-bit (audit scope to be confirmed; no SCS-commissioned audit) prover unchanged, on the raw `u128`" does not work.
 
 | Kind | `range_proof_kind` | How | What it costs | Risk |
 |---|---|---|---|---|
-| A. Cap outputs | 1 | Consensus rule: each confidential output is `< 2^64` atomic units. Large values split across outputs. Proofs stay the audited 64-bit aggregate. | Proof size unchanged from a 64-bit aggregate. The 1,600,000 treasury needs on the order of ninety outputs, which **exceeds the 16-output cap**. So a treasury move would be many transactions, with a distinctive shape. | Fingerprints the treasury. Fights the output cap. |
-| B. Native 128-bit | 2 | Generalise the prover and verifier to `n = 128`. | Larger proof and roughly twice the multi-exponentiation (design-input estimate; benchmark in M2). | New proof code. The audited Monero and `monero-oxide` provers are 64-bit. New code is a new audit, which [ADR 0001](../adr/0001-from-scratch-rust.md) forbids us to skip. |
-| C. Two limbs | 3 | `v = v_lo + 2^64 · v_hi`, commit `C = C_lo + 2^64 · C_hi`, blinding split the same way, and prove both limbs with one aggregated **64-bit** Bulletproofs+. | Same size class as B. The limb-combination check is a small extra equation. | Reuses the audited 64-bit prover. The new code is the combination check, which still needs review, but it is not a new range proof. **Provisionally accepted in [ADR 0008](../adr/0008-two-limb-range-proofs.md) (CTO, 29 Nov 2026), flagged for external audit.** |
+| A. Cap outputs | 1 | Consensus rule: each confidential output is `< 2^64` atomic units. Large values split across outputs. Proofs stay the audited 64-bit (audit scope to be confirmed; no SCS-commissioned audit) aggregate. | Proof size unchanged from a 64-bit aggregate. The 1,600,000 treasury needs on the order of ninety outputs, which **exceeds the 16-output cap**. So a treasury move would be many transactions, with a distinctive shape. | Fingerprints the treasury. Fights the output cap. |
+| B. Native 128-bit | 2 | Generalise the prover and verifier to `n = 128`. | Larger proof and roughly twice the multi-exponentiation (design-input estimate; benchmark in M2). | New proof code. The audited Monero and `monero-oxide` provers (audit scope to be confirmed; no SCS-commissioned audit) are 64-bit. New code is a new audit, which [ADR 0001](../adr/0001-from-scratch-rust.md) forbids us to skip. |
+| C. Two limbs | 3 | `v = v_lo + 2^64 · v_hi`, commit `C = C_lo + 2^64 · C_hi`, blinding split the same way, and prove both limbs with one aggregated **64-bit** Bulletproofs+. | Same size class as B. The limb-combination check is a small extra equation. | Reuses the audited 64-bit (audit scope to be confirmed; no SCS-commissioned audit) prover. The new code is the combination check, which still needs review, but it is not a new range proof. **Provisionally accepted in [ADR 0008](../adr/0008-two-limb-range-proofs.md) (CTO, 29 Nov 2026), flagged for external audit.** |
 
 Kind **3** is the provisional rule. A node must still refuse a confidential output until an advisory-clean 64-bit prover is linked and the limb-combination check is in the verifier. That follow-up is [#15](https://github.com/FluffyHorizon1/scs-coin/issues/15). `scs-crypto` has the integer split only. Shipping kind 1 because it is the only crate on hand would make the genesis output unspendable as a single output and would hide that fact behind a wallet workaround. Kind 2, and kind 3's prover, must not be implemented by rewriting the prover in SCS code.
 
@@ -271,7 +271,7 @@ BLAKE2b-256 is unkeyed, 32-byte digest, RFC 7693. It is a standard hash, not a n
 Consequences:
 
 - The spend signature's message is `txid`. A third party who changes the prefix invalidates the signature.
-- A third party who changes the witness either fails verification or, if a second valid witness existed, still leaves `txid` the same. Canonical scalar checks from the audited crate are required so a malleable second witness is rejected where the scheme allows one.
+- A third party who changes the witness either fails verification or, if a second valid witness existed, still leaves `txid` the same. Canonical scalar checks from the audited crate (audit scope to be confirmed; no SCS-commissioned audit) are required so a malleable second witness is rejected where the scheme allows one.
 - Pre-signed refunds **must** reference `txid`, never `witness_id`.
 - The block's commitment to a transaction binds both, so a witness cannot be swapped after inclusion while the header still checks out. The leaf is `BLAKE2b-256( utf8("scs-coin/leaf/v1") || 0x00 || txid || witness_id )`. The rest of the block header and the Merkle construction are #5. This spec only requires that whatever #5 defines, the leaf preimage includes both ids. Flag that dependency; do not invent the header here.
 

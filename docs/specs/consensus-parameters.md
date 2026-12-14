@@ -129,18 +129,22 @@ Private-testnet proof of work is **RandomX** (RandomX, BSD-3). The key-mode stri
 
 Trivial difficulty (the easiest target above) is acceptable on the private testnet while block production is still being iterated. Merge-mining with Monero, and a RandomX parameter variant, are open choices for any later public phase. This testnet spec does not select either one.
 
-`scs-node` computes the target a block has to meet and stops there. RandomX is not linked. The block header the hash is computed over, and how the 32-byte hash is read as a number and compared with the target, are not specified.
+`scs-node` computes the target a block has to meet and stops there. It does not link RandomX. `scs-miner` links RandomX, unmodified, through `randomx-rs` 1.6.0. The block header the hash is computed over, and how the 32-byte hash is read as a number and compared with the target, are not specified.
 
 ## Coinbase
 
+The bullets below are the version-1 coinbase: a public amount, a one-time stealth key, and a Pedersen commitment. `scs-node` implements that codec.
+
+[ADR 0010](../adr/0010-pq-transaction-model.md) replaces this design at the PQ-4 testnet genesis reset. Coinbase and genesis notes then enter the shielded pool as hash commitments, with the value visible on entry. **Not built. Not audited.**
+
 - The coinbase amount is public cleartext, so issuance is auditable from the chain.
-- A non-genesis coinbase output pays a one-time stealth key.
+- A non-genesis coinbase output pays a one-time stealth key and carries a Pedersen commitment to the public amount, with its blinding published. That is the version-1 output in `scs-node`. [ADR 0010](../adr/0010-pq-transaction-model.md) replaces it at the PQ-4 testnet genesis reset. The replacement is **not built. Not audited.**
 - Spend maturity is **60 blocks** (`network::COINBASE_MATURITY_BLOCKS`), the same window Monero uses.
 - The amount equals `scheduled_issuance(height) + fees`, with fees in atomic units.
 
 Genesis is the exception: one public 1,600,000 output and no PoW subsidy. Details are in [genesis-premine.md](genesis-premine.md).
 
-Amount range proofs at 15 decimals follow TECH-INPUT v4 §2A.7 option C (two 64-bit limbs aggregated in one 64-bit Bulletproofs+), provisionally accepted in [ADR 0008](../adr/0008-two-limb-range-proofs.md). That proof is outside this spec; the amount width it has to cover is the `u128` defined by the emission crate. The prover is not linked.
+Amounts are the `u128` defined by the emission crate. [ADR 0008](../adr/0008-two-limb-range-proofs.md) split one amount into two 64-bit limbs. That split remains, as integer plumbing. [ADR 0010](../adr/0010-pq-transaction-model.md) supersedes the Bulletproofs+ range proofs ADR 0008 planned: those proofs will not be built. The shielded-pool range check is inside the STARK that ADR 0010 describes. **Not built. Not audited.**
 
 ## Network identifiers
 

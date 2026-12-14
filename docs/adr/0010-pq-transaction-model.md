@@ -5,7 +5,7 @@
 - Decision: Finnian (relayed by Han, 5 Dec 2026). No bot is a signer.
 - Supersedes in part: [ADR 0002](0002-fully-private.md) (holder-initiated view keys) and [ADR 0004](0004-emission-target-and-premine.md) (the treasury view key). The short note is under "View keys and disclosure". Emission amounts, public coinbase and genesis values, and the rejection of a transparent mode still stand.
 
-**Testnet only.** No shielded testnet exists yet. This record does not authorise a launch, a mainnet, a token sale, a listing, or a release. The design is unbuilt, unstandardised and unaudited. "Quantum-resistant" names a design goal. It is not an audited or demonstrated property. We make no claim of security against quantum adversaries; the design aims to remove known Shor-breakable components, and that aim is unbuilt and unaudited.
+**Testnet only.** No shielded testnet exists yet. This record does not authorise a launch, a mainnet, a token sale, a listing, or a release. The design is unbuilt, unstandardised and unaudited. "Quantum-resistant" names a design goal. It is not an audited or demonstrated property. We make no claim of security against quantum or classical adversaries; the design aims to remove known Shor-breakable components, and that aim is unbuilt and unaudited.
 
 ## Context
 
@@ -108,7 +108,7 @@ These documents feed a regulator application pack. Drafts of that pack are due o
 
 Once frozen on 23 Dec 2026, any design change needs Finnian's OK and a controlled update. A controlled update is a dated amendment of this ADR, or a successor ADR, reviewed before it replaces this text. An example is the prover bake-off ruling Plonky3 out over [Plonky3 issue #2590](https://github.com/Plonky3/Plonky3/issues/2590).
 
-The freeze does not mean the design has been built or audited. The pack must not describe the design as built, tested, or audited. We make no claim of security against quantum adversaries; the design aims to remove known Shor-breakable components, and that aim is unbuilt and unaudited. Testnet only. The SLH-DSA-SHA2-128s choice can be revised before this freeze.
+The freeze does not mean the design has been built or audited. The pack must not describe the design as built, tested, or audited. We make no claim of security against quantum or classical adversaries; the design aims to remove known Shor-breakable components, and that aim is unbuilt and unaudited. Testnet only. The SLH-DSA-SHA2-128s choice can be revised before this freeze.
 
 ## Consequences
 
@@ -125,3 +125,5 @@ The freeze does not mean the design has been built or audited. The pack must not
 - Deployment of a reset testnet genesis.
 - Any mainnet parameter.
 - Which off-chain method, if any, attests treasury and genesis holdings after they move. Owner: Finnian. Signed statements and auditor access to wallet records are options. None is chosen.
+- The SCS ↔ BTC swap in [conversion.md](../conversion.md) relies on a shareable lock view key. This ADR decides there is no view key. How that swap can work without one is open. This item does not add a view key.
+- Exchange proof of reserves. It is undecided. The earlier private reserve proof is superseded history, not a current method.

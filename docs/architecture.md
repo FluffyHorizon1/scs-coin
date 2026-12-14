@@ -14,7 +14,7 @@ Diagrams below are the ones from TECH-INPUT v4. Sentinel PayCheck is marked **pr
 
 |  | Decision | Record |
 |---|---|---|
-| D1 | From-scratch Rust node and wallet; audited crates for primitives | [ADR 0001](adr/0001-from-scratch-rust.md) |
+| D1 | From-scratch Rust node and wallet; audited crates for primitives (audit scope to be confirmed; no SCS-commissioned audit) | [ADR 0001](adr/0001-from-scratch-rust.md) |
 | D2 | Conversion between SCS Coin, GBP, XMR, and BTC | [Conversion](conversion.md) |
 | D3 | SCS runs its own exchange; a partner ramp is only a fallback sketch | [Exchange](exchange.md) |
 | D4 | Fully private. No transparent mode. Holder-initiated disclosure in ADR 0002 is history | [ADR 0002](adr/0002-fully-private.md), superseded in part by [ADR 0010](adr/0010-pq-transaction-model.md) |
@@ -145,7 +145,7 @@ The coinbase subsidy is `reward(height)` from [ADR 0005](adr/0005-tail-emission.
 
 What the chain cannot show is how many coins are lost. That is inherent to hidden amounts and is one reason the tail exists.
 
-Defence in depth, recorded here so M2 does not skip it: a second verifier or differential tests against the audited crate, fuzzing of proof verification, and a supply monitor that recomputes the schedule. Haven 2024 is the reminder that a single flawed range check can mint coins the privacy rules then hide.
+Defence in depth, recorded here so M2 does not skip it: a second verifier or differential tests against the audited crate (audit scope to be confirmed; no SCS-commissioned audit), fuzzing of proof verification, and a supply monitor that recomputes the schedule. Haven 2024 is the reminder that a single flawed range check can mint coins the privacy rules then hide.
 
 ## 6. Selective disclosure
 
