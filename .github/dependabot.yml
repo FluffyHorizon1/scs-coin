@@ -1,0 +1,8 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Action pins are full commit SHAs with the version in a trailing
+    # comment. Dependabot opens an update pull request; it does not merge.

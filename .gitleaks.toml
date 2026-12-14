@@ -1,17 +1,19 @@
 title = "SCS Coin"
+# Fail closed on an older gitleaks that does not understand this file.
+minVersion = "8.30.1"
 
 # Default rules stay on. This file does not replace them and does not
 # ignore a path. A finding is skipped only when the captured secret
-# contains one of the fixture markers below.
+# itself matches one of the anchored fixture patterns below.
 [extend]
 useDefault = true
 
-[allowlist]
-description = "Clearly fake testnet fixtures. A real secret that does not contain these markers still fails the scan."
+[[allowlists]]
+description = "Clearly fake testnet fixtures. The match is the whole captured secret, so a real secret beside these markers still fails the scan."
 regexTarget = "secret"
 regexes = [
-    '''TESTNET-PLACEHOLDER-NOT-A-KEY!!!''',
-    '''FAKEKEY!''',
+    '''^TESTNET-PLACEHOLDER-NOT-A-KEY!!!$''',
+    '''^FAKEKEY!$''',
 ]
 
 # Cargo.lock lists crates.io package names. The default generic-api-key rule

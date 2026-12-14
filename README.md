@@ -68,12 +68,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo install cargo-deny --locked --version 0.22.2
 cargo deny check
-gitleaks detect --source . --config .gitleaks.toml --redact
+gitleaks git --redact --config .gitleaks.toml
 ```
 
 `cargo deny check` fails when a dependency's licence cannot be satisfied from the allow-list in `deny.toml` (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-DFS-2016, Unicode-3.0, Zlib, CC0-1.0). GPL, AGPL, and LGPL are not on that list. It also fails if a dependency pulls RUSTSEC-2026-0387 or RUSTSEC-2026-0620. Those advisories are not ignored.
 
-The gitleaks command needs the `gitleaks` binary (CI uses 8.30.1). `.gitleaks.toml` keeps the default rules. It allowlists the testnet placeholder treasury fixture, and pairs of dependency names in `Cargo.lock` for the `generic-api-key` rule only ([docs/supply-chain.md](docs/supply-chain.md)).
+The gitleaks command needs the `gitleaks` binary (CI uses 8.30.1, checked against the release sha256, and scans the full history). `.gitleaks.toml` keeps the default rules. It allowlists only a captured secret that is exactly the testnet placeholder treasury fixture or exactly `FAKEKEY!`, and pairs of dependency names in `Cargo.lock` for the `generic-api-key` rule only ([docs/supply-chain.md](docs/supply-chain.md)).
 
 ## Documentation
 
