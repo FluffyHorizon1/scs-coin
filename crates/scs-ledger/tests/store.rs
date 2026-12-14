@@ -94,6 +94,25 @@ fn undo_records_replay() {
 }
 
 #[test]
+fn rollback_unspends_nullifiers() {
+    let dir = TempDir::new("unspend");
+    let path = dir.file("ledger.journal");
+    let (mut s, _) = open(&path);
+    let _ = build(&mut s, 2);
+    assert!(s.state().is_spent(&nf(4)));
+    assert!(s.state().is_spent(&nf(5)));
+    s.undo_tip().expect("rollback");
+    assert!(!s.state().is_spent(&nf(4)));
+    assert!(!s.state().is_spent(&nf(5)));
+    drop(s);
+
+    let (s, report) = open(&path);
+    assert_eq!(report.undos, 1);
+    assert!(!s.state().is_spent(&nf(4)));
+    assert!(!s.state().is_spent(&nf(5)));
+}
+
+#[test]
 fn torn_final_record_is_cut_off_and_reported() {
     let dir = TempDir::new("torn");
     let path = dir.file("ledger.journal");

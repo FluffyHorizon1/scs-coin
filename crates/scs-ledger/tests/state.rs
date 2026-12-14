@@ -339,6 +339,90 @@ fn coinbase_is_absent_at_h_plus_59_and_present_at_h_plus_60() {
 }
 
 #[test]
+fn a_spend_at_h_plus_59_is_refused() {
+    use scs_emission::network::COINBASE_MATURITY_BLOCKS;
+    use scs_ledger::BlockDelta;
+
+    let h = 0u64;
+    let mut l = ledger(None, COINBASE_MATURITY_BLOCKS + 2);
+    l.apply(BlockDelta {
+        height: h,
+        spends: vec![],
+        commitments: vec![],
+        coinbase: vec![cm(7)],
+    })
+    .expect("genesis coinbase");
+    for height in 1..h + COINBASE_MATURITY_BLOCKS - 1 {
+        l.apply(delta(height, &[], &[], &[])).expect("before h+59");
+    }
+    assert_eq!(l.next_height(), h + 59);
+    assert_eq!(l.commitment_count(), 0);
+
+    let mut later = l.clone();
+    later
+        .apply(delta(h + 59, &[], &[], &[]))
+        .expect("h+59 still has no coinbase note");
+    assert_eq!(later.commitment_count(), 0);
+    later
+        .apply(delta(h + COINBASE_MATURITY_BLOCKS, &[], &[], &[]))
+        .expect("maturity");
+    let matured = later.root();
+
+    assert_eq!(
+        l.apply(delta(h + 59, &[1], &[], &[matured])).unwrap_err(),
+        LedgerError::UnknownAnchor(matured)
+    );
+    assert!(!l.is_spent(&nf(1)));
+    assert_eq!(l.commitment_count(), 0);
+}
+
+#[test]
+fn the_genesis_note_matures_with_the_coinbase_delay() {
+    use scs_emission::network::COINBASE_MATURITY_BLOCKS;
+    use scs_ledger::BlockDelta;
+
+    let mut l = ledger(None, COINBASE_MATURITY_BLOCKS + 2);
+    l.apply(BlockDelta {
+        height: 0,
+        spends: vec![],
+        commitments: vec![],
+        coinbase: vec![cm(7)],
+    })
+    .expect("genesis note");
+    assert_eq!(l.commitment_count(), 0, "absent in the genesis block");
+    for height in 1..COINBASE_MATURITY_BLOCKS {
+        l.apply(delta(height, &[], &[], &[]))
+            .expect("before maturity");
+    }
+    assert_eq!(l.commitment_count(), 0, "absent at h+59");
+    l.apply(delta(COINBASE_MATURITY_BLOCKS, &[], &[], &[]))
+        .expect("block h+60");
+    assert_eq!(l.commitment_count(), 1);
+
+    let mut plain = ledger(None, COINBASE_MATURITY_BLOCKS + 2);
+    plain
+        .apply(delta(0, &[], &[7], &[]))
+        .expect("the same note inserted immediately");
+    assert_eq!(l.root(), plain.root());
+}
+
+#[test]
+fn rollback_unspends_nullifiers() {
+    let mut l = ledger(None, 8);
+    let anchor = genesis(&mut l, 2);
+    l.apply(delta(1, &[4, 5], &[8], &[anchor])).expect("spend");
+    assert!(l.is_spent(&nf(4)));
+    assert!(l.is_spent(&nf(5)));
+    l.undo_tip().expect("rollback");
+    assert!(!l.is_spent(&nf(4)));
+    assert!(!l.is_spent(&nf(5)));
+    l.apply(delta(1, &[4], &[], &[anchor]))
+        .expect("the freed nullifier can be spent on the new branch");
+    assert!(l.is_spent(&nf(4)));
+    assert!(!l.is_spent(&nf(5)));
+}
+
+#[test]
 fn parameters_are_bound_into_the_chain_digest() {
     let a = LedgerState::new(TestHash, params(None, 10)).expect("a");
     let b = LedgerState::new(TestHash, params(Some(100), 10)).expect("b");

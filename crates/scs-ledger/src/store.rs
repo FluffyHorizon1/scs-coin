@@ -197,6 +197,7 @@ mod migrate {
     use super::*;
     use crate::journal::encode_v1_file;
     use crate::tree::TreeHasher;
+    use crate::StoreError;
 
     #[derive(Clone)]
     struct IdHash;
@@ -257,11 +258,93 @@ mod migrate {
         let migrated = std::fs::read(&path).unwrap();
         let version = u16::from_le_bytes(migrated[8..10].try_into().unwrap());
         assert_eq!(version, 2);
+        assert_eq!(std::fs::read(side(&path, ".v1.bak")).unwrap(), bytes);
         drop(store);
 
         let (again, report) = LedgerStore::open(&path, IdHash, params).expect("reopen");
         assert_eq!(report.blocks, 1);
         assert_eq!(again.state().commitment_count(), 1);
-        let _ = std::fs::remove_file(&path);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn an_interrupted_migration_leaves_version_1_intact() {
+        let path = temp_journal("interrupt");
+        let params = test_params();
+        let body = codec::encode_params_v1::<IdHash>(&params);
+        let bytes = encode_v1_file(&body, &[(KIND_BLOCK, &v1_block(0, [9; 32]))]);
+        std::fs::write(&path, &bytes).unwrap();
+
+        crate::journal::INTERRUPT_MIGRATION_BEFORE_RENAME.with(|flag| flag.set(true));
+        let opened = LedgerStore::open(&path, IdHash, params);
+        crate::journal::INTERRUPT_MIGRATION_BEFORE_RENAME.with(|flag| flag.set(false));
+        assert!(matches!(
+            opened,
+            Err(StoreError::Io(std::io::ErrorKind::Interrupted))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(std::fs::read(side(&path, ".v1.bak")).unwrap(), bytes);
+        let version = u16::from_le_bytes(std::fs::read(&path).unwrap()[8..10].try_into().unwrap());
+        assert_eq!(version, 1);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn a_tampered_version_1_journal_is_refused_and_not_rewritten() {
+        let path = temp_journal("tamper");
+        let params = test_params();
+        let body = codec::encode_params_v1::<IdHash>(&params);
+        let mut bytes = encode_v1_file(&body, &[(KIND_BLOCK, &v1_block(0, [9; 32]))]);
+        let link_at = 14 + body.len();
+        bytes[link_at] ^= 0xff;
+        std::fs::write(&path, &bytes).unwrap();
+
+        let opened = LedgerStore::open(&path, IdHash, params);
+        assert!(matches!(
+            opened,
+            Err(StoreError::Corrupt {
+                reason: "header link",
+                ..
+            })
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!side(&path, ".v1.bak").exists());
+        cleanup(&path);
+    }
+
+    fn test_params() -> LedgerParams {
+        LedgerParams {
+            tree_depth: 4,
+            anchors: crate::AnchorRule { max_age: None },
+            max_reorg_depth: 4,
+        }
+    }
+
+    fn temp_journal(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "scs-ledger-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    fn side(path: &std::path::Path, suffix: &str) -> std::path::PathBuf {
+        let mut name = path.file_name().unwrap().to_os_string();
+        name.push(suffix);
+        path.with_file_name(name)
+    }
+
+    fn cleanup(path: &std::path::Path) {
+        for suffix in ["", ".v1.bak", ".v1.bak.tmp", ".v2.tmp"] {
+            let file = if suffix.is_empty() {
+                path.to_path_buf()
+            } else {
+                side(path, suffix)
+            };
+            let _ = std::fs::remove_file(file);
+        }
     }
 }

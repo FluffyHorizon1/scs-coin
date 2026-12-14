@@ -54,10 +54,12 @@ Kind `1` is a block (delta encoding, then the 32-byte state digest after it). Ki
 | File ends mid-record, or the final record fails its link, or the tail is all zeros | Torn write from a crash. Cut off, flushed, and reported in `OpenReport::tail`. |
 | A record before the final one fails its tag or link | `Corrupt { offset }`. The file is not truncated. |
 | Header from another network, tree hash or parameter set | `HeaderMismatch`. |
-| Version-1 file (header domain `.../journal/header/v1`, no maturity field) | The hash chain is checked, the records are replayed, and the file is rewritten as version 2. A version-1 state digest is not compared, because the state domain and the pending queue changed. A record whose nullifier list and anchor list differ in length is refused. |
+| Version-1 file (header domain `.../journal/header/v1`, no maturity field) | The hash chain is checked and the records are replayed. The version-2 image is written to a temporary file in the same directory and fsynced. The version-1 bytes are copied to `<name>.v1.bak` and fsynced. The temporary file is then renamed over the original and the directory is fsynced. A failure before that rename leaves the version-1 file unchanged. A record whose nullifier list and anchor list differ in length is refused. |
 | Replay gives a different state digest | `DigestMismatch { height }`. |
 | Another process has the file open | `Locked` (exclusive OS file lock). |
 | A write fails part-way | The partial record is cut off. If that fails too, the journal refuses further writes until reopened. |
+
+Migration reinterprets version-1 history under the current rules, including the 60-block coinbase delay. A version-1 record has no coinbase field, so the replayed history has an empty coinbase queue: a commitment stored in version 1 is not given a retroactive delay. The version-2 state digest is the digest of that replay. It is not the digest stored in the version-1 record. The state domain, the pending queue, and the maturity rule are part of the version-2 digest, so the stored version-1 digest is not compared.
 
 **Limits.** Anyone who can write the data directory can rewrite the whole journal and recompute every link. The journal head (`LedgerStore::journal_head`) commits to every record, so tampering is evident only against a head value kept elsewhere. Snapshots, compaction, and the storage engine (LMDB or redb in the architecture) are later work. The journal grows without bound.
 
