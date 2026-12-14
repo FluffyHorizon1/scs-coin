@@ -24,7 +24,8 @@
 //!
 //! The node is responsible for checking each spend's proof against the
 //! nullifier and anchor it publishes. This crate checks the ledger side:
-//! no double spend, known anchors, room in the tree, consecutive heights.
+//! no double spend, each spend's anchor, room in the tree, consecutive
+//! heights, and the 60-block delay before a coinbase note enters the tree.
 
 #![forbid(unsafe_code)]
 
@@ -39,7 +40,7 @@ mod types;
 use core::fmt;
 
 pub use anchors::AnchorRule;
-pub use state::{BlockDelta, LedgerParams, LedgerState};
+pub use state::{BlockDelta, LedgerParams, LedgerState, Spend};
 pub use store::{LedgerStore, OpenReport};
 pub use tree::{CommitmentTree, TreeHasher};
 pub use types::{NoteCommitment, Nullifier, Root};

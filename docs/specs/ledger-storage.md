@@ -1,6 +1,6 @@
 # Ledger state and storage
 
-**Private testnet and local use only. Not audited.** No mainnet. This describes `crates/scs-ledger`, the shielded-pool state that [ADR 0010](../adr/0010-pq-transaction-model.md) (draft PR #23) implies: note commitments in a Merkle tree, and a nullifier per spend.
+**Private testnet and local use only. Not audited.** This describes `crates/scs-ledger`, the shielded-pool state that [ADR 0010](../adr/0010-pq-transaction-model.md) implies: note commitments in a Merkle tree, and a nullifier per spend.
 
 ## 1. State
 
@@ -16,12 +16,14 @@ The **state digest** hashes the next height, tree size, root, nullifier count an
 
 ## 2. Block rules
 
-A block's ledger effect is a `BlockDelta`: height, nullifiers, new commitments (coinbase and genesis included), and the anchor of each spend. `LedgerState::apply` checks all of it before changing anything:
+A block's ledger effect is a `BlockDelta`: height, spends, ordinary commitments, and coinbase commitments. A spend is a pair, nullifier and anchor. `LedgerState::apply` checks all of it before changing anything:
 
 1. The height is the next height.
-2. Every anchor is a root the tree had after an earlier block, and within the anchor rule. A block cannot anchor to its own new root.
+2. Every spend names an anchor, and that anchor is a root the tree had after an earlier block, within the anchor rule. A block cannot anchor to its own new root. An anchor cannot appear without the spend that names it.
 3. No nullifier appears twice in the block, and none is already spent.
-4. The tree has room for every commitment.
+4. The tree has room for the ordinary commitments and for any coinbase notes that mature in this block.
+
+Coinbase and genesis notes are not appended in the block that creates them. They are queued and appended when the block `COINBASE_MATURITY_BLOCKS` (60) later is applied, before that block's ordinary commitments. No anchor from the intervening blocks contains them. The maturity block's own spends still name an earlier root, so the new notes are first usable as an anchor in the following block. Rollback restores the queue.
 
 A rejected block leaves the state unchanged. `undo_tip` rolls back the tip exactly, which frees its nullifiers and removes its root from the anchors.
 
@@ -33,9 +35,10 @@ Every change is checked in memory, written to the journal and flushed, then appl
 
 ```text
 file   = header record*
-header = "SCSLDGR\0" | u16 version=1 | u32 body_len | body | [32] header_link
+header = "SCSLDGR\0" | u16 version=2 | u32 body_len | body | [32] header_link
 body   = network magic | u16 id_len | tree-hash id | u8 depth
          | u8 has_max_age | u64 max_age | u64 max_reorg_depth
+         | u64 coinbase_maturity
 record = u32 len | u8 kind | [8] head_tag | payload | [32] link
 
 header_link = SHA3-ds(".../journal/header/v1", header bytes)

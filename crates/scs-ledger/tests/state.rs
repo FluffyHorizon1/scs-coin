@@ -78,18 +78,18 @@ fn anchors_must_be_earlier_roots() {
         l.apply(delta(1, &[1], &[50], &[future])).unwrap_err(),
         LedgerError::UnknownAnchor(future)
     );
-    l.apply(delta(1, &[1], &[50], &[a0, a0]))
-        .expect("repeat anchors ok");
+    l.apply(delta(1, &[1, 4], &[50], &[a0, a0]))
+        .expect("two spends may name the same anchor");
 }
 
 #[test]
 fn anchor_age_rule() {
     let mut l = ledger(Some(2), 10);
     let a0 = genesis(&mut l, 1);
-    l.apply(delta(1, &[], &[1], &[a0])).expect("age 1");
-    l.apply(delta(2, &[], &[2], &[a0])).expect("age 2");
+    l.apply(delta(1, &[10], &[1], &[a0])).expect("age 1");
+    l.apply(delta(2, &[11], &[2], &[a0])).expect("age 2");
     assert_eq!(
-        l.apply(delta(3, &[], &[3], &[a0])).unwrap_err(),
+        l.apply(delta(3, &[12], &[3], &[a0])).unwrap_err(),
         LedgerError::AnchorTooOld {
             anchor: a0,
             age: 3,
@@ -102,11 +102,12 @@ fn anchor_age_rule() {
 fn a_repeated_root_ages_from_its_last_block() {
     let mut l = ledger(Some(1), 10);
     let a0 = genesis(&mut l, 1);
-    // Blocks with no commitments keep the same root.
-    l.apply(delta(1, &[], &[], &[a0])).expect("1");
-    l.apply(delta(2, &[], &[], &[a0])).expect("2");
+    // Blocks with no commitments keep the same root. Each spend names a0,
+    // which refreshes how recently that root was used.
+    l.apply(delta(1, &[10], &[], &[a0])).expect("1");
+    l.apply(delta(2, &[11], &[], &[a0])).expect("2");
     assert_eq!(l.root(), a0);
-    l.apply(delta(3, &[], &[], &[a0]))
+    l.apply(delta(3, &[12], &[], &[a0]))
         .expect("root after block 2 is a0");
 }
 
@@ -181,9 +182,9 @@ fn undo_restores_exact_state_and_frees_nullifiers() {
 #[test]
 fn undo_is_bounded_by_reorg_depth() {
     let mut l = ledger(None, 2);
-    genesis(&mut l, 1);
+    let a0 = genesis(&mut l, 1);
     for h in 1..=4 {
-        l.apply(delta(h, &[h], &[h], &[])).expect("apply");
+        l.apply(delta(h, &[h], &[h], &[a0])).expect("apply");
     }
     assert_eq!(l.undo_depth(), 2);
     l.undo_tip().expect("1");
@@ -238,6 +239,65 @@ fn same_blocks_same_digest_different_order_different_digest() {
     c.apply(delta(1, &[], &[2, 3], &[])).expect("c");
     assert_eq!(a.state_digest(), c.state_digest());
     assert_eq!(a.chain_digest(), c.chain_digest());
+}
+
+#[test]
+fn coinbase_notes_stay_out_of_the_tree_until_maturity() {
+    use scs_emission::network::COINBASE_MATURITY_BLOCKS;
+    use scs_ledger::BlockDelta;
+
+    let mut l = ledger(None, COINBASE_MATURITY_BLOCKS + 2);
+    let coin = cm(7);
+    l.apply(BlockDelta {
+        height: 0,
+        spends: Vec::new(),
+        commitments: Vec::new(),
+        coinbase: vec![coin],
+    })
+    .expect("genesis coinbase");
+    assert_eq!(l.commitment_count(), 0);
+    let empty = l.root();
+
+    for h in 1..COINBASE_MATURITY_BLOCKS {
+        l.apply(delta(h, &[], &[], &[])).expect("empty block");
+        assert_eq!(l.commitment_count(), 0, "height {h}");
+        assert_eq!(l.root(), empty);
+    }
+
+    // A spend inside the maturity block cannot name the root that block
+    // will produce: anchors are earlier roots, and the coinbase is not in
+    // any of them yet.
+    let mut probe = l.clone();
+    probe
+        .apply(delta(COINBASE_MATURITY_BLOCKS, &[], &[], &[]))
+        .expect("probe");
+    let future = probe.root();
+    assert_eq!(
+        l.apply(delta(COINBASE_MATURITY_BLOCKS, &[1], &[], &[future]))
+            .unwrap_err(),
+        LedgerError::UnknownAnchor(future)
+    );
+
+    l.apply(delta(COINBASE_MATURITY_BLOCKS, &[], &[], &[]))
+        .expect("maturity block");
+    assert_eq!(l.commitment_count(), 1);
+    let mature_root = l.root();
+    assert_ne!(mature_root, empty);
+    l.apply(delta(
+        COINBASE_MATURITY_BLOCKS + 1,
+        &[1],
+        &[],
+        &[mature_root],
+    ))
+    .expect("spend against the root that first contains the coinbase");
+
+    l.undo_tip().expect("undo the spend");
+    l.undo_tip().expect("undo the maturity block");
+    assert_eq!(l.commitment_count(), 0);
+    assert_eq!(l.root(), empty);
+    l.apply(delta(COINBASE_MATURITY_BLOCKS, &[], &[9], &[]))
+        .expect("reapply with an ordinary note as well");
+    assert_eq!(l.commitment_count(), 2);
 }
 
 #[test]

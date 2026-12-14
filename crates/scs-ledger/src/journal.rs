@@ -31,7 +31,7 @@
 //!
 //! ```text
 //! file   = header record*
-//! header = "SCSLDGR\0" | u16 version | u32 body_len | body | [32] header_link
+//! header = "SCSLDGR\0" | u16 version=2 | u32 body_len | body | [32] header_link
 //! record = u32 len | u8 kind | [8] head_tag | payload(len) | [32] link
 //!
 //! header_link = SHA3-ds("…/journal/header/v1", magic..body)
@@ -49,7 +49,7 @@ use std::path::Path;
 use crate::StoreError;
 
 const MAGIC: [u8; 8] = *b"SCSLDGR\0";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const HEADER_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/journal/header/v1";
 const HEAD_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/journal/head/v1";
 const RECORD_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/journal/record/v1";

@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use scs_ledger::{
-    AnchorRule, BlockDelta, LedgerParams, NoteCommitment, Nullifier, Root, TreeHasher,
+    AnchorRule, BlockDelta, LedgerParams, NoteCommitment, Nullifier, Root, Spend, TreeHasher,
 };
 
 #[derive(Clone, Debug)]
@@ -64,12 +64,32 @@ pub fn cm(i: u64) -> NoteCommitment {
     ))
 }
 
+/// One anchor is repeated for every nullifier. Several anchors must match
+/// the nullifiers one for one. Coinbase notes are empty; tests that need
+/// them build a [`BlockDelta`] directly.
 pub fn delta(height: u64, nfs: &[u64], cms: &[u64], anchors: &[Root]) -> BlockDelta {
+    let spends = if anchors.len() == 1 {
+        nfs.iter()
+            .map(|&i| Spend {
+                nullifier: nf(i),
+                anchor: anchors[0],
+            })
+            .collect()
+    } else {
+        assert_eq!(nfs.len(), anchors.len(), "each spend needs its own anchor");
+        nfs.iter()
+            .zip(anchors)
+            .map(|(&i, anchor)| Spend {
+                nullifier: nf(i),
+                anchor: *anchor,
+            })
+            .collect()
+    };
     BlockDelta {
         height,
-        nullifiers: nfs.iter().map(|&i| nf(i)).collect(),
+        spends,
         commitments: cms.iter().map(|&i| cm(i)).collect(),
-        anchors: anchors.to_vec(),
+        coinbase: Vec::new(),
     }
 }
 

@@ -5,19 +5,26 @@
 
 use scs_emission::network::TESTNET_MAGIC;
 
+use scs_emission::network::COINBASE_MATURITY_BLOCKS;
+
 use crate::state::{BlockDelta, LedgerParams};
 use crate::tree::TreeHasher;
 use crate::types::{NoteCommitment, Nullifier, Root};
 
 /// Encode a delta:
-/// `u64 height | u32 n | n × nullifier | u32 m | m × commitment | u32 k | k × anchor`.
+/// `u64 height | u32 n | n × (nullifier ‖ anchor) | u32 m | m × commitment | u32 c | c × coinbase`.
 pub(crate) fn encode_delta(d: &BlockDelta) -> Vec<u8> {
-    let n = d.nullifiers.len() + d.commitments.len() + d.anchors.len();
+    let n = d.spends.len() * 2 + d.commitments.len() + d.coinbase.len();
     let mut out = Vec::with_capacity(8 + 12 + 32 * n);
     out.extend_from_slice(&d.height.to_le_bytes());
-    put_list(&mut out, d.nullifiers.iter().map(|x| &x.0));
+    let spend_len = u32::try_from(d.spends.len()).expect("a block holds fewer than 2^32 spends");
+    out.extend_from_slice(&spend_len.to_le_bytes());
+    for spend in &d.spends {
+        out.extend_from_slice(&spend.nullifier.0);
+        out.extend_from_slice(&spend.anchor.0);
+    }
     put_list(&mut out, d.commitments.iter().map(|x| &x.0));
-    put_list(&mut out, d.anchors.iter().map(|x| &x.0));
+    put_list(&mut out, d.coinbase.iter().map(|x| &x.0));
     out
 }
 
@@ -34,15 +41,25 @@ fn put_list<'a>(out: &mut Vec<u8>, items: impl ExactSizeIterator<Item = &'a [u8;
 pub(crate) fn decode_delta(bytes: &[u8]) -> Option<(BlockDelta, &[u8])> {
     let mut r = Reader(bytes);
     let height = r.u64()?;
-    let nullifiers = r.list()?.into_iter().map(Nullifier).collect();
+    let n = r.u32()? as usize;
+    let spend_bytes = n.checked_mul(64)?;
+    if r.remaining() < spend_bytes {
+        return None;
+    }
+    let mut spends = Vec::with_capacity(n);
+    for _ in 0..n {
+        let nullifier = Nullifier(r.array()?);
+        let anchor = Root(r.array()?);
+        spends.push(crate::state::Spend { nullifier, anchor });
+    }
     let commitments = r.list()?.into_iter().map(NoteCommitment).collect();
-    let anchors = r.list()?.into_iter().map(Root).collect();
+    let coinbase = r.list()?.into_iter().map(NoteCommitment).collect();
     Some((
         BlockDelta {
             height,
-            nullifiers,
+            spends,
             commitments,
-            anchors,
+            coinbase,
         },
         r.0,
     ))
@@ -67,12 +84,19 @@ pub(crate) fn encode_params<H: TreeHasher>(p: &LedgerParams) -> Vec<u8> {
         }
     }
     out.extend_from_slice(&p.max_reorg_depth.to_le_bytes());
+    // Binds the maturity delay into the journal header. A build with a
+    // different constant will not open a journal written by this one.
+    out.extend_from_slice(&COINBASE_MATURITY_BLOCKS.to_le_bytes());
     out
 }
 
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
+    fn remaining(&self) -> usize {
+        self.0.len()
+    }
+
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         if self.0.len() < n {
             return None;
@@ -90,6 +114,10 @@ impl<'a> Reader<'a> {
         Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
     }
 
+    fn array(&mut self) -> Option<[u8; 32]> {
+        self.take(32)?.try_into().ok()
+    }
+
     fn list(&mut self) -> Option<Vec<[u8; 32]>> {
         let n = self.u32()? as usize;
         // Bound the allocation by the bytes actually present.
@@ -103,15 +131,24 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::{decode_delta, encode_delta};
-    use crate::state::BlockDelta;
+    use crate::state::{BlockDelta, Spend};
     use crate::types::{NoteCommitment, Nullifier, Root};
 
     fn sample() -> BlockDelta {
         BlockDelta {
             height: 7,
-            nullifiers: vec![Nullifier([1; 32]), Nullifier([2; 32])],
+            spends: vec![
+                Spend {
+                    nullifier: Nullifier([1; 32]),
+                    anchor: Root([4; 32]),
+                },
+                Spend {
+                    nullifier: Nullifier([2; 32]),
+                    anchor: Root([4; 32]),
+                },
+            ],
             commitments: vec![NoteCommitment([3; 32])],
-            anchors: vec![Root([4; 32]), Root([4; 32]), Root([5; 32])],
+            coinbase: vec![NoteCommitment([6; 32])],
         }
     }
 
@@ -119,7 +156,8 @@ mod tests {
     fn round_trip() {
         let d = sample();
         let mut bytes = encode_delta(&d);
-        assert_eq!(bytes.len(), 8 + 4 + 64 + 4 + 32 + 4 + 96);
+        // height, 2 spends (nullifier‖anchor), 1 commitment, 1 coinbase.
+        assert_eq!(bytes.len(), 8 + 4 + 128 + 4 + 32 + 4 + 32);
         let (back, rest) = decode_delta(&bytes).expect("decode");
         assert_eq!(back, d);
         assert!(rest.is_empty());
