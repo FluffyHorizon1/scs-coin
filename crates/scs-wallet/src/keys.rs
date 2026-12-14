@@ -28,7 +28,7 @@ const FINGERPRINT_DOMAIN: &[u8] = b"scs-coin/testnet/wallet/fingerprint/v1";
 /// ADR 0010 assigns no numeric algorithm id. This is the context string the
 /// wallet passes to ML-DSA-65, so an approval made for a spend does not
 /// verify as any other message. It is not a consensus encoding.
-pub const COLD_APPROVAL_CONTEXT: &[u8] = b"scs-coin/testnet/cold-approval/v1";
+pub const COLD_APPROVAL_CONTEXT: &[u8] = ml_dsa::CONTEXT_COLD_APPROVAL;
 
 /// Length of the sighash a cold device approves.
 pub const SIGHASH_LEN: usize = 32;
@@ -239,6 +239,18 @@ mod tests {
 
         let again = k.approve_sighash(0, &sighash).expect("sign again");
         verify_approval(&pk, &sighash, &again).expect("hedged signature still verifies");
+    }
+
+    #[test]
+    fn a_different_wallets_approval_key_does_not_verify() {
+        let sighash = [7u8; 32];
+        let sig = keys(1).approve_sighash(0, &sighash).expect("sign");
+        let other = keys(2).approval_key(0).public_key().clone();
+        assert!(verify_approval(&other, &sighash, &sig).is_err());
+        assert_ne!(
+            keys(1).approval_key(0).public_key().as_bytes(),
+            other.as_bytes()
+        );
     }
 
     #[test]

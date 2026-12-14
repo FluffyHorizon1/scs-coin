@@ -19,6 +19,13 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::{check_context, random_bytes, to_array, Algorithm, PqError};
 
+/// FIPS 204 context for a node identity signature. Out of the shielded pool.
+pub const CONTEXT_NODE_IDENTITY: &[u8] = b"scs-coin/testnet/ml-dsa-65/node-identity/v1";
+/// FIPS 204 context for release signing. Out of the shielded pool.
+pub const CONTEXT_RELEASE: &[u8] = b"scs-coin/testnet/ml-dsa-65/release/v1";
+/// FIPS 204 context for cold-device approval of a spend sighash.
+pub const CONTEXT_COLD_APPROVAL: &[u8] = b"scs-coin/testnet/cold-approval/v1";
+
 /// Public-key length in bytes, FIPS 204 Table 2.
 pub const PUBLIC_KEY_LEN: usize = 1952;
 /// Expanded secret-key length in bytes, FIPS 204 Table 2.
@@ -121,13 +128,13 @@ impl SecretKey {
     /// Derive a key from a 32-byte seed `ξ` (FIPS 204
     /// `ML-DSA.KeyGen_internal`). The same seed always gives the same key.
     ///
-    /// The seed is borrowed. This function copies it for the backend, and
-    /// that copy is zeroized before returning. Store the seed, not the
-    /// expanded key.
+    /// The seed is borrowed. This function copies it into a local array
+    /// for the backend call and zeroizes that local array before returning.
+    /// `[u8; N]` is `Copy`, so the backend holds another copy. This function
+    /// does not clear that copy, and it does not claim that the backend does.
+    /// Store the seed, not the expanded key.
     #[must_use]
     pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
-        // `[u8; N]` is `Copy`, so the backend receives its own copy. Zeroize
-        // the one this function made.
         let mut owned = *seed;
         let pair = ml_dsa_65::generate_key_pair(owned);
         owned.zeroize();
@@ -268,6 +275,37 @@ mod tests {
         assert_eq!(sk.public_key().as_bytes().len(), 1952);
         assert_eq!(sk.to_expanded_bytes().len(), 4032);
         assert_eq!(sk.sign(b"m", CTX).unwrap().as_bytes().len(), 3309);
+    }
+
+    #[test]
+    fn signing_contexts_are_distinct() {
+        let contexts = [
+            CONTEXT_NODE_IDENTITY,
+            CONTEXT_RELEASE,
+            CONTEXT_COLD_APPROVAL,
+        ];
+        for (i, left) in contexts.iter().enumerate() {
+            for right in contexts.iter().skip(i + 1) {
+                assert_ne!(left, right);
+            }
+        }
+        let sk = SecretKey::from_seed(&[4; SEED_LEN]);
+        let message = [9u8; 32];
+        for context in contexts {
+            let signature = sk.sign(&message, context).expect("sign");
+            sk.public_key()
+                .verify(&message, context, &signature)
+                .expect("same context");
+            for other in contexts {
+                if other == context {
+                    continue;
+                }
+                assert_eq!(
+                    sk.public_key().verify(&message, other, &signature),
+                    Err(PqError::Verification)
+                );
+            }
+        }
     }
 
     #[test]
