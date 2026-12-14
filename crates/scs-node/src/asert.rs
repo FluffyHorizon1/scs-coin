@@ -34,8 +34,7 @@
 //! and Bitcoin Cash Node's code computes a genesis anchor differently.
 //!
 //! This module computes targets. It does not hash anything. Comparing a hash
-//! with a target is [`crate::pow`], and the byte order of that comparison is
-//! still chosen by the caller.
+//! with a target is [`crate::pow`], which reads the hash little-endian.
 
 use core::fmt;
 

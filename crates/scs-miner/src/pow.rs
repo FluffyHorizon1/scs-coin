@@ -440,6 +440,15 @@ mod tests {
     }
 
     #[test]
+    fn randomx_rs_is_pinned_to_1_6_0() {
+        let manifest = include_str!("../Cargo.toml");
+        assert!(
+            manifest.contains("randomx-rs = \"=1.6.0\""),
+            "randomx-rs must stay pinned to 1.6.0"
+        );
+    }
+
+    #[test]
     fn mode_parses_and_prints() {
         for mode in [Mode::Light, Mode::Fast] {
             assert_eq!(Mode::parse(mode.as_str()), Some(mode));

@@ -155,7 +155,14 @@ fn mine_finds_a_nonce_that_checks() {
 fn mine_needs_the_target_rule_decided() {
     let dir = Scratch::new("norule");
     let job_path = dir.path("job.toml");
-    let job = Job::new(vec![0; 76], 39, [0xff; 32], TargetRule::BigEndianAtMost, 0).unwrap();
+    let job = Job::new(
+        vec![0; 76],
+        39,
+        [0xff; 32],
+        TargetRule::LittleEndianAtMost,
+        0,
+    )
+    .unwrap();
     let without_rule: String = job
         .to_toml()
         .lines()
@@ -172,7 +179,7 @@ fn mine_needs_the_target_rule_decided() {
 fn mine_stops_at_the_time_limit() {
     let dir = Scratch::new("timeout");
     let job_path = dir.path("job.toml");
-    let job = Job::new(vec![9; 76], 39, [0; 32], TargetRule::BigEndianAtMost, 0).unwrap();
+    let job = Job::new(vec![9; 76], 39, [0; 32], TargetRule::LittleEndianAtMost, 0).unwrap();
     std::fs::write(&job_path, job.to_toml()).unwrap();
     let out = dir.run(&[
         "mine",

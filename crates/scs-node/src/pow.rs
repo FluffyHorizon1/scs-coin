@@ -1,103 +1,69 @@
 //! Whether a proof-of-work hash meets a target.
 //!
 //! RandomX itself is in `scs-miner`. This module does not hash. It reads a
-//! 32-byte hash as a 256-bit number and compares it with a target.
+//! 32-byte hash as a little-endian 256-bit integer, which is the consensus
+//! byte order, and compares it with a target. A hash equal to the target
+//! meets it.
 //!
-//! Which byte order is consensus is still open (`docs/mining.md`, decision
-//! 2). Callers name [`HashOrder`]. There is no default, and a hash equal to
-//! the target meets it.
+//! The other reading, big-endian, is not a consensus option. A hash that
+//! meets a target only when read big-endian is rejected.
 
 use crate::uint256::U256;
 
-/// How a 32-byte hash is read as an integer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HashOrder {
-    /// Little-endian. Monero and Bitcoin read a proof-of-work hash this way.
-    LittleEndian,
-    /// Big-endian.
-    BigEndian,
-}
+/// Consensus byte order of a proof-of-work hash: little-endian.
+///
+/// Monero and Bitcoin read a proof-of-work hash this way. The name is the
+/// job-file rule `le-at-most`.
+pub const HASH_ORDER: &str = "le-at-most";
 
-impl HashOrder {
-    /// The job-file name of this order.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::LittleEndian => "le-at-most",
-            Self::BigEndian => "be-at-most",
-        }
-    }
-}
-
-/// `hash` as an integer under `order`.
+/// `hash` as a little-endian integer, the consensus reading.
 #[must_use]
-pub fn hash_as_uint(hash: &[u8; 32], order: HashOrder) -> U256 {
-    match order {
-        HashOrder::BigEndian => U256::from_be_bytes(*hash),
-        HashOrder::LittleEndian => {
-            let mut be = *hash;
-            be.reverse();
-            U256::from_be_bytes(be)
-        }
-    }
+pub fn hash_as_uint(hash: &[u8; 32]) -> U256 {
+    let mut be = *hash;
+    be.reverse();
+    U256::from_be_bytes(be)
 }
 
-/// Whether `hash` is at most `target` when read under `order`.
+/// Whether `hash` is at most `target` under [`HASH_ORDER`].
 #[must_use]
-pub fn meets_target(hash: &[u8; 32], target: U256, order: HashOrder) -> bool {
-    hash_as_uint(hash, order) <= target
+pub fn meets_target(hash: &[u8; 32], target: U256) -> bool {
+    hash_as_uint(hash) <= target
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{hash_as_uint, meets_target, HashOrder};
+    use super::{hash_as_uint, meets_target, HASH_ORDER};
     use crate::U256;
-
-    fn hash_with_last(byte: u8) -> [u8; 32] {
-        let mut hash = [0u8; 32];
-        hash[31] = byte;
-        hash
-    }
 
     #[test]
     fn equal_meets_and_one_above_does_not() {
-        let hash = hash_with_last(1);
-        let target = U256::from_be_bytes(hash);
-        assert!(meets_target(&hash, target, HashOrder::BigEndian));
-        let above = {
-            let mut h = hash;
-            h[31] = 2;
-            h
-        };
-        assert!(!meets_target(&above, target, HashOrder::BigEndian));
-        let below = [0u8; 32];
-        assert!(meets_target(&below, target, HashOrder::BigEndian));
-    }
-
-    #[test]
-    fn little_endian_reads_the_other_end() {
         let mut hash = [0u8; 32];
         hash[0] = 1;
-        assert_eq!(
-            hash_as_uint(&hash, HashOrder::LittleEndian),
-            U256::from_u64(1)
-        );
-        assert_ne!(hash_as_uint(&hash, HashOrder::BigEndian), U256::from_u64(1));
-        assert!(meets_target(
-            &hash,
-            U256::from_u64(1),
-            HashOrder::LittleEndian
-        ));
-        assert!(!meets_target(
-            &hash,
-            U256::from_u64(1),
-            HashOrder::BigEndian
-        ));
+        let target = hash_as_uint(&hash);
+        assert!(meets_target(&hash, target));
+        hash[0] = 2;
+        assert!(!meets_target(&hash, target));
+        assert!(meets_target(&[0u8; 32], target));
     }
 
     #[test]
-    fn names_match_the_job_file() {
-        assert_eq!(HashOrder::LittleEndian.as_str(), "le-at-most");
-        assert_eq!(HashOrder::BigEndian.as_str(), "be-at-most");
+    fn the_order_is_little_endian() {
+        let mut hash = [0u8; 32];
+        hash[0] = 1;
+        assert_eq!(hash_as_uint(&hash), U256::from_u64(1));
+        assert_eq!(HASH_ORDER, "le-at-most");
+    }
+
+    #[test]
+    fn a_hash_valid_only_under_the_other_order_is_rejected() {
+        // Last byte 1 is the integer 1 when read big-endian, and 2^248
+        // when read little-endian. A target of 1 accepts it only under
+        // the other order.
+        let mut hash = [0u8; 32];
+        hash[31] = 1;
+        assert!(!meets_target(&hash, U256::from_u64(1)));
+        let mut little = [0u8; 32];
+        little[0] = 1;
+        assert!(meets_target(&little, U256::from_u64(1)));
     }
 }

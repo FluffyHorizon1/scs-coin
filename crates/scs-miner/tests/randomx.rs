@@ -104,30 +104,31 @@ fn params(threads: usize) -> SearchParams {
 }
 
 #[test]
-fn mines_and_the_solution_checks_under_both_rules() {
+fn mines_and_the_solution_checks_under_the_consensus_order() {
     let checker = Hasher::testnet_light().unwrap();
     let blob: Vec<u8> = (100u8..176).collect();
-    for rule in [TargetRule::LittleEndianAtMost, TargetRule::BigEndianAtMost] {
-        let job = Job::new(blob.clone(), 39, target_with_bits(251), rule, 7).unwrap();
-        let (outcome, stats) = search::mine(
-            &job,
-            &params(3),
-            Some(Duration::from_secs(300)),
-            Duration::from_secs(3600),
-            |_, _| {},
-        )
-        .unwrap();
-        let Outcome::Found(s) = outcome else {
-            panic!("{rule}: {outcome:?}");
-        };
-        assert!(s.nonce >= 7);
-        assert_eq!(s.blob, job.blob_with_nonce(s.nonce));
-        assert_eq!(checker.hash(&s.blob).unwrap(), s.hash);
-        assert!(job.meets(&s.hash));
-        // 2^251 - 1 starts 0x07 when read big-endian.
-        assert!(rule.hash_as_big_endian(&s.hash)[0] <= 0x07);
-        assert!(stats.hashes >= 1);
-    }
+    let rule = TargetRule::LittleEndianAtMost;
+    let job = Job::new(blob, 39, target_with_bits(251), rule, 7).unwrap();
+    let (outcome, stats) = search::mine(
+        &job,
+        &params(3),
+        Some(Duration::from_secs(300)),
+        Duration::from_secs(3600),
+        |_, _| {},
+    )
+    .unwrap();
+    let Outcome::Found(s) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(s.nonce >= 7);
+    assert_eq!(s.blob, job.blob_with_nonce(s.nonce));
+    assert_eq!(checker.hash(&s.blob).unwrap(), s.hash);
+    assert!(job.meets(&s.hash));
+    assert!(scs_node::meets_target(
+        &s.hash,
+        scs_node::U256::from_be_bytes(target_with_bits(251))
+    ));
+    assert!(stats.hashes >= 1);
 }
 
 #[test]
@@ -161,7 +162,7 @@ fn the_end_of_the_nonce_space_is_reported() {
         vec![1; 76],
         39,
         [0; 32],
-        TargetRule::BigEndianAtMost,
+        TargetRule::LittleEndianAtMost,
         u32::MAX - 4,
     )
     .unwrap();
@@ -173,7 +174,7 @@ fn the_end_of_the_nonce_space_is_reported() {
 
 #[test]
 fn a_time_limit_stops_the_search() {
-    let job = Job::new(vec![2; 76], 39, [0; 32], TargetRule::BigEndianAtMost, 0).unwrap();
+    let job = Job::new(vec![2; 76], 39, [0; 32], TargetRule::LittleEndianAtMost, 0).unwrap();
     let mut reports = 0;
     let (outcome, stats) = search::mine(
         &job,
@@ -210,7 +211,14 @@ fn a_hasher_that_cannot_start_fails_the_search() {
         },
         threads: 2,
     };
-    let job = Job::new(vec![3; 76], 39, [0xff; 32], TargetRule::BigEndianAtMost, 0).unwrap();
+    let job = Job::new(
+        vec![3; 76],
+        39,
+        [0xff; 32],
+        TargetRule::LittleEndianAtMost,
+        0,
+    )
+    .unwrap();
     assert!(search::mine(&job, &p, None, Duration::from_secs(3600), |_, _| {}).is_err());
     assert!(search::bench(&p, Duration::from_millis(100)).is_err());
 }

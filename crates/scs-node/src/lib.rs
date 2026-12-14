@@ -8,8 +8,8 @@
 //!   the emission schedule.
 //! - [`tx`]: version-1 coinbase transactions, and the transaction ids.
 //! - [`uint256`]: the 256-bit integer a target is.
-//! - [`pow`]: whether a 32-byte hash is at most a target. The byte order is
-//!   a caller choice. RandomX itself is in `scs-miner`.
+//! - [`pow`]: whether a 32-byte hash is at most a target. The hash is a
+//!   little-endian integer. RandomX itself is in `scs-miner`.
 //!
 //! `docs/specs/consensus-parameters.md`, `docs/specs/emission.md` and
 //! `docs/specs/tx-format.md` state the rules. Arithmetic is integer only.
@@ -17,9 +17,8 @@
 //! This is not a node yet. There is no block format here, and standard and
 //! burn transactions are refused, not checked. There is no RandomX hash
 //! (that is `scs-miner`), no signature or range-proof verification, no
-//! storage, and no networking. [`pow`] compares a hash with a target once
-//! the caller has chosen the byte order. A header and a fork-choice rule
-//! are later work.
+//! storage, and no networking. [`pow`] compares a hash with a target as a
+//! little-endian integer. A header and a fork-choice rule are later work.
 //!
 //! Private testnet and local development only.
 
@@ -36,7 +35,7 @@ pub mod uint256;
 
 pub use asert::{Anchor, Asert, AsertError, AsertParams};
 pub use context::{BlockTime, ChainContext, ContextError};
-pub use pow::{meets_target, HashOrder};
+pub use pow::{meets_target, HASH_ORDER};
 pub use supply::{BlockSupply, SupplyError, SupplyLedger};
 pub use timestamp::TimestampError;
 pub use tx::{CoinbaseOutput, CoinbaseTx, Extra, TxError, TxType};

@@ -456,7 +456,8 @@ fn selftest(fast: bool) -> Result<u8, String> {
     println!("Mining round trip (synthetic job, 2^250 - 1 target, 2 threads, light mode)");
     let checker = Hasher::testnet_light().map_err(|e| e.to_string())?;
     let blob: Vec<u8> = (0u8..76).collect();
-    for rule in [TargetRule::LittleEndianAtMost, TargetRule::BigEndianAtMost] {
+    {
+        let rule = TargetRule::LittleEndianAtMost;
         let name = format!("rule {rule}");
         let job = Job::new(blob.clone(), 39, target_with_bits(250), rule, 0)
             .map_err(|e| e.to_string())?;

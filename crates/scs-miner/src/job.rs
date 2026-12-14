@@ -9,12 +9,11 @@
 //! Job file version 1 writes the nonce as a 4-byte little-endian integer. The
 //! header format may need something else, which would be a version 2.
 //!
-//! # The target rule is an open decision
+//! # The target rule is a consensus constant
 //!
-//! How a 32-byte RandomX output is read as a number and compared with a
-//! 256-bit target is consensus and is not specified for SCS yet
-//! (`docs/specs/consensus-parameters.md` and pull request 22 stop before it).
-//! A job must therefore name its [`TargetRule`]. There is no default.
+//! A RandomX output is a little-endian 256-bit integer and must be at most
+//! the target (`le-at-most`, [`scs_node::HASH_ORDER`]). A job that names
+//! another order is refused.
 
 use std::fmt;
 
@@ -77,17 +76,13 @@ impl TargetRule {
         }
     }
 
-    /// Whether `hash` meets `target` (a big-endian number). Comparing two
-    /// big-endian byte arrays of equal length lexicographically is comparing
-    /// the numbers.
+    /// Whether `hash` meets `target` under the consensus little-endian order.
+    ///
+    /// `self` is ignored: both historical names call the same check, and a
+    /// job that is not little-endian is refused before it can be mined.
     pub fn meets(self, hash: &[u8; 32], target: &[u8; 32]) -> bool {
-        // The same comparison `scs-node` uses, so a job and a later block
-        // check cannot drift. The order is still chosen by the job file.
-        let order = match self {
-            Self::LittleEndianAtMost => scs_node::HashOrder::LittleEndian,
-            Self::BigEndianAtMost => scs_node::HashOrder::BigEndian,
-        };
-        scs_node::meets_target(hash, scs_node::U256::from_be_bytes(*target), order)
+        let _ = self;
+        scs_node::meets_target(hash, scs_node::U256::from_be_bytes(*target))
     }
 }
 
@@ -106,10 +101,15 @@ pub enum JobError {
     Blob(HexError),
     EmptyBlob,
     BlobTooLong(usize),
-    NonceOutOfRange { offset: usize, blob_len: usize },
+    NonceOutOfRange {
+        offset: usize,
+        blob_len: usize,
+    },
     Target(HexError),
     TargetLength(usize),
     MissingTargetRule,
+    /// The job named an order other than the consensus little-endian reading.
+    NotConsensusOrder(String),
 }
 
 impl fmt::Display for JobError {
@@ -133,9 +133,11 @@ impl fmt::Display for JobError {
             Self::TargetLength(n) => write!(f, "target has {n} hex digits; it must have 64"),
             Self::MissingTargetRule => write!(
                 f,
-                "target_rule is not set. How a RandomX hash is compared with the target is an open \
-                 consensus decision for SCS (see docs/mining.md), so a job must say it: \
-                 \"le-at-most\" or \"be-at-most\""
+                "target_rule is not set. The consensus reading is \"le-at-most\""
+            ),
+            Self::NotConsensusOrder(rule) => write!(
+                f,
+                "target_rule {rule:?} is not the consensus order \"le-at-most\""
             ),
         }
     }
@@ -189,6 +191,9 @@ impl Job {
                 offset: nonce_offset,
                 blob_len: blob.len(),
             });
+        }
+        if rule != TargetRule::LittleEndianAtMost {
+            return Err(JobError::NotConsensusOrder(rule.as_str().to_string()));
         }
         Ok(Self {
             blob,
@@ -329,7 +334,7 @@ mod tests {
 
     #[test]
     fn refuses_other_networks_versions_and_fields() {
-        let good = sample_toml("target_rule = \"be-at-most\"\n");
+        let good = sample_toml("target_rule = \"le-at-most\"\n");
         let main = good.replace(TESTNET, "scs-mainnet");
         assert_eq!(
             Job::from_toml(&main),
@@ -344,7 +349,7 @@ mod tests {
     #[test]
     fn nonce_must_fit() {
         let t = [0xff; 32];
-        let r = TargetRule::BigEndianAtMost;
+        let r = TargetRule::LittleEndianAtMost;
         assert!(Job::new(vec![0; 4], 0, t, r, 0).is_ok());
         assert_eq!(
             Job::new(vec![0; 4], 1, t, r, 0),
@@ -375,7 +380,7 @@ mod tests {
 
     #[test]
     fn nonce_is_little_endian_at_the_offset() {
-        let job = Job::new(vec![0; 8], 2, [0xff; 32], TargetRule::BigEndianAtMost, 0).unwrap();
+        let job = Job::new(vec![0; 8], 2, [0xff; 32], TargetRule::LittleEndianAtMost, 0).unwrap();
         assert_eq!(
             job.blob_with_nonce(0x0403_0201),
             vec![0, 0, 1, 2, 3, 4, 0, 0]
@@ -383,45 +388,38 @@ mod tests {
     }
 
     #[test]
-    fn rules_read_the_hash_in_opposite_orders() {
-        let mut hash = [0u8; 32];
-        hash[0] = 1; // smallest under little-endian, largest byte first under big-endian
-        let target = target_with_bits(8); // 0x00..00ff
-        assert!(TargetRule::LittleEndianAtMost.meets(&hash, &target));
-        assert!(!TargetRule::BigEndianAtMost.meets(&hash, &target));
+    fn a_hash_valid_only_under_the_other_order_is_rejected() {
         let mut hash = [0u8; 32];
         hash[31] = 1;
+        let target = target_with_bits(8);
         assert!(!TargetRule::LittleEndianAtMost.meets(&hash, &target));
-        assert!(TargetRule::BigEndianAtMost.meets(&hash, &target));
+        assert!(!TargetRule::BigEndianAtMost.meets(&hash, &target));
+        assert_eq!(
+            Job::from_toml(&sample_toml("target_rule = \"be-at-most\"\n")),
+            Err(JobError::NotConsensusOrder("be-at-most".into()))
+        );
     }
 
     #[test]
     fn equal_meets_and_one_more_does_not() {
         let target = target_with_bits(100);
-        for rule in [TargetRule::LittleEndianAtMost, TargetRule::BigEndianAtMost] {
-            let mut hash = target;
-            if rule == TargetRule::LittleEndianAtMost {
-                hash.reverse();
-            }
-            assert!(rule.meets(&hash, &target));
-            // target + 1 = 2^100
-            let mut above = [0u8; 32];
-            above[31 - 12] = 0x10;
-            if rule == TargetRule::LittleEndianAtMost {
-                above.reverse();
-            }
-            assert!(!rule.meets(&above, &target));
-        }
+        let rule = TargetRule::LittleEndianAtMost;
+        let mut hash = target;
+        hash.reverse();
+        assert!(rule.meets(&hash, &target));
+        let mut above = [0u8; 32];
+        above[31 - 12] = 0x10;
+        above.reverse();
+        assert!(!rule.meets(&above, &target));
     }
 
     #[test]
     fn trivial_target_accepts_everything() {
         let trivial = hex::decode_32(scs_emission::network::TESTNET_TRIVIAL_TARGET_HEX).unwrap();
         assert_eq!(trivial, target_with_bits(256));
-        for rule in [TargetRule::LittleEndianAtMost, TargetRule::BigEndianAtMost] {
-            assert!(rule.meets(&[0xff; 32], &trivial));
-            assert!(rule.meets(&[0; 32], &trivial));
-        }
+        let rule = TargetRule::LittleEndianAtMost;
+        assert!(rule.meets(&[0xff; 32], &trivial));
+        assert!(rule.meets(&[0; 32], &trivial));
     }
 
     #[test]
