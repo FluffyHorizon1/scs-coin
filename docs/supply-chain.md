@@ -14,7 +14,8 @@ CI (`.github/workflows/ci.yml`) runs on pull requests and on pushes to `main`.
 | `cargo deny check` | Licence allow-list, bans, crate sources, yanked crates, and the RustSec advisory database. The advisory ignore list in `deny.toml` is empty. |
 | gitleaks | Secret scan of the full git history on pull requests and on pushes to `main`, using gitleaks 8.30.1. The binary is the upstream release archive, and CI checks it against the sha256 published with that release before running it. The job is not given a token. |
 | Action pins | Every action under `.github/workflows` is pinned to a full commit SHA. The version tag is a trailing comment. `actions/checkout` is v5.1.0 (Node 24). |
-| Dependabot | `.github/dependabot.yml` opens weekly update pull requests for the `github-actions` ecosystem. It does not merge them. |
+| Dependabot | `.github/dependabot.yml` opens weekly update pull requests for `github-actions` and for Cargo. Cargo minor and patch updates are one group. Each ecosystem is limited to five open pull requests. Dependabot does not merge them. |
+| Runners | Each job runs on `ubuntu-24.04` and has a `timeout-minutes` limit. |
 
 `cargo deny check` must keep failing on **RUSTSEC-2026-0387** (`crypto-bigint` before 0.7.6) and **RUSTSEC-2026-0620** (`curve25519-dalek` 4.x on x86_64, patched in `>= 5.1.0`). Those identifiers are not in `deny.toml`'s `ignore` list, and they must not be added. The workspace does not link the `monero-oxide` 0.1.0 line that pulls both.
 
