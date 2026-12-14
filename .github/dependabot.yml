@@ -5,8 +5,14 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns:
+          - "*"
     # Action pins are full commit SHAs with the version in a trailing
     # comment. Dependabot opens an update pull request; it does not merge.
+    # The gitleaks version and sha256 in ci.yml are bumped by hand.
+    # Dependabot does not update that install.
   - package-ecosystem: cargo
     directory: /
     schedule:

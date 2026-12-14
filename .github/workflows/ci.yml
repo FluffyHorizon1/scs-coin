@@ -84,7 +84,8 @@ jobs:
           fetch-depth: 0
       # The binary is the upstream release archive, checked against the
       # sha256 published beside that release. No action downloads it, and
-      # this job is not given a token.
+      # this job is not given a token. The version and the sha256 are
+      # bumped by hand. Dependabot does not update them.
       - name: Install gitleaks 8.30.1
         run: |
           set -euo pipefail
