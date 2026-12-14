@@ -24,8 +24,9 @@
 //!
 //! The node is responsible for checking each spend's proof against the
 //! nullifier and anchor it publishes. This crate checks the ledger side:
-//! no double spend, each spend's anchor, room in the tree, consecutive
-//! heights, and the 60-block delay before a coinbase note enters the tree.
+//! canonical encodings for the tree hash, no double spend, each spend's
+//! anchor, room in the tree, consecutive heights, and the 60-block delay
+//! before a coinbase note enters the tree.
 
 #![forbid(unsafe_code)]
 
@@ -84,6 +85,9 @@ pub enum LedgerError {
     },
     /// No block to roll back, or the tip is past the reorg depth.
     NothingToUndo,
+    /// A nullifier, commitment, or anchor is not the canonical encoding for
+    /// this tree hash. The text is `nullifier`, `commitment`, or `anchor`.
+    NonCanonical(&'static str),
 }
 
 impl fmt::Display for LedgerError {
@@ -109,6 +113,9 @@ impl fmt::Display for LedgerError {
                 capacity,
             } => write!(f, "tree holds {size} of {capacity}, block adds {adding}"),
             Self::NothingToUndo => f.write_str("no block can be rolled back"),
+            Self::NonCanonical(kind) => {
+                write!(f, "{kind} is not the canonical encoding for this tree hash")
+            }
         }
     }
 }

@@ -1,9 +1,11 @@
 //! 32-byte ledger values.
 //!
 //! In the prototype transfer circuit a digest is eight KoalaBear field
-//! elements, which encode as 32 bytes. This crate treats every value as
-//! opaque bytes. Rejecting a non-canonical encoding (PQ threat model §5.2)
-//! is the transaction decoder's job, before a value reaches the ledger.
+//! elements, which encode as 32 bytes. Which of those bytes are canonical
+//! depends on the tree hash ([`crate::TreeHasher::canonicalize`]). The
+//! ledger refuses any other encoding on insert and looks nullifiers up in
+//! canonical form, so a second encoding of a spent nullifier cannot pass
+//! as a new one.
 
 use core::fmt;
 
@@ -11,9 +13,18 @@ macro_rules! digest_type {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $name(pub [u8; 32]);
+        pub struct $name([u8; 32]);
 
         impl $name {
+            /// The bytes as given.
+            ///
+            /// This does not check canonicality. That depends on the tree
+            /// hash, and [`crate::LedgerState`] checks it.
+            #[must_use]
+            pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+                Self(bytes)
+            }
+
             /// The raw bytes.
             #[must_use]
             pub const fn as_bytes(&self) -> &[u8; 32] {

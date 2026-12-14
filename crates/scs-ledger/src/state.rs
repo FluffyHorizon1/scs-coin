@@ -10,6 +10,7 @@
 //! The checks here are the ledger's share of double-spend and membership
 //! safety:
 //!
+//! - every nullifier, commitment and anchor is canonical for the tree hash;
 //! - no nullifier twice in one block, and none that is already spent;
 //! - every spend names an anchor, and that anchor is a root the tree had
 //!   after an earlier block, within the anchor rule;
@@ -184,7 +185,7 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
     /// The current tree root.
     #[must_use]
     pub fn root(&self) -> Root {
-        Root(self.tree.root())
+        Root::from_bytes(self.tree.root())
     }
 
     /// Commitments in the tree.
@@ -200,9 +201,18 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
     }
 
     /// Whether `nf` is spent.
+    ///
+    /// Lookup uses the canonical encoding. A second encoding of a spent
+    /// nullifier is reported spent. An encoding the tree hash does not
+    /// recognise is also reported spent, so it cannot be treated as free.
+    /// [`Self::check`] still rejects that block as non-canonical rather
+    /// than as a double spend.
     #[must_use]
     pub fn is_spent(&self, nf: &Nullifier) -> bool {
-        self.nullifiers.contains(nf)
+        match self.tree.canonicalize(nf.as_bytes()) {
+            Some(canon) => self.nullifiers.contains(&Nullifier::from_bytes(canon)),
+            None => true,
+        }
     }
 
     /// Blocks that can still be rolled back.
@@ -233,6 +243,15 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
         )
     }
 
+    /// Reject `bytes` unless they are the canonical encoding for this tree hash.
+    fn require_canonical(&self, bytes: &[u8; 32], kind: &'static str) -> Result<(), LedgerError> {
+        if self.tree.canonicalize(bytes) == Some(*bytes) {
+            Ok(())
+        } else {
+            Err(LedgerError::NonCanonical(kind))
+        }
+    }
+
     /// Check `delta` against the state, without changing anything.
     ///
     /// # Errors
@@ -251,16 +270,31 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
             });
         }
         for spend in &delta.spends {
+            self.require_canonical(spend.nullifier.as_bytes(), "nullifier")?;
+            self.require_canonical(spend.anchor.as_bytes(), "anchor")?;
+        }
+        for cm in &delta.commitments {
+            self.require_canonical(cm.as_bytes(), "commitment")?;
+        }
+        for cm in &delta.coinbase {
+            self.require_canonical(cm.as_bytes(), "commitment")?;
+        }
+        for spend in &delta.spends {
             self.anchors
                 .check(&spend.anchor, delta.height, self.params.anchors)?;
         }
         let mut seen = HashSet::with_capacity(delta.spends.len());
         for spend in &delta.spends {
-            if !seen.insert(spend.nullifier) {
-                return Err(LedgerError::DuplicateNullifierInBlock(spend.nullifier));
+            let canon = Nullifier::from_bytes(
+                self.tree
+                    .canonicalize(spend.nullifier.as_bytes())
+                    .expect("canonical nullifier"),
+            );
+            if !seen.insert(canon) {
+                return Err(LedgerError::DuplicateNullifierInBlock(canon));
             }
-            if self.nullifiers.contains(&spend.nullifier) {
-                return Err(LedgerError::NullifierAlreadySpent(spend.nullifier));
+            if self.nullifiers.contains(&canon) {
+                return Err(LedgerError::NullifierAlreadySpent(canon));
             }
         }
         let matured = matured_notes(&self.pending, delta.height);
@@ -286,7 +320,7 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
         let prepared = self.prepare(delta)?;
         let mut tree = self.tree.clone();
         for cm in prepared.matured.iter().chain(&delta.commitments) {
-            tree.append(cm.0).map_err(tree_full)?;
+            tree.append(*cm.as_bytes()).map_err(tree_full)?;
         }
         Ok(digest_of(
             self.next_height + 1,
@@ -314,13 +348,13 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
             state_before: self.state_digest(),
         };
         for cm in prepared.matured.iter().chain(&delta.commitments) {
-            // `prepare` proved there is room.
-            self.tree.append(cm.0).map_err(tree_full)?;
+            // `prepare` proved there is room and that the bytes are canonical.
+            self.tree.append(*cm.as_bytes()).map_err(tree_full)?;
         }
         self.chain = next_chain(&self.chain, &delta);
         self.nullifiers.extend(undo.nullifiers.iter().copied());
         self.pending = prepared.pending;
-        self.anchors.push(Root(self.tree.root()));
+        self.anchors.push(Root::from_bytes(self.tree.root()));
         self.next_height += 1;
 
         self.undo.push_back(undo);
@@ -427,7 +461,7 @@ fn pending_digest(pending: &VecDeque<PendingCoinbase>) -> [u8; 32] {
         m.extend_from_slice(&batch.unlock_height.to_le_bytes());
         m.extend_from_slice(&(batch.notes.len() as u64).to_le_bytes());
         for note in &batch.notes {
-            m.extend_from_slice(&note.0);
+            m.extend_from_slice(note.as_bytes());
         }
     }
     scs_crypto::domain_separated_sha3_256(PENDING_DOMAIN, &m)

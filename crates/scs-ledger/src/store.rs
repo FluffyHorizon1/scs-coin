@@ -53,13 +53,53 @@ impl<H: TreeHasher + Clone> LedgerStore<H> {
     ) -> Result<(Self, OpenReport), StoreError> {
         let mut state = LedgerState::new(hasher, params)?;
         let body = codec::encode_params::<H>(&params);
-        let (journal, records, tail) = Journal::open(path, &body)?;
+        let (mut journal, records, tail, legacy_body) = Journal::open(path, &body)?;
 
         let mut report = OpenReport {
             blocks: 0,
             undos: 0,
             tail,
         };
+        if let Some(v1_body) = legacy_body {
+            if v1_body != codec::encode_params_v1::<H>(&params) {
+                return Err(StoreError::HeaderMismatch);
+            }
+            let mut rewritten = Vec::new();
+            for record in records {
+                match record.kind {
+                    KIND_BLOCK => {
+                        let (delta, rest) = codec::decode_delta_v1(&record.payload)
+                            .ok_or(StoreError::BadRecord("block delta"))?;
+                        if digest_only(rest).is_none() {
+                            return Err(StoreError::BadRecord("block digest"));
+                        }
+                        let post = state.preview(&delta)?;
+                        state.apply(delta.clone())?;
+                        let mut payload = codec::encode_delta(&delta);
+                        payload.extend_from_slice(&post);
+                        rewritten.push((KIND_BLOCK, payload));
+                        report.blocks += 1;
+                    }
+                    KIND_UNDO => {
+                        let (height, _) =
+                            decode_undo(&record.payload).ok_or(StoreError::BadRecord("undo"))?;
+                        let (tip, post) = state.preview_undo()?;
+                        if tip != height {
+                            return Err(StoreError::BadRecord("undo height"));
+                        }
+                        state.undo_tip()?;
+                        let mut payload = Vec::with_capacity(8 + 32);
+                        payload.extend_from_slice(&height.to_le_bytes());
+                        payload.extend_from_slice(&post);
+                        rewritten.push((KIND_UNDO, payload));
+                        report.undos += 1;
+                    }
+                    _ => return Err(StoreError::BadRecord("kind")),
+                }
+            }
+            journal.rewrite_v2(&body, &rewritten)?;
+            return Ok((Self { state, journal }, report));
+        }
         for record in records {
             match record.kind {
                 KIND_BLOCK => {
@@ -150,4 +190,78 @@ fn decode_undo(bytes: &[u8]) -> Option<(u64, [u8; 32])> {
     }
     let height = u64::from_le_bytes(bytes[..8].try_into().ok()?);
     Some((height, bytes[8..].try_into().ok()?))
+}
+
+#[cfg(test)]
+mod migrate {
+    use super::*;
+    use crate::journal::encode_v1_file;
+    use crate::tree::TreeHasher;
+
+    #[derive(Clone)]
+    struct IdHash;
+
+    impl TreeHasher for IdHash {
+        const ID: &'static [u8] = b"migrate-test";
+        fn empty_leaf(&self) -> [u8; 32] {
+            [0; 32]
+        }
+        fn combine(&self, level: u8, left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+            let mut m = [0u8; 65];
+            m[0] = level;
+            m[1..33].copy_from_slice(left);
+            m[33..].copy_from_slice(right);
+            scs_crypto::domain_separated_sha3_256(b"migrate", &m)
+        }
+        fn canonicalize(&self, bytes: &[u8; 32]) -> Option<[u8; 32]> {
+            Some(*bytes)
+        }
+    }
+
+    fn v1_block(height: u64, commitment: [u8; 32]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&height.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&commitment);
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&[0u8; 32]);
+        out
+    }
+
+    #[test]
+    fn a_version_1_journal_is_rewritten_as_version_2() {
+        let path = std::env::temp_dir().join(format!(
+            "scs-ledger-v1-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let params = LedgerParams {
+            tree_depth: 4,
+            anchors: crate::AnchorRule { max_age: None },
+            max_reorg_depth: 4,
+        };
+        let body = codec::encode_params_v1::<IdHash>(&params);
+        let payload = v1_block(0, [9; 32]);
+        let bytes = encode_v1_file(&body, &[(KIND_BLOCK, &payload)]);
+        std::fs::write(&path, &bytes).unwrap();
+
+        let (store, report) = LedgerStore::open(&path, IdHash, params).expect("migrate");
+        assert_eq!(report.blocks, 1);
+        assert_eq!(store.state().commitment_count(), 1);
+        assert_eq!(store.state().next_height(), 1);
+
+        let migrated = std::fs::read(&path).unwrap();
+        let version = u16::from_le_bytes(migrated[8..10].try_into().unwrap());
+        assert_eq!(version, 2);
+        drop(store);
+
+        let (again, report) = LedgerStore::open(&path, IdHash, params).expect("reopen");
+        assert_eq!(report.blocks, 1);
+        assert_eq!(again.state().commitment_count(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
 }

@@ -19,9 +19,10 @@ The **state digest** hashes the next height, tree size, root, nullifier count an
 A block's ledger effect is a `BlockDelta`: height, spends, ordinary commitments, and coinbase commitments. A spend is a pair, nullifier and anchor. `LedgerState::apply` checks all of it before changing anything:
 
 1. The height is the next height.
-2. Every spend names an anchor, and that anchor is a root the tree had after an earlier block, within the anchor rule. A block cannot anchor to its own new root. An anchor cannot appear without the spend that names it.
-3. No nullifier appears twice in the block, and none is already spent.
-4. The tree has room for the ordinary commitments and for any coinbase notes that mature in this block.
+2. Every nullifier, commitment, coinbase note and anchor is the canonical encoding for the tree hash. Lookup of a nullifier uses that encoding, so a second encoding of a spent nullifier is not a new spend. The block that carries the second encoding is rejected.
+3. Every spend names an anchor, and that anchor is a root the tree had after an earlier block, within the anchor rule. A block cannot anchor to its own new root. An anchor cannot appear without the spend that names it.
+4. No nullifier appears twice in the block, and none is already spent.
+5. The tree has room for the ordinary commitments and for any coinbase notes that mature in this block.
 
 Coinbase and genesis notes are not appended in the block that creates them. They are queued and appended when the block `COINBASE_MATURITY_BLOCKS` (60) later is applied, before that block's ordinary commitments. No anchor from the intervening blocks contains them. The maturity block's own spends still name an earlier root, so the new notes are first usable as an anchor in the following block. Rollback restores the queue.
 
@@ -41,7 +42,7 @@ body   = network magic | u16 id_len | tree-hash id | u8 depth
          | u64 coinbase_maturity
 record = u32 len | u8 kind | [8] head_tag | payload | [32] link
 
-header_link = SHA3-ds(".../journal/header/v1", header bytes)
+header_link = SHA3-ds(".../journal/header/v2", header bytes)
 head_tag    = SHA3-ds(".../journal/head/v1",   prev_link | len | kind)[..8]
 link        = SHA3-ds(".../journal/record/v1", prev_link | len | kind | payload)
 ```
@@ -53,6 +54,7 @@ Kind `1` is a block (delta encoding, then the 32-byte state digest after it). Ki
 | File ends mid-record, or the final record fails its link, or the tail is all zeros | Torn write from a crash. Cut off, flushed, and reported in `OpenReport::tail`. |
 | A record before the final one fails its tag or link | `Corrupt { offset }`. The file is not truncated. |
 | Header from another network, tree hash or parameter set | `HeaderMismatch`. |
+| Version-1 file (header domain `.../journal/header/v1`, no maturity field) | The hash chain is checked, the records are replayed, and the file is rewritten as version 2. A version-1 state digest is not compared, because the state domain and the pending queue changed. A record whose nullifier list and anchor list differ in length is refused. |
 | Replay gives a different state digest | `DigestMismatch { height }`. |
 | Another process has the file open | `Locked` (exclusive OS file lock). |
 | A write fails part-way | The partial record is cut off. If that fails too, the journal refuses further writes until reopened. |
