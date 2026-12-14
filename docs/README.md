@@ -13,7 +13,7 @@ This directory is the M1 design pack for the private repository. It records arch
 | [In-house exchange](exchange.md) | Custodial CLOB, wallets, signing, and GBP rails. Testnet only. |
 | [Treasury stabiliser](treasury-stabiliser.md) | Soft floor and buybacks from GBP reserves. Not a peg. Testnet only. |
 | [Threat model](threat-model.md) | Assets, adversaries, privacy goals, mitigations, owners, residual risk. |
-| [Transaction format](specs/tx-format.md) | Versioned transactions, proofs, serialisation, non-malleable ids, fees. The version-1 coinbase and the ids are implemented in `crates/scs-node`. |
+| [Transaction format](specs/tx-format.md) | Versioned transactions, proofs, serialisation, non-malleable ids, fees. The version-1 coinbase in `crates/scs-node` is the Pedersen commitment and one-time stealth key. [ADR 0010](adr/0010-pq-transaction-model.md) replaces that design at the PQ-4 testnet genesis reset. The replacement is **not built. Not audited.** |
 | [Emission spec](specs/emission.md) | 15-decimal `u128` schedule and the 0.3-coin tail. Reference code is `crates/scs-emission`. |
 | [Consensus parameters](specs/consensus-parameters.md) | 120-second blocks, ASERT, RandomX on the private testnet. The difficulty, timestamp, and supply rules are implemented in `crates/scs-node`. |
 | [Genesis pre-mine](specs/genesis-premine.md) | Testnet public 1,600,000 output. |

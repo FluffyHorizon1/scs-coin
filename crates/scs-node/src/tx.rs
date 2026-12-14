@@ -1,5 +1,12 @@
 //! Version-1 transactions: the coinbase codec and the transaction ids.
 //!
+//! This version-1 coinbase is the Pedersen commitment and one-time stealth
+//! key in `docs/specs/tx-format.md`. ADR 0010
+//! (`docs/adr/0010-pq-transaction-model.md`) replaces that design at the
+//! PQ-4 testnet genesis reset: coinbase notes enter the shielded pool as
+//! hash commitments, with the value visible on entry. The replacement is
+//! not built. Not audited. This module still implements the version-1 codec.
+//!
 //! `docs/specs/tx-format.md` defines the format. This module decodes and
 //! encodes the one transaction type a node can check without
 //! private-transaction cryptography: the coinbase (§9). Decoding and then
