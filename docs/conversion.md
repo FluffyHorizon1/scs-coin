@@ -4,7 +4,7 @@
 
 This document is the conversion design from TECH-INPUT v4 §6. It states what the SCS chain must be able to do so a swap can be written later. It does not specify a swap state machine, and it does not move money. The in-house exchange, which is the default GBP path, is [exchange.md](exchange.md). Transaction bytes are [specs/tx-format.md](specs/tx-format.md).
 
-**5 Dec 2026.** Any SCS view key, view-only key, or shareable output view key below is history. [ADR 0010](adr/0010-pq-transaction-model.md) decides there are no view keys and no per-note or selective disclosure. A sentence that describes Monero's own view key is a description of that other chain.
+**5 Dec 2026.** Any SCS view key, view-only key, or shareable output view key below is history. [ADR 0010](adr/0010-pq-transaction-model.md) decides there are no view keys and no per-note or selective disclosure. A sentence that describes Monero's own view key is a description of that other chain. The SCS ↔ BTC swap relies on a shareable lock view key in the published design. ADR 0010 decides there is no view key. How that swap can work without one is open. This document does not add a view key. Exchange proof of reserves is undecided. The earlier private reserve proof is superseded history, not a current method.
 
 ## 1. Two paths
 
@@ -32,7 +32,7 @@ SCS is in Monero's seat when the other chain is Bitcoin. SCS is in Bitcoin's sea
 | Requirement | Why it exists | Where it is specified |
 |---|---|---|
 | Joint-key outputs (2-of-2) | Lock coins to `s_a + s_b` with no custodian. | Ed25519 point addition. A FROST or MuSig2-style protocol is later, and only from an audited implementation. |
-| A view key for the lock that is not the account view key (superseded by ADR 0010) | Both swap parties must see the locked amount. | Carrot-style per-transaction keys. Revealing one output's view must not reveal the wallet. |
+| A shareable lock view key | The published BTC ↔ XMR design uses one so both parties can see the lock. [ADR 0010](adr/0010-pq-transaction-model.md) decides there is no view key. How the SCS ↔ BTC swap can work without one is open. This row does not add a view key. | Not specified. |
 | Cross-curve DLEQ | Show that an ed25519 point and a secp256k1 point hide the same scalar. | Reuse a reviewed implementation. Never write a DLEQ in-house. |
 | Adaptor signatures on an SCS spend | Needed when SCS is the scripted side (SCS ↔ XMR). | Open research: adaptor signatures over CLSAG or FCMP++ are not a settled construction. The reserved path is a dedicated swap output spent with a plain Schnorr/EdDSA signature by the aggregate key, where adaptor signatures are understood. |
 | A timelocked refund path | The scripted side must be able to cancel after a timeout. | Reserved output type in the transaction spec: spendable by the aggregate key, or by the refund key after a height. These outputs are distinguishable. That cost is accepted because the type is opt-in. The feature stays minimal. Monero's experience with arbitrary unlock times is that they fingerprint; we do not add a general unlock time on ordinary outputs. |
@@ -43,7 +43,7 @@ SCS is in Monero's seat when the other chain is Bitcoin. SCS is in Bitcoin's sea
 
 | Pair | Scripted side | What SCS needs |
 |---|---|---|
-| SCS ↔ BTC | Bitcoin (Taproot or segwit), same split as BTC ↔ XMR, with SCS in Monero's role. | Joint keys, a shareable output view key (superseded by ADR 0010), and a DLEQ. Lowest-risk first swap. |
+| SCS ↔ BTC | Bitcoin (Taproot or segwit), same split as BTC ↔ XMR, with SCS in Monero's role. | Joint keys and a DLEQ. The published design also uses a shareable lock view key. [ADR 0010](adr/0010-pq-transaction-model.md) decides there is no view key. How this swap can work without one is open. This row does not add a view key. Lowest-risk first swap. |
 | SCS ↔ XMR | SCS, because XMR is scriptless. | The reserved swap output, timelocks, adaptor signatures, and non-malleable ids. This is the reason those fields exist. |
 | Via the exchange | Neither chain. | Custodial conversion. The simple default for this phase. |
 

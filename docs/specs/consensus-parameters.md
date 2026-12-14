@@ -138,7 +138,7 @@ The bullets below are the version-1 coinbase: a public amount, a one-time stealt
 [ADR 0010](../adr/0010-pq-transaction-model.md) replaces this design at the PQ-4 testnet genesis reset. Coinbase and genesis notes then enter the shielded pool as hash commitments, with the value visible on entry. **Not built. Not audited.**
 
 - The coinbase amount is public cleartext, so issuance is auditable from the chain.
-- A non-genesis coinbase output pays a one-time stealth key (a Pedersen commitment). That is the version-1 output in `scs-node`. [ADR 0010](../adr/0010-pq-transaction-model.md) replaces it at the PQ-4 testnet genesis reset. The replacement is **not built. Not audited.**
+- A non-genesis coinbase output pays a one-time stealth key and carries a Pedersen commitment to the public amount, with its blinding published. That is the version-1 output in `scs-node`. [ADR 0010](../adr/0010-pq-transaction-model.md) replaces it at the PQ-4 testnet genesis reset. The replacement is **not built. Not audited.**
 - Spend maturity is **60 blocks** (`network::COINBASE_MATURITY_BLOCKS`), the same window Monero uses.
 - The amount equals `scheduled_issuance(height) + fees`, with fees in atomic units.
 

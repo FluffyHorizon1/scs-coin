@@ -33,3 +33,5 @@ These are listed so this pack does not pretend to close them. Owners are Finnian
 - Sentinel PayCheck on the GBP path: **proposed** by the Sentinel PM, not confirmed.
 - External audit budget, and repository access. Settings and visibility stay with Finnian.
 - Off-chain treasury attestation. With no treasury view key, holdings cannot be proven from the chain after entry. Owner: Finnian. Signed statements and auditor access to wallet records are options. No method is chosen. [ADR 0010](0010-pq-transaction-model.md).
+- The SCS ↔ BTC swap in [conversion.md](../conversion.md) relies on a shareable lock view key. [ADR 0010](0010-pq-transaction-model.md) decides there is no view key. How that swap can work without one is open. This item does not add a view key.
+- Exchange proof of reserves. It is undecided. The earlier private reserve proof is superseded history, not a current method. [ADR 0010](0010-pq-transaction-model.md).
