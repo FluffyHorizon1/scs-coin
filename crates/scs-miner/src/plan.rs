@@ -72,6 +72,12 @@ pub struct Plan {
     pub huge_pages_needed: u64,
     pub notes: Vec<String>,
     pub warnings: Vec<String>,
+    /// The caller asked for more threads than fit in free memory.
+    ///
+    /// `init` will not write that configuration unless `--force` is passed.
+    /// `bench` and `mine` still refuse to run it: an overcommit would build
+    /// one dataset per thread.
+    pub exceeds_memory: bool,
 }
 
 /// Large pages for `threads` hashers in `mode`, in pages of `page_bytes`.
@@ -118,6 +124,7 @@ pub fn recommend(
             probe.os
         ));
     }
+    let explicit = threads.is_some();
     let threads = match threads {
         Some(asked) => {
             let asked = asked.clamp(1, MAX_THREADS);
@@ -134,6 +141,7 @@ pub fn recommend(
         }
         None => auto,
     };
+    let exceeds_memory = explicit && limits.memory.is_some_and(|fit| threads > fit);
 
     let page_bytes = probe
         .memory
@@ -183,6 +191,7 @@ pub fn recommend(
         huge_pages_needed: needed,
         notes,
         warnings,
+        exceeds_memory,
     }
 }
 
@@ -246,9 +255,22 @@ mod tests {
     fn asking_for_more_threads_is_kept_with_a_warning() {
         let p = recommend(&machine(4, 32, None, 0), None, Some(12), None);
         assert_eq!(p.threads, 12);
+        assert!(!p.exceeds_memory);
         assert!(p.warnings.iter().any(|w| w.contains("4 is recommended")));
         let p = recommend(&machine(4, 32, None, 0), None, Some(100_000), None);
         assert_eq!(p.threads, MAX_THREADS);
+    }
+
+    #[test]
+    fn asking_for_more_threads_than_memory_is_flagged() {
+        // 8 GiB available, fast mode: 3 hashers fit. Asking for 8 does not.
+        let p = recommend(&machine(8, 8, Some(32), 0), Some(Mode::Fast), Some(8), None);
+        assert_eq!(p.limits.memory, Some(3));
+        assert_eq!(p.threads, 8);
+        assert!(p.exceeds_memory);
+        let auto = recommend(&machine(8, 8, Some(32), 0), Some(Mode::Fast), None, None);
+        assert!(!auto.exceeds_memory);
+        assert_eq!(auto.threads, 3);
     }
 
     #[test]

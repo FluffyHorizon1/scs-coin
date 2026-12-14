@@ -20,5 +20,6 @@ path = "src/main.rs"
 # release's `Debug` output to detect a VM that RandomX failed to create.
 randomx-rs = "=1.6.0"
 scs-emission = { path = "../scs-emission", version = "0.0.0" }
+scs-node = { path = "../scs-node", version = "0.0.0" }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 toml = { version = "1.2", default-features = false, features = ["std", "serde", "parse"] }

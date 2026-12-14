@@ -269,6 +269,15 @@ pub fn probe_vm_with_flags(key: &[u8], vm_flags: RandomXFlag) -> Result<bool, Po
         detail: e.to_string(),
     })?;
     let vm = RandomXVM::new(vm_flags, Some(cache), None).map_err(other)?;
+    let debug = format!("{vm:?}");
+    // `vm_is_null` reads this Debug text. A randomx-rs release that prints
+    // the pointer differently must fail here, not silently stop detecting a
+    // NULL VM. The dependency stays pinned to 1.6.0 for that reason.
+    if !debug.contains("vm: 0x") {
+        return Err(PowError::Other(format!(
+            "randomx-rs Debug no longer matches the NULL-VM check: {debug}"
+        )));
+    }
     Ok(!vm_is_null(&vm))
 }
 

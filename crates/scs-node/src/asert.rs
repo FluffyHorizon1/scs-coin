@@ -33,8 +33,9 @@
 //! the genesis block be the anchor: the specification does not allow it,
 //! and Bitcoin Cash Node's code computes a genesis anchor differently.
 //!
-//! This module computes targets. It does not hash anything, and it does not
-//! compare a hash with a target.
+//! This module computes targets. It does not hash anything. Comparing a hash
+//! with a target is [`crate::pow`], and the byte order of that comparison is
+//! still chosen by the caller.
 
 use core::fmt;
 

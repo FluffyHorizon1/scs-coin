@@ -81,7 +81,13 @@ impl TargetRule {
     /// big-endian byte arrays of equal length lexicographically is comparing
     /// the numbers.
     pub fn meets(self, hash: &[u8; 32], target: &[u8; 32]) -> bool {
-        self.hash_as_big_endian(hash) <= *target
+        // The same comparison `scs-node` uses, so a job and a later block
+        // check cannot drift. The order is still chosen by the job file.
+        let order = match self {
+            Self::LittleEndianAtMost => scs_node::HashOrder::LittleEndian,
+            Self::BigEndianAtMost => scs_node::HashOrder::BigEndian,
+        };
+        scs_node::meets_target(hash, scs_node::U256::from_be_bytes(*target), order)
     }
 }
 

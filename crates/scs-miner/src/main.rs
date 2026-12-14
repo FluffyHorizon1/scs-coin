@@ -178,6 +178,14 @@ fn init(
     print_machine(&probe);
     let plan = plan::recommend(&probe, mode, threads, large_pages);
     print_plan("Plan", &plan);
+    if plan.exceeds_memory && !force {
+        let fit = plan.limits.memory.unwrap_or(0);
+        return Err(format!(
+            "{} {} threads do not fit in free memory ({} do). Pass --force to write this \
+             configuration anyway. `scs-miner bench` and `scs-miner mine` still refuse to run it.",
+            plan.threads, plan.mode, fit
+        ));
+    }
     let path = path
         .or_else(config::default_path)
         .ok_or("no home directory is set; pass --config PATH")?;
