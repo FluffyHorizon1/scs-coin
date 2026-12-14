@@ -121,7 +121,7 @@ Chain-specific notes:
 
 Withdrawal controls: per-user and global velocity limits, an address allow-list with a cool-down, a second person above a threshold, and a circuit breaker when reconciliation breaks. The threshold amounts are policy, unset here.
 
-Proof of reserves uses the private reserve proof in [ADR 0002](adr/0002-fully-private.md), given to auditors (superseded by ADR 0010). Publishing exchange addresses would mark the exchange's flows on a chain whose whole point is that flows are not marked. [ADR 0010](adr/0010-pq-transaction-model.md) decides there is no selective disclosure. How an exchange would show reserves is not decided here.
+An earlier note said proof of reserves would use the private reserve proof in [ADR 0002](adr/0002-fully-private.md), given to auditors. That note is superseded history. Publishing exchange addresses would mark the exchange's flows on a chain whose whole point is that flows are not marked. [ADR 0010](adr/0010-pq-transaction-model.md) decides there is no selective disclosure. How an exchange would show reserves is undecided.
 
 Flow on the testnet: a requester submits a spend request; the policy engine evaluates it; the required approvers sign with hardware tokens; the coordinator collects `t` shares over mTLS; each signer re-checks policy and approvals; the signature is aggregated; the transaction is broadcast; the log and the SIEM have the whole trail.
 

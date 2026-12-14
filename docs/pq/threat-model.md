@@ -8,7 +8,7 @@ Status follows that ADR: Accepted as Finnian's decision, relayed by Han on 5 Dec
 
 ## Status: unbuilt and unaudited
 
-The design described here is not built. It is not audited. We make no claim of security against quantum adversaries; the design aims to remove known Shor-breakable components, and that aim is unbuilt and unaudited. No shielded testnet exists yet.
+**Not built. Not audited.** We make no claim of security against quantum or classical adversaries; the design aims to remove known Shor-breakable components, and that aim is unbuilt and unaudited. No shielded testnet exists yet.
 
 - **There is no shielded testnet yet.** Planned step: do not describe a shielded network as running. A later genesis reset still needs Finnian's OK when it is actually proposed.
 - **No external cryptographic review has been done, and none is funded.** Planned step: keep that review as a hard gate before anything beyond testnet, and authorise no spend on it.
@@ -42,7 +42,7 @@ An external cryptographer review is still a hard gate before anything beyond tes
 ### 1.2 Grover's algorithm
 
 - **Capability.** Grover's algorithm is at most a quadratic speedup against unstructured search. That covers preimage search on the hashes inside a STARK and inside SLH-DSA-SHA2-128s, and it covers RandomX, which is built from hashes and AES.
-- **Proof of work.** A quadratic mining speedup is not a practical attack. Quantum mining pays for a slow logical clock and for error correction, and the difficulty adjustment absorbs a change in hashrate. ADR 0010 keeps RandomX. This model does not treat Grover as a reason to replace it. The reference the planning decision relies on for the impracticality of quantum mining is Aggarwal, Brennen, Lee, Santha, and Tomamichel, [arXiv:1710.10377](https://arxiv.org/abs/1710.10377).
+- **Proof of work.** Treating a quadratic mining speedup as not a practical attack is a planning assumption, not a proven property. Quantum mining pays for a slow logical clock and for error correction, and the difficulty adjustment absorbs a change in hashrate. ADR 0010 keeps RandomX on that assumption. This model does not treat Grover as a reason to replace it. The reference the planning decision relies on is Aggarwal, Brennen, Lee, Santha, and Tomamichel, [arXiv:1710.10377](https://arxiv.org/abs/1710.10377).
 - **Hashes.** A 128-bit classical preimage target is a thinner target once Grover applies. Output length and the STARK security claim have to be read with that quadratic bound in mind. Choosing the length is part of the hash and parameter review in the accepted-risk section. This document does not set a bit length.
 - **Residual risk.** Grover does not, by itself, mint coins or link notes. It reduces search cost. Parameter selection that ignores the quadratic bound would overstate the hash margin.
 
@@ -122,6 +122,8 @@ Each item below is open. None of them is solved. Recording the gap is not a miti
    - Peer identity, wallet storage, RPC, and release tooling are not specified as ML-DSA-65 or as any other parameter. Naming ML-DSA-65 in ADR 0010 is not an implementation.
    - Exchange notes for BTC and XMR custody still use those chains' classical keys. That is a property of those chains. It is not an SCS replacement, and it is not analysed here.
    - RandomX remains. The Grover discussion in §1.2 is a planning assumption about proof of work, not a demonstration that no classical or hash weakness remains.
+7. **SCS-BTC swap lock view key.** [conversion.md](../conversion.md) says the SCS ↔ BTC swap relies on a shareable lock view key. ADR 0010 decides there is no view key. How that swap can work without one is open. This item does not add a view key.
+8. **Exchange proof of reserves.** How an exchange would show reserves is undecided. The earlier private reserve proof is superseded history, not a current method.
 
 ## 9. Out of scope
 

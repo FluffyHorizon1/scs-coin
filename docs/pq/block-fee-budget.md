@@ -2,7 +2,7 @@
 
 **Testnet only. Estimates are marked as estimates.** This note is the arithmetic behind [ADR 0010](../adr/0010-pq-transaction-model.md). It sets a starting cap and the shape of the fee. It does not set fee coefficients, and it does not record a measurement of this circuit.
 
-**Status: unbuilt and unaudited.** The design behind these numbers is not built and has not been audited or independently reviewed. Figures marked as estimates come from other projects' documents and are not measurements of this design. Nothing here is a capacity, security, or fee commitment, and nothing here implies a launch, a mainnet, or regulatory approval. We make no claim of security against quantum adversaries; the design aims to remove known Shor-breakable components, and that aim is unbuilt and unaudited.
+**Status: unbuilt and unaudited.** The design behind these numbers is not built and has not been audited or independently reviewed. Figures marked as estimates come from other projects' documents and are not measurements of this design. Nothing here is a capacity, security, or fee commitment, and nothing here implies a launch, a mainnet, or regulatory approval. We make no claim of security against quantum or classical adversaries; the design aims to remove known Shor-breakable components, and that aim is unbuilt and unaudited.
 
 Legal Counsel review of ADR 0010 is pending. Do not merge until it lands.
 

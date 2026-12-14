@@ -38,4 +38,4 @@ The bake-off ran on 10 Dec 2026 against the crates as published, using a reduced
   - whether spends are batched per proof or per block.
   Those stay open for Finnian.
 - **Changes after the freeze.** After ADR 0010's design freeze on 23 Dec 2026, a change to the prover or the target needs Finnian's OK and a controlled update.
-- **Claims.** Testnet only. Not audited. Nothing here is a claim of security against quantum adversaries.
+- **Claims.** Testnet only. Not audited. Nothing here is a claim of security against quantum or classical adversaries. **Not built. Not audited.**

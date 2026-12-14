@@ -86,7 +86,7 @@ The adversary table in §4 is the normative list. The classes below are only a m
 
 - **Capability.** A transaction that passes a wrong range or balance check and creates coins the ledger then hides.
 - **Owner.** Cryptography wrappers ([issue #2](https://github.com/FluffyHorizon1/scs-coin/issues/2)) and consensus validation (M2). The supply monitor follows the emission spec ([issue #4](https://github.com/FluffyHorizon1/scs-coin/issues/4)).
-- **Mitigation.** Only audited proof crates. No in-house curve, range-proof, or ring-signature code. A second verifier or differential tests. A per-block supply check against `reward(height)` in `crates/scs-emission` (`Schedule::subsidy` and `Schedule::scheduled_issuance`, merged in #12). Public coinbase and public burns. The 15-decimal width makes one 64-bit proof insufficient. [ADR 0008](adr/0008-two-limb-range-proofs.md) provisionally uses two 64-bit limbs under one aggregated Bulletproofs+. The prover is not linked, and the combination argument is flagged for external audit.
+- **Mitigation.** Only audited proof crates (audit scope to be confirmed; no SCS-commissioned audit). No in-house curve, range-proof, or ring-signature code. A second verifier or differential tests. A per-block supply check against `reward(height)` in `crates/scs-emission` (`Schedule::subsidy` and `Schedule::scheduled_issuance`, merged in #12). Public coinbase and public burns. The 15-decimal width makes one 64-bit proof insufficient. [ADR 0008](adr/0008-two-limb-range-proofs.md) provisionally uses two 64-bit limbs under one aggregated Bulletproofs+. The prover is not linked, and the combination argument is flagged for external audit.
 - **Residual risk.** Hidden inflation is the catastrophic case (Haven 2024, as summarised in the design input). Privacy then prevents listing the bad outputs. Detection has to happen at verification time, not by inspecting amounts afterwards.
 
 ### 4.6 Oracle manipulators
@@ -126,7 +126,7 @@ The adversary table in §4 is the normative list. The classes below are only a m
 
 ## 5. What M1 actually reduces
 
-M1, including this docs PR, reduces risk only by writing the rules down: private-only disclosure, no oracle, non-malleable ids, audited crates rather than new primitives, and a pointer from the supply-chain threat to issue #1. It does not run a node, a wallet, or an exchange, and it must not be described as if those mitigations were already in force.
+M1, including this docs PR, reduces risk only by writing the rules down: private-only disclosure, no oracle, non-malleable ids, audited crates rather than new primitives (audit scope to be confirmed; no SCS-commissioned audit), and a pointer from the supply-chain threat to issue #1. It does not run a node, a wallet, or an exchange, and it must not be described as if those mitigations were already in force.
 
 ## 6. Out of scope
 
