@@ -1,7 +1,7 @@
 //! Post-quantum primitives named by ADR 0010.
 //!
-//! ADR 0010 (`docs/adr/0010-pq-transaction-model.md`) is on draft pull
-//! request #23 and is not merged. This module follows that draft.
+//! ADR 0010 (`docs/adr/0010-pq-transaction-model.md`) is the accepted
+//! testnet design. This module follows it.
 //!
 //! **Testnet only. Not audited by SCS.** We make no claim of security
 //! against quantum adversaries. These are typed wrappers. Every

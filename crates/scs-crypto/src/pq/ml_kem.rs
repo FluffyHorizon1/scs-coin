@@ -129,18 +129,22 @@ impl DecapsulationKey {
     #[must_use]
     pub fn generate() -> Self {
         let seed = random_bytes::<SEED_LEN>();
-        Self::from_seed(*seed)
+        Self::from_seed(&seed)
     }
 
     /// Derive a key pair from a 64-byte seed `d || z` (FIPS 203
     /// `ML-KEM.KeyGen_internal`). The same seed always gives the same keys.
     ///
-    /// The seed is zeroized before this function returns. Store the seed, not
-    /// the expanded key: it is 64 bytes instead of 2,400.
+    /// The seed is borrowed. This function copies it for the backend, and
+    /// that copy is zeroized before returning. Store the seed, not the
+    /// expanded key: it is 64 bytes instead of 2,400.
     #[must_use]
-    pub fn from_seed(seed: [u8; SEED_LEN]) -> Self {
-        // `generate_key_pair` zeroizes its own copy of the seed.
-        let pair = mlkem768::generate_key_pair(seed);
+    pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
+        // `[u8; N]` is `Copy`, so the backend receives its own copy.
+        // `generate_key_pair` zeroizes that copy. Zeroize the one made here.
+        let mut owned = *seed;
+        let pair = mlkem768::generate_key_pair(owned);
+        owned.zeroize();
         let (dk, ek) = pair.into_parts();
         Self {
             dk,
@@ -301,8 +305,8 @@ mod tests {
 
     #[test]
     fn seed_is_deterministic_and_bytes_round_trip() {
-        let a = DecapsulationKey::from_seed([7; SEED_LEN]);
-        let b = DecapsulationKey::from_seed([7; SEED_LEN]);
+        let a = DecapsulationKey::from_seed(&[7; SEED_LEN]);
+        let b = DecapsulationKey::from_seed(&[7; SEED_LEN]);
         assert_eq!(a.encapsulation_key(), b.encapsulation_key());
         let c = DecapsulationKey::from_bytes(&*a.to_bytes()).unwrap();
         assert_eq!(c.encapsulation_key(), a.encapsulation_key());
@@ -339,7 +343,7 @@ mod tests {
             let mut seed = [0u8; SEED_LEN];
             seed[..32].copy_from_slice(&hex(t.get("d")));
             seed[32..].copy_from_slice(&hex(t.get("z")));
-            let dk = DecapsulationKey::from_seed(seed);
+            let dk = DecapsulationKey::from_seed(&seed);
             assert_eq!(
                 dk.encapsulation_key().as_bytes()[..],
                 hex(t.get("ek"))[..],

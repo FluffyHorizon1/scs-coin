@@ -31,6 +31,8 @@ pub enum WalletError {
     Kdf,
     /// The operating-system random-number generator failed.
     Rng,
+    /// ML-DSA-65 refused to sign or verify a cold-device spend approval.
+    Approval,
     /// A backup decrypted, but holds a different wallet from the one expected.
     FingerprintMismatch,
     /// The destination file exists and overwriting was not requested.
@@ -62,6 +64,7 @@ impl fmt::Display for WalletError {
             Self::Decrypt => f.write_str("wrong passphrase or modified keystore"),
             Self::Kdf => f.write_str("key derivation failed (not enough memory?)"),
             Self::Rng => f.write_str("operating-system random-number generator failed"),
+            Self::Approval => f.write_str("ML-DSA-65 spend approval failed"),
             Self::FingerprintMismatch => f.write_str("backup holds a different wallet"),
             Self::AlreadyExists => f.write_str("file already exists"),
             Self::InsecurePermissions(mode) => {

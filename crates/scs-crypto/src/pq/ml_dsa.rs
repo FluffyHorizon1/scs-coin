@@ -115,18 +115,22 @@ impl SecretKey {
     #[must_use]
     pub fn generate() -> Self {
         let seed = random_bytes::<SEED_LEN>();
-        Self::from_seed(*seed)
+        Self::from_seed(&seed)
     }
 
     /// Derive a key from a 32-byte seed `ξ` (FIPS 204
     /// `ML-DSA.KeyGen_internal`). The same seed always gives the same key.
     ///
-    /// The seed is zeroized before this function returns. Store the seed, not
-    /// the expanded key.
+    /// The seed is borrowed. This function copies it for the backend, and
+    /// that copy is zeroized before returning. Store the seed, not the
+    /// expanded key.
     #[must_use]
-    pub fn from_seed(mut seed: [u8; SEED_LEN]) -> Self {
-        let pair = ml_dsa_65::generate_key_pair(seed);
-        seed.zeroize();
+    pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
+        // `[u8; N]` is `Copy`, so the backend receives its own copy. Zeroize
+        // the one this function made.
+        let mut owned = *seed;
+        let pair = ml_dsa_65::generate_key_pair(owned);
+        owned.zeroize();
         Self {
             sk: pair.signing_key,
             pk: PublicKey(pair.verification_key),
@@ -316,8 +320,8 @@ mod tests {
 
     #[test]
     fn seed_and_expanded_bytes_round_trip() {
-        let a = SecretKey::from_seed([9; SEED_LEN]);
-        let b = SecretKey::from_seed([9; SEED_LEN]);
+        let a = SecretKey::from_seed(&[9; SEED_LEN]);
+        let b = SecretKey::from_seed(&[9; SEED_LEN]);
         assert_eq!(a.public_key(), b.public_key());
         let c = SecretKey::from_expanded_bytes(&*a.to_expanded_bytes(), a.public_key().clone())
             .unwrap();
@@ -346,7 +350,8 @@ mod tests {
         let v = Vectors::load(include_str!("../../tests/data/acvp/ml_dsa_65_keygen.txt"));
         assert_eq!(v.len(), 25);
         for t in v.iter() {
-            let sk = SecretKey::from_seed(hex(t.get("seed")).try_into().unwrap());
+            let seed: [u8; SEED_LEN] = hex(t.get("seed")).try_into().unwrap();
+            let sk = SecretKey::from_seed(&seed);
             assert_eq!(
                 sk.public_key().as_bytes()[..],
                 hex(t.get("pk"))[..],
