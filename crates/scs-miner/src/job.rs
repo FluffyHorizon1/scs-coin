@@ -34,40 +34,33 @@ pub const JOB_VERSION: u32 = 1;
 
 /// How a RandomX output is compared with a target.
 ///
-/// The target is always a 256-bit number written as 64 hex digits, most
-/// significant first. The rules differ in how the hash bytes are read as a
-/// number. Both accept a hash equal to the target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+/// The target is a 256-bit number written as 64 hex digits, most significant
+/// first. The hash is a little-endian integer. A hash equal to the target
+/// meets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetRule {
     /// The hash is a little-endian 256-bit integer, at most the target.
     /// Monero and Bitcoin read the PoW hash little-endian.
-    #[serde(rename = "le-at-most")]
     LittleEndianAtMost,
-    /// The hash is a big-endian 256-bit integer, at most the target.
-    #[serde(rename = "be-at-most")]
-    BigEndianAtMost,
 }
 
 impl TargetRule {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::LittleEndianAtMost => "le-at-most",
-            Self::BigEndianAtMost => "be-at-most",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "le-at-most" => Some(Self::LittleEndianAtMost),
-            "be-at-most" => Some(Self::BigEndianAtMost),
             _ => None,
         }
     }
 
-    /// The hash as a big-endian number under this rule.
+    /// The hash as a big-endian number under the consensus little-endian order.
     pub fn hash_as_big_endian(self, hash: &[u8; 32]) -> [u8; 32] {
         match self {
-            Self::BigEndianAtMost => *hash,
             Self::LittleEndianAtMost => {
                 let mut be = *hash;
                 be.reverse();
@@ -77,12 +70,12 @@ impl TargetRule {
     }
 
     /// Whether `hash` meets `target` under the consensus little-endian order.
-    ///
-    /// `self` is ignored: both historical names call the same check, and a
-    /// job that is not little-endian is refused before it can be mined.
     pub fn meets(self, hash: &[u8; 32], target: &[u8; 32]) -> bool {
-        let _ = self;
-        scs_node::meets_target(hash, scs_node::U256::from_be_bytes(*target))
+        match self {
+            Self::LittleEndianAtMost => {
+                scs_node::meets_target(hash, scs_node::U256::from_be_bytes(*target))
+            }
+        }
     }
 }
 
@@ -153,7 +146,7 @@ struct JobFile {
     blob: String,
     nonce_offset: usize,
     target: String,
-    target_rule: Option<TargetRule>,
+    target_rule: Option<String>,
     #[serde(default)]
     start_nonce: u32,
 }
@@ -192,9 +185,6 @@ impl Job {
                 blob_len: blob.len(),
             });
         }
-        if rule != TargetRule::LittleEndianAtMost {
-            return Err(JobError::NotConsensusOrder(rule.as_str().to_string()));
-        }
         Ok(Self {
             blob,
             nonce_offset,
@@ -218,7 +208,9 @@ impl Job {
             return Err(JobError::TargetLength(file.target.len()));
         }
         let target = hex::decode_32(&file.target).map_err(JobError::Target)?;
-        let rule = file.target_rule.ok_or(JobError::MissingTargetRule)?;
+        let rule_name = file.target_rule.ok_or(JobError::MissingTargetRule)?;
+        let rule =
+            TargetRule::parse(&rule_name).ok_or(JobError::NotConsensusOrder(rule_name))?;
         Self::new(blob, file.nonce_offset, target, rule, file.start_nonce)
     }
 
@@ -326,10 +318,10 @@ mod tests {
             Job::from_toml(&sample_toml("")),
             Err(JobError::MissingTargetRule)
         );
-        assert!(matches!(
+        assert_eq!(
             Job::from_toml(&sample_toml("target_rule = \"lt\"\n")),
-            Err(JobError::Toml(_))
-        ));
+            Err(JobError::NotConsensusOrder("lt".into()))
+        );
     }
 
     #[test]
@@ -393,7 +385,6 @@ mod tests {
         hash[31] = 1;
         let target = target_with_bits(8);
         assert!(!TargetRule::LittleEndianAtMost.meets(&hash, &target));
-        assert!(!TargetRule::BigEndianAtMost.meets(&hash, &target));
         assert_eq!(
             Job::from_toml(&sample_toml("target_rule = \"be-at-most\"\n")),
             Err(JobError::NotConsensusOrder("be-at-most".into()))
@@ -433,9 +424,11 @@ mod tests {
 
     #[test]
     fn rule_names_round_trip() {
-        for r in [TargetRule::LittleEndianAtMost, TargetRule::BigEndianAtMost] {
-            assert_eq!(TargetRule::parse(r.as_str()), Some(r));
-        }
+        assert_eq!(
+            TargetRule::parse(TargetRule::LittleEndianAtMost.as_str()),
+            Some(TargetRule::LittleEndianAtMost)
+        );
+        assert_eq!(TargetRule::parse("be-at-most"), None);
         assert_eq!(TargetRule::parse("le"), None);
     }
 }

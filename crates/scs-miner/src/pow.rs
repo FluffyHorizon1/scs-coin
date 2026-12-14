@@ -440,6 +440,15 @@ mod tests {
     }
 
     #[test]
+    fn randomx_key_bytes_are_scs_testnet_v1() {
+        assert_eq!(
+            scs_emission::network::RANDOMX_TESTNET_KEY.as_bytes(),
+            b"scs-testnet-v1"
+        );
+        assert_eq!(TESTNET_KEY, b"scs-testnet-v1");
+    }
+
+    #[test]
     fn randomx_rs_is_pinned_to_1_6_0() {
         let manifest = include_str!("../Cargo.toml");
         assert!(
