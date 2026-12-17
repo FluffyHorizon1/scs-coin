@@ -11,6 +11,11 @@
 //! carry into the high column, and accepts the sets only when both rebuilt
 //! totals fit in a `u128` and are equal. For values that are already `u128`
 //! amounts, those two checks agree.
+//!
+//! Both functions are integer reference checks. They are not consensus
+//! checks. Consensus balances the shielded-pool statement (ADR 0010), which
+//! is not this module. They stay public so a test can call them without
+//! going through a proof.
 
 use crate::Amount;
 
@@ -55,7 +60,8 @@ impl AmountLimbs {
 
 /// `sum(inputs) = sum(outputs) + fee` in checked `u128` arithmetic.
 ///
-/// Overflow on either side means the equation does not hold.
+/// Overflow on either side means the equation does not hold. This is an
+/// integer reference check, not a consensus check.
 #[must_use]
 pub fn amounts_balance(inputs: &[Amount], outputs: &[Amount], fee: Amount) -> bool {
     match (
@@ -73,12 +79,13 @@ pub fn amounts_balance(inputs: &[Amount], outputs: &[Amount], fee: Amount) -> bo
 /// the high-limb sum. The two sides agree when both rebuilt totals fit in a
 /// `u128` and are equal. This is equivalent to [`amounts_balance`] for
 /// [`Amount`] values: each amount equals its limbs, and base-`2^64` addition
-/// is the `u128` sum.
+/// is the `u128` sum. This is an integer reference check, not a consensus
+/// check.
 #[must_use]
 pub fn limbs_balance(inputs: &[Amount], outputs: &[Amount], fee: Amount) -> bool {
     match (
-        recombine_columns(&columns_of(inputs, None)),
-        recombine_columns(&columns_of(outputs, Some(fee))),
+        recombine_columns(columns_of(inputs, None).as_ref()),
+        recombine_columns(columns_of(outputs, Some(fee)).as_ref()),
     ) {
         (Some(left), Some(right)) => left == right,
         _ => false,
@@ -109,8 +116,8 @@ fn columns_of(amounts: &[Amount], extra: Option<Amount>) -> Option<LimbColumns> 
     Some(LimbColumns { lo, hi })
 }
 
-fn recombine_columns(columns: &Option<LimbColumns>) -> Option<u128> {
-    let columns = columns.as_ref()?;
+fn recombine_columns(columns: Option<&LimbColumns>) -> Option<u128> {
+    let columns = columns?;
     let carry = columns.lo / LIMB_BASE;
     let lo = columns.lo % LIMB_BASE;
     let hi = columns.hi.checked_add(carry)?;
@@ -122,6 +129,7 @@ fn recombine_columns(columns: &Option<LimbColumns>) -> Option<u128> {
 
 #[cfg(test)]
 mod tests {
+    use super::{columns_of, recombine_columns, LIMB_BASE};
     use crate::amount::{Amount, ATOMIC_PER_COIN};
     use crate::limbs::{amounts_balance, limbs_balance, AmountLimbs};
 
@@ -260,5 +268,76 @@ mod tests {
         let fee = Amount::from_atomic(1);
         assert!(!amounts_balance(&inputs, &outputs, fee));
         assert!(!limbs_balance(&inputs, &outputs, fee));
+    }
+
+    /// Several inputs and outputs, not the one-and-one case.
+    ///
+    /// The sets are built so the `u128` total matches, then one atomic unit
+    /// is moved. Both reference checks agree on the match and on the miss.
+    #[test]
+    fn multi_input_multi_output_balance_checks_agree() {
+        let inputs = [
+            Amount::from_atomic(u64::MAX as u128),
+            Amount::from_atomic(1 << 64),
+            Amount::from_coins(18_000_000).expect("coins"),
+        ];
+        let fee = Amount::from_atomic((1 << 64) + 7);
+        let spent: u128 = inputs.iter().map(|amount| amount.atomic()).sum();
+        let rest = spent - fee.atomic();
+        let outputs = [
+            Amount::from_atomic(rest / 3),
+            Amount::from_atomic(rest - rest / 3),
+        ];
+        assert!(amounts_balance(&inputs, &outputs, fee));
+        assert!(limbs_balance(&inputs, &outputs, fee));
+
+        let bumped = Amount::from_atomic(fee.atomic() + 1);
+        assert!(!amounts_balance(&inputs, &outputs, bumped));
+        assert!(!limbs_balance(&inputs, &outputs, bumped));
+    }
+
+    /// Every combination of four small amounts, as two inputs, one output,
+    /// and a fee. The limb width of the values is far below 64 bits. The
+    /// two reference checks still have to agree on each combination.
+    #[test]
+    fn small_width_combinations_agree() {
+        let values: Vec<Amount> = (0..4).map(Amount::from_atomic).collect();
+        for &a in &values {
+            for &b in &values {
+                for &out in &values {
+                    for &fee in &values {
+                        assert_eq!(
+                            amounts_balance(&[a, b], &[out], fee),
+                            limbs_balance(&[a, b], &[out], fee),
+                            "inputs {a:?}+{b:?} output {out:?} fee {fee:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// 64 inputs of `u64::MAX` (low limb only). The low-column sum is
+    /// `2^70 - 64`, the carry into the high column is 63, and the rebuilt
+    /// total still fits in a `u128`.
+    #[test]
+    fn sixty_four_max_low_limbs_carry_and_do_not_overflow() {
+        let max_low = Amount::from_atomic(u64::MAX as u128);
+        let inputs = vec![max_low; 64];
+        let columns = columns_of(&inputs, None).expect("64 low limbs fit in the column");
+        let low_sum = (u64::MAX as u128) * 64;
+        assert_eq!(columns.lo, low_sum);
+        assert_eq!(columns.hi, 0);
+        assert_eq!(low_sum, (1u128 << 70) - 64);
+        let carry = columns.lo / LIMB_BASE;
+        assert_eq!(carry, 63);
+        assert_eq!(columns.lo % LIMB_BASE, (1u128 << 64) - 64);
+        let rebuilt = recombine_columns(Some(&columns)).expect("carry fits");
+        assert_eq!(rebuilt, low_sum);
+
+        let outputs = [Amount::from_atomic(low_sum)];
+        let fee = Amount::ZERO;
+        assert!(amounts_balance(&inputs, &outputs, fee));
+        assert!(limbs_balance(&inputs, &outputs, fee));
     }
 }

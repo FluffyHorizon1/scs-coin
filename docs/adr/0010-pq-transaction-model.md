@@ -65,7 +65,7 @@ Keep RandomX. Treating Grover as not a practical threat to it is the planning as
 
 ### ADR 0008 and the limb split
 
-This ADR supersedes ADR 0008's planned Bulletproofs+ range proofs. An attacker who breaks their binding can create coins out of nothing. The proofs will not be built. No Bulletproofs+ prover is implemented. A placeholder module (`crates/scs-crypto/src/range_proof.rs`, including the uninhabited `BulletproofsPlus` type and `prove_bulletproofs_plus`, which returns an error) remains and is to be removed or retired by a later pull request. The `u128` limb split from pull request #14 stays as amount plumbing. It is integer arithmetic on the amount. It does not depend on a curve. `deny.toml` stays strict: the advisories that a Bulletproofs+ dependency would have pulled remain unignored.
+This ADR supersedes ADR 0008's planned Bulletproofs+ range proofs. An attacker who breaks their binding can create coins out of nothing. The proofs will not be built. No Bulletproofs+ prover is implemented. The placeholder module `crates/scs-crypto/src/range_proof.rs` (the uninhabited `BulletproofsPlus` type and `prove_bulletproofs_plus`) and the uninhabited CLSAG placeholder have been removed. The `u128` limb split from pull request #14 stays as amount plumbing. It is integer arithmetic on the amount. It does not depend on a curve. `deny.toml` stays strict: the advisories that a Bulletproofs+ dependency would have pulled remain unignored.
 
 ### Prover
 

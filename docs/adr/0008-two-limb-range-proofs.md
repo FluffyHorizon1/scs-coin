@@ -96,9 +96,11 @@ Verification is about twice the range-proof multi-exponentiation of a 64-bit agg
 
 ### What this repository implements
 
-`scs-crypto` splits an `Amount`, recombines the limbs, and checks the integer balance both ways. [`AmountRangeProof`](../../crates/scs-crypto/src/range_proof.rs) and [`BulletproofsPlus`](../../crates/scs-crypto/src/range_proof.rs) stay uninhabited. `amount_range_proof` splits the amount and returns an error. Nothing is proved. ADR 0010 supersedes the Bulletproofs+ plan; the uninhabited placeholder remains, and the limb split stays. No Bulletproofs+ code is added. `monero-bulletproofs` is not a dependency, and `deny.toml` does not ignore RUSTSEC-2026-0387 or RUSTSEC-2026-0620.
+`scs-crypto` splits an `Amount`, recombines the limbs, and checks the integer balance both ways. Those two checks are integer reference checks. They are not consensus checks. The uninhabited `AmountRangeProof` and `BulletproofsPlus` placeholders, and the uninhabited CLSAG placeholder, have been removed. Nothing is proved. ADR 0010 supersedes the Bulletproofs+ plan. The limb split stays. No Bulletproofs+ code is added. `monero-bulletproofs` is not a dependency, and `deny.toml` does not ignore RUSTSEC-2026-0387 or RUSTSEC-2026-0620.
 
-A node must still refuse a confidential output until an advisory-clean 64-bit prover is wrapped and the combination check is in the verifier. That follow-up is [issue #15](https://github.com/FluffyHorizon1/scs-coin/issues/15).
+`amounts_balance` and `limbs_balance` stay public so a test can call them. Publishing them does not make them consensus.
+
+The 16-output figure and the 64-input figure in this ADR are not consensus constants. Promoting them is the proposal in [issue #15](https://github.com/FluffyHorizon1/scs-coin/issues/15) and waits on Finnian. This record does not make that change.
 
 ## Alternatives
 
@@ -112,7 +114,17 @@ The limb construction reuses the 64-bit prover unchanged. The new check is the l
 
 ## Consequences
 
-- Wallet and consensus code that need a width can call the limb split. They must not treat the placeholder proof as a verification.
+- Wallet and consensus code that need a width can call the limb split. There is no placeholder proof to treat as a verification.
 - Proof size and verification cost are the 704 / 896 byte class above, not the 64-bit-per-output class, once the prover is linked.
 - Kind 1 (the cap) must not be shipped as a workaround while the prover is missing. Kind 2 must not be implemented by rewriting the prover here.
 - The external audit scope includes: the claim that two 64-bit proofs plus `C = C_lo + 2^64·C_hi` are a 128-bit range; the carry in the balance check; and the binding of the combined commitment to the limbs. Private testnet only until that review exists. No mainnet, no real funds.
+
+## Amendment (17 Dec 2026)
+
+ADR 0010 retired the Bulletproofs+ proof this ADR planned. The audit bullets above describe that retired plan. They are not the audit scope of a proof this repository will build.
+
+The integer split still gives each limb the full width of a `u128` half: `v_hi = floor(v / 2^64)` is in `[0, 2^64)`, the same interval as `v_lo`. There is no narrower high-limb proof, because there is no Bulletproofs+ over either limb. Kinds 1 and 2 in the [transaction spec](../specs/tx-format.md) stay reserved and rejected. Kind 3 is not a rule to implement.
+
+`C_lo` and `C_hi` are not transaction fields. ADR 0010 does not publish Pedersen limb commitments, and it does not derive a Pedersen `C` from them. Balance is the `u128` limb equation inside the shielded-pool STARK, which is not built here.
+
+This amendment does not change the superseded status above, and it does not restore the 29 Nov provisional acceptance of Bulletproofs+. [Issue #15](https://github.com/FluffyHorizon1/scs-coin/issues/15) tracked the prover follow-up. That prover will not be wrapped.

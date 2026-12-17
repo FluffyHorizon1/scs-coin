@@ -68,7 +68,7 @@ flowchart LR
 
 Sentinel PayCheck is SCS's own product. In this picture it sits on the exchange's GBP back office. It has no connection to the SCS chain and no connection to XMR or BTC. That placement is **proposed** by the Sentinel PM. Finnian has not confirmed it. The product must not be treated as part of consensus, and the node must not call it.
 
-The diagram's "CLSAG (from monero-oxide)" label is the design-input sketch. The workspace does not link `monero-oxide`. `scs-crypto` keeps typed placeholders. See [ATTRIBUTION.md](ATTRIBUTION.md) and `THIRD_PARTY_LICENSES.md`.
+The diagram's "CLSAG (from monero-oxide)" label is the design-input sketch. The workspace does not link `monero-oxide`. The CLSAG and Bulletproofs+ placeholders have been removed. See [ATTRIBUTION.md](ATTRIBUTION.md) and `THIRD_PARTY_LICENSES.md`.
 
 | Component | Design choice | Where the numbers live |
 |---|---|---|

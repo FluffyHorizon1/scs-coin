@@ -29,46 +29,35 @@
 //! NIST ACVP vectors. None of them is a claim of security against quantum
 //! adversaries: the design is unbuilt and unaudited.
 //!
-//! # Range proofs and CLSAG
+//! # Amount limbs
 //!
-//! The provisional range proof for an [`Amount`] is one aggregated 64-bit
-//! Bulletproofs+ over both limbs (ADR 0008). [`range_proof::AmountRangeProof`]
-//! is uninhabited until that prover is linked. This crate does not implement
-//! Bulletproofs+ and does not fork `monero-oxide`.
+//! ADR 0008 planned one aggregated 64-bit Bulletproofs+ over both limbs of
+//! an [`Amount`]. ADR 0010 supersedes that plan. Amount range and balance
+//! are to be proved inside the shielded-pool STARK. The `u128` limb split
+//! in [`limbs`] stays as integer amount plumbing. It is not a proof and it
+//! is not a consensus check.
 //!
-//! ADR 0010 supersedes that Bulletproofs+ plan. Amount range and balance are
-//! to be proved inside the shielded-pool STARK. The `u128` limb split in
-//! [`limbs`] stays as integer amount plumbing, and the uninhabited
-//! placeholder in [`range_proof`] remains.
-//!
-//! `monero-clsag` and `monero-bulletproofs` 0.1.0 are MIT, and they passed
-//! the licence allow-list. They are not dependencies: that release line pulls
-//! RUSTSEC-2026-0387 (`crypto-bigint` 0.5) and RUSTSEC-2026-0620
-//! (`curve25519-dalek` 4.x on x86_64). [`clsag::ClsagSignature`] and
-//! [`range_proof::BulletproofsPlus`] are uninhabited until a release clears
-//! both advisories. See those modules.
+//! The uninhabited CLSAG and Bulletproofs+ placeholders have been removed.
+//! This crate does not implement CLSAG, RingCT, or Bulletproofs+, and it
+//! does not fork `monero-oxide`. `monero-clsag` and `monero-bulletproofs`
+//! 0.1.0 are not dependencies: that release line pulls RUSTSEC-2026-0387
+//! (`crypto-bigint` 0.5) and RUSTSEC-2026-0620 (`curve25519-dalek` 4.x on
+//! x86_64). `deny.toml` does not ignore either advisory.
 
 #![forbid(unsafe_code)]
 
 pub mod adaptor;
 pub mod amount;
-pub mod clsag;
 pub mod hash;
 pub mod hash_to_point;
 pub mod kdf;
 pub mod key;
 pub mod limbs;
 pub mod pq;
-pub mod range_proof;
 pub mod scalar;
 
 pub use amount::{Amount, ATOMIC_PER_COIN, DECIMALS};
-pub use clsag::{verify as verify_clsag, ClsagError, ClsagSignature};
 pub use hash::{blake2b_512, domain_separated_sha3_256, sha3_256};
 pub use hash_to_point::{hash_to_ristretto, ristretto_from_uniform_bytes};
 pub use key::{PublicKey, SecretKey, Signature};
 pub use limbs::{amounts_balance, limbs_balance, AmountLimbs, LIMB_BASE};
-pub use range_proof::{
-    amount_range_proof, prove_bulletproofs_plus, AmountRangeProof, AmountRangeProofError,
-    BulletproofsPlus, BulletproofsPlusError,
-};

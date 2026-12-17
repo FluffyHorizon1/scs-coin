@@ -76,7 +76,7 @@ Transitive RustCrypto support crates (`aead`, `cipher`, `chacha20`, `poly1305`, 
 | `rust-randomx` | 0.7.6 | MIT | Not used. It marks its VM wrapper `Send + Sync` and hashes through `&self`, so two threads could drive one RandomX VM at once, and it does not check allocations for NULL. `randomx-rs` is used instead. |
 | `xmr-btc-swap`, eigenwallet | — | GPL-3.0 | Design references only. No code is copied. The licence allow-list rejects GPL-3.0. |
 
-CLSAG and 64-bit Bulletproofs+ are typed placeholders in `scs-crypto`. ADR 0010 supersedes [ADR 0008](docs/adr/0008-two-limb-range-proofs.md)'s range proofs; the uninhabited Bulletproofs+ placeholder remains, and the integer limb split and the carry-aware balance check stay. `scs-crypto` does not implement Bulletproofs+, it does not implement a native 128-bit proof, and it does not fork `monero-oxide`.
+The CLSAG and Bulletproofs+ placeholders have been removed from `scs-crypto`. ADR 0010 supersedes [ADR 0008](docs/adr/0008-two-limb-range-proofs.md)'s range proofs. The integer limb split and the carry-aware balance check stay. `scs-crypto` does not implement Bulletproofs+, it does not implement a native 128-bit proof, and it does not fork `monero-oxide`.
 
 The `multisig` feature of `monero-clsag` (FROSTLASS) was not enabled during the evaluation. A separate FROSTLASS audit folder exists upstream and was not taken as a dependency.
 
