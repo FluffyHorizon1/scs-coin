@@ -20,6 +20,9 @@ Usage:
 
 Commands:
   init      Check this machine and write a configuration file.
+            --force replaces an existing file, and is also required to write
+            a thread count that does not fit in free memory. bench and mine
+            still refuse to run that count.
   doctor    Report this machine and check the configuration against it.
   selftest  Check the linked RandomX against its published test vectors and
             mine a small job end to end. --fast also builds a 2 GiB dataset.
