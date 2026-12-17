@@ -14,11 +14,11 @@ cargo-fuzz = true
 # clippy, or cargo-deny on the main workspace.
 #
 # LICENCE NOTE (QA): libfuzzer-sys is `(MIT OR Apache-2.0) AND NCSA`. NCSA is
-# not on the root deny.toml allow-list, and because this crate is outside the
-# main workspace, `cargo deny check` at the repository root does not scan it
-# at all. Nothing here ships in a node, miner or wallet binary. Whether to add
-# NCSA to the allow-list, or to run cargo-deny on fuzz/ separately, is a
-# policy decision for the Tech Lead and Finnian.
+# not on the root deny.toml allow-list, and the root `cargo deny check` does
+# not scan this separate workspace. fuzz/deny.toml mirrors the root policy and
+# additionally allows NCSA for this workspace only, and the Fuzz workflow runs
+# `cargo deny check` here, so this crate and fuzz/Cargo.lock are still checked
+# for advisories, bans, licences and sources. Nothing here ships.
 [workspace]
 
 [dependencies]
@@ -26,12 +26,12 @@ arbitrary = { version = "1", features = ["derive"] }
 libc = "0.2"
 libfuzzer-sys = "0.4"
 zeroize = { version = "1.8", default-features = false }
-scs-crypto = { path = "../crates/scs-crypto" }
-scs-emission = { path = "../crates/scs-emission" }
-scs-ledger = { path = "../crates/scs-ledger" }
-scs-miner = { path = "../crates/scs-miner" }
-scs-node = { path = "../crates/scs-node" }
-scs-wallet = { path = "../crates/scs-wallet" }
+scs-crypto = { path = "../crates/scs-crypto", version = "0.0.0" }
+scs-emission = { path = "../crates/scs-emission", version = "0.0.0" }
+scs-ledger = { path = "../crates/scs-ledger", version = "0.0.0" }
+scs-miner = { path = "../crates/scs-miner", version = "0.0.0" }
+scs-node = { path = "../crates/scs-node", version = "0.0.0" }
+scs-wallet = { path = "../crates/scs-wallet", version = "0.0.0" }
 
 # RandomX is C++ built by randomx-rs. The fuzz targets never hash with it
 # (they use fixed test hashers), but scs-miner links it, so keep it optimised.
