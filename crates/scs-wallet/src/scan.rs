@@ -1,108 +1,203 @@
 //! Trial decryption of incoming notes.
 //!
 //! A wallet finds its notes by decapsulating each output's ML-KEM-768
-//! ciphertext and opening the note AEAD. ADR 0010 leaves the KDF, the AEAD
-//! and the note format unspecified. The bytes this module accepts are the
-//! provisional format in [`scs_crypto::pq::note`], pending Finnian's
-//! decision. There is no view key: the decapsulation key stays in this
-//! wallet.
+//! ciphertext and opening the note AEAD. The key is the spend-seed incoming
+//! key. **PROVISIONAL, pending Finnian's decision on B-N7.** ADR 0010 leaves
+//! the KDF, the AEAD and the note format unspecified. The bytes this module
+//! accepts are the provisional format in [`scs_crypto::pq::note`].
+//!
+//! A malformed output, a note for someone else, and an opening that does not
+//! recompute to the output's commitment are skipped. Scanning does not abort
+//! the rest of the outputs.
 //!
 //! **Testnet only. Not audited.**
 
+use scs_crypto::pq::circuit_hash::{self, note_commitment};
 use scs_crypto::pq::ml_kem;
-use scs_crypto::pq::note::{self, NoteCiphertext, NoteError, NoteOpening};
+use scs_crypto::pq::note::{self, NoteCiphertext, NoteOpening};
+use scs_crypto::pq::spend::decode_canonical;
+use scs_emission::network::TESTNET_NETWORK_ID;
 
 use crate::keys::WalletKeys;
-use crate::WalletError;
+
+/// One shielded output a wallet might scan.
+pub struct ScanOutput<'a> {
+    /// The 1,088-byte ML-KEM ciphertext.
+    pub kem_ciphertext: &'a [u8],
+    /// The provisional note ciphertext.
+    pub note_wire: &'a [u8],
+    /// The output's note commitment.
+    pub commitment: &'a [u8; 32],
+}
 
 impl WalletKeys {
-    /// Trial-decrypt one output addressed to the receive key at `index`.
+    /// Trial-decrypt one output for this wallet's receive key.
     ///
-    /// `kem_ciphertext` is the 1,088-byte ML-KEM ciphertext. `note_wire` is
-    /// the provisional note ciphertext. The associated data is the ML-KEM
-    /// ciphertext, so the note is bound to that encapsulation.
-    ///
-    /// `Ok(None)` means the output is not for this key: a foreign
-    /// encapsulation (implicit rejection) and a bad AEAD tag look the same.
-    ///
-    /// # Errors
-    ///
-    /// [`WalletError::Malformed`] when either byte string is not the
-    /// provisional version-1 encoding.
+    /// `None` means skip the output: it is not ours, it is malformed, the
+    /// associated data does not match, or the opening does not recompute to
+    /// `commitment`.
+    #[must_use]
     pub fn scan_output(
         &self,
-        index: u32,
         kem_ciphertext: &[u8],
         note_wire: &[u8],
-    ) -> Result<Option<NoteOpening>, WalletError> {
-        let kem = ml_kem::Ciphertext::from_bytes(kem_ciphertext)
-            .map_err(|_| WalletError::Malformed("ml-kem ciphertext"))?;
-        let note = NoteCiphertext::from_bytes(note_wire)
-            .map_err(|_| WalletError::Malformed("note ciphertext"))?;
-        let key = self.receive_key(index);
-        match note::trial_open(&key, &kem, &note, kem.as_bytes()) {
-            Ok(opening) => Ok(Some(opening)),
-            Err(NoteError::Rejected) => Ok(None),
-            // `Malformed`, and any later variant: the wire opened or it did
-            // not. A new variant must not be reported as a successful scan.
-            Err(_) => Err(WalletError::Malformed("note plaintext")),
+        commitment: &[u8; 32],
+    ) -> Option<NoteOpening> {
+        let kem = ml_kem::Ciphertext::from_bytes(kem_ciphertext).ok()?;
+        let note = NoteCiphertext::from_bytes(note_wire).ok()?;
+        let aad = note::note_aad(
+            kem.as_bytes(),
+            commitment,
+            TESTNET_NETWORK_ID.as_bytes(),
+            note::VERSION,
+        );
+        let opening = match note::trial_open(&self.receive_key(0), &kem, &note, &aad) {
+            Ok(opening) => opening,
+            Err(_) => return None,
+        };
+        if self.opening_matches(&opening, commitment) {
+            Some(opening)
+        } else {
+            None
+        }
+    }
+
+    /// Scan several outputs. A bad output is skipped. Later outputs are
+    /// still scanned.
+    #[must_use]
+    pub fn scan_outputs(&self, outputs: &[ScanOutput<'_>]) -> Vec<NoteOpening> {
+        outputs
+            .iter()
+            .filter_map(|output| {
+                self.scan_output(output.kem_ciphertext, output.note_wire, output.commitment)
+            })
+            .collect()
+    }
+
+    fn opening_matches(&self, opening: &NoteOpening, commitment: &[u8; 32]) -> bool {
+        let Some(rho) = decode_canonical(opening.rho()) else {
+            return false;
+        };
+        let Some(rcm) = decode_canonical(opening.rcm()) else {
+            return false;
+        };
+        let pk = circuit_hash::owner_key(self.spend_material().sk());
+        match note_commitment(&pk, opening.value(), &rho, &rcm) {
+            Some(got) => got == *commitment,
+            None => false,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use scs_crypto::pq::ml_kem::DecapsulationKey;
+    use scs_crypto::pq::circuit_hash::{self, note_commitment};
     use scs_crypto::pq::note::{self, NoteOpening};
+    use scs_crypto::pq::spend::decode_canonical;
+    use scs_emission::network::TESTNET_NETWORK_ID;
     use zeroize::Zeroizing;
 
+    use super::ScanOutput;
     use crate::keys::WalletKeys;
     use crate::seed::MasterSeed;
-    use crate::WalletError;
 
     fn wallet(byte: u8) -> WalletKeys {
         WalletKeys::new(MasterSeed::from_bytes(Zeroizing::new([byte; 32])))
     }
 
-    #[test]
-    fn scan_opens_our_note_and_skips_a_foreign_one() {
-        let ours = wallet(1);
-        let ek = ours.receive_key(0).encapsulation_key().clone();
-        let (kem, ss) = ek.encapsulate();
-        let opening = NoteOpening::new(99, &[3; 32], &[4; 32]);
-        let ct = note::seal(&ss, &opening, kem.as_bytes()).expect("seal");
-        let got = ours
-            .scan_output(0, kem.as_bytes(), ct.as_bytes())
-            .expect("scan")
-            .expect("ours");
-        assert_eq!(got.value(), 99);
-        assert_eq!(got.rho(), &[3; 32]);
-        assert_eq!(got.rcm(), &[4; 32]);
+    fn commitment(wallet: &WalletKeys, value: u128, rho: &[u8; 32], rcm: &[u8; 32]) -> [u8; 32] {
+        let pk = circuit_hash::owner_key(wallet.spend_material().sk());
+        note_commitment(
+            &pk,
+            value,
+            &decode_canonical(rho).expect("rho"),
+            &decode_canonical(rcm).expect("rcm"),
+        )
+        .expect("commitment")
+    }
 
-        let foreign = wallet(2);
-        assert!(foreign
-            .scan_output(0, kem.as_bytes(), ct.as_bytes())
-            .expect("scan")
-            .is_none());
-        // A different receive index is a different key.
-        assert!(ours
-            .scan_output(1, kem.as_bytes(), ct.as_bytes())
-            .expect("scan")
-            .is_none());
+    fn seal_for(
+        wallet: &WalletKeys,
+        value: u128,
+        commitment: &[u8; 32],
+        network: &[u8],
+        version: u8,
+    ) -> (Vec<u8>, Vec<u8>) {
+        let ek = wallet.receive_key(0).encapsulation_key().clone();
+        let (kem, shared) = ek.encapsulate();
+        let opening = NoteOpening::new(value, &[3; 32], &[4; 32]);
+        let aad = note::note_aad(kem.as_bytes(), commitment, network, version);
+        let ct = note::seal(&shared, &opening, &aad).expect("seal");
+        (kem.as_bytes().to_vec(), ct.as_bytes().to_vec())
     }
 
     #[test]
-    fn scan_rejects_a_truncated_payload() {
-        let ours = wallet(3);
-        let kem = DecapsulationKey::generate();
-        let (ct, _) = kem.encapsulation_key().encapsulate();
-        let err = ours
-            .scan_output(0, ct.as_bytes(), &[1, 2, 3])
-            .expect_err("short");
-        assert_eq!(err, WalletError::Malformed("note ciphertext"));
-        let err = ours
-            .scan_output(0, &[0; 10], &[0; note::WIRE_LEN])
-            .expect_err("kem");
-        assert_eq!(err, WalletError::Malformed("ml-kem ciphertext"));
+    fn scan_opens_our_note_and_skips_a_foreign_one() {
+        let ours = wallet(1);
+        let cm = commitment(&ours, 99, &[3; 32], &[4; 32]);
+        let (kem, note) = seal_for(&ours, 99, &cm, TESTNET_NETWORK_ID.as_bytes(), note::VERSION);
+        let got = ours.scan_output(&kem, &note, &cm).expect("ours");
+        assert_eq!(got.value(), 99);
+        assert_eq!(got.rho(), &[3; 32]);
+        assert_eq!(got.rcm(), &[4; 32]);
+        assert!(wallet(2).scan_output(&kem, &note, &cm).is_none());
+    }
+
+    #[test]
+    fn a_reused_ciphertext_does_not_open_another_commitment() {
+        let ours = wallet(1);
+        let cm = commitment(&ours, 99, &[3; 32], &[4; 32]);
+        let (kem, note) = seal_for(&ours, 99, &cm, TESTNET_NETWORK_ID.as_bytes(), note::VERSION);
+        let other = commitment(&ours, 100, &[3; 32], &[4; 32]);
+        assert_ne!(cm, other);
+        assert!(ours.scan_output(&kem, &note, &other).is_none());
+    }
+
+    #[test]
+    fn an_opening_that_does_not_match_its_commitment_is_skipped() {
+        let ours = wallet(4);
+        let real = commitment(&ours, 99, &[3; 32], &[4; 32]);
+        let (kem, note) = seal_for(
+            &ours,
+            7,
+            &real,
+            TESTNET_NETWORK_ID.as_bytes(),
+            note::VERSION,
+        );
+        assert!(ours.scan_output(&kem, &note, &real).is_none());
+    }
+
+    #[test]
+    fn the_wrong_network_or_version_is_skipped() {
+        let ours = wallet(5);
+        let cm = commitment(&ours, 99, &[3; 32], &[4; 32]);
+        let (kem, note) = seal_for(&ours, 99, &cm, b"scs-other-net", note::VERSION);
+        assert!(ours.scan_output(&kem, &note, &cm).is_none());
+        let (kem, note) = seal_for(&ours, 99, &cm, TESTNET_NETWORK_ID.as_bytes(), 9);
+        assert!(ours.scan_output(&kem, &note, &cm).is_none());
+    }
+
+    #[test]
+    fn a_malformed_output_is_skipped_and_the_next_note_is_kept() {
+        let ours = wallet(6);
+        let cm = commitment(&ours, 99, &[3; 32], &[4; 32]);
+        let (kem, note) = seal_for(&ours, 99, &cm, TESTNET_NETWORK_ID.as_bytes(), note::VERSION);
+        let junk_kem = [1u8, 2, 3];
+        let junk_note = [9u8, 9, 9];
+        let found = ours.scan_outputs(&[
+            ScanOutput {
+                kem_ciphertext: &junk_kem,
+                note_wire: &junk_note,
+                commitment: &cm,
+            },
+            ScanOutput {
+                kem_ciphertext: &kem,
+                note_wire: &note,
+                commitment: &cm,
+            },
+        ]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].value(), 99);
+        assert!(ours.scan_output(&junk_kem, &junk_note, &cm).is_none());
     }
 }
