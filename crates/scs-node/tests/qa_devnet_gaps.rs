@@ -24,7 +24,8 @@ use scs_emission::network::TESTNET_NETWORK_ID;
 use scs_emission::{Atomic, Schedule};
 use scs_ledger::journal::Tail;
 use scs_ledger::{
-    BlockDelta, ChainRollback, LedgerError, LedgerState, LedgerStore, ReorgProof, Root, Spend,
+    BlockDelta, ChainRollback, JointRollback, LedgerError, LedgerState, LedgerStore, ReorgProof,
+    Root, Spend,
 };
 use scs_node::shielded::rollback_together_with_store;
 use scs_node::timestamp::median_time_past;
@@ -928,14 +929,14 @@ fn qa_store_rollback_with_the_devnet_chain_moves_all_three_or_none() {
     assert_eq!(store.state().next_height(), chain.tip_height() + 1);
 }
 
-/// Finding on #49 a951b79 (passes today, records the gap, L3):
-/// `rollback_together_with_store` is atomic against an error, not against a
-/// crash. A depth-2 rollback writes and syncs two separate undo records, so
-/// a crash between them leaves a journal that reopens one block back: neither
-/// the pre-reorg state nor the post-reorg state. A single multi-block undo
-/// record, or a begin/commit pair that replay honours, would close this.
+/// Closed gap (was `qa_gap_store_rollback_is_not_crash_atomic`, L3 on #49
+/// a951b79). From #49 28d8f00 a depth-3 `rollback_together_with_store` writes
+/// ONE checksummed `KIND_UNDO_BATCH` journal record. This pins the positive
+/// invariant: the rollback appends exactly one record (169 bytes, not three
+/// 85-byte undos), a cut at EVERY byte inside it reopens to the untouched
+/// pre-reorg state, and the whole record replays to the rolled-back state.
 #[test]
-fn qa_gap_store_rollback_is_not_crash_atomic() {
+fn qa_store_multi_block_rollback_is_crash_atomic() {
     let dir = TempDir::new("qa-store-crash");
     let path = dir.file("ledger.journal");
     let p = params(2, 4, None);
@@ -945,22 +946,137 @@ fn qa_gap_store_rollback_is_not_crash_atomic() {
     }
     let len0 = std::fs::metadata(&path).unwrap().len();
     let next0 = store.state().next_height();
-    store_rollback(&mut store, 2);
+    let digest0 = store.state().state_digest();
+    let post = store_rollback(&mut store, 3);
+    assert_eq!(store.state().next_height(), next0 - 3);
     drop(store);
     let bytes = std::fs::read(&path).unwrap();
-    let len2 = bytes.len() as u64;
-    assert_eq!((len2 - len0) % 2, 0, "two equal undo records");
-    let mid = len0 + (len2 - len0) / 2;
+    let len3 = bytes.len() as u64;
+    // 4 len + 1 kind + 8 head tag + (4 count + 3 x (8 height + 32 digest)) + 32 link.
+    assert_eq!(len3 - len0, 169, "one batch record, not three undo records");
+    assert_ne!(len3 - len0, 3 * 85);
 
+    // The complete record replays to the rolled-back state.
+    let (store, report) = LedgerStore::open(&path, TestHash, p).expect("reopen full");
+    assert_eq!(report.tail, Tail::Clean);
+    assert_eq!(report.undos, 3);
+    assert_eq!(store.state().next_height(), next0 - 3);
+    assert_eq!(store.state().state_digest(), post);
+    assert_ne!(post, digest0);
+    drop(store);
+
+    // A cut at every byte inside the record drops the whole rollback.
     let cut_path = dir.file("cut.journal");
+    for cut in len0..len3 {
+        std::fs::write(&cut_path, &bytes[..usize::try_from(cut).unwrap()]).unwrap();
+        let (store, report) = LedgerStore::open(&cut_path, TestHash, p).expect("reopen cut");
+        assert_eq!(report.undos, 0, "cut {cut} replayed part of the batch");
+        assert_eq!(store.state().next_height(), next0, "cut {cut}");
+        assert_eq!(store.state().state_digest(), digest0, "cut {cut}");
+        if cut == len0 {
+            assert_eq!(report.tail, Tail::Clean);
+        } else {
+            assert!(matches!(report.tail, Tail::Torn { .. }), "cut {cut}");
+        }
+    }
+
+    // From a torn mid-record cut, finishing the reorg reaches the same state
+    // as the uninterrupted run, and that state survives another reopen.
+    let mid = len0 + (len3 - len0) / 2;
     std::fs::write(&cut_path, &bytes[..usize::try_from(mid).unwrap()]).unwrap();
-    let (store, report) = LedgerStore::open(&cut_path, TestHash, p).expect("reopen");
-    assert_eq!(report.tail, Tail::Clean, "the cut is on a record boundary");
-    assert_eq!(report.undos, 1);
-    let next = store.state().next_height();
-    assert_ne!(next, next0, "not the pre-reorg state");
-    assert_ne!(next, next0 - 2, "not the post-reorg state");
-    assert_eq!(next, next0 - 1, "a half-applied reorg");
+    let (mut store, _) = LedgerStore::open(&cut_path, TestHash, p).expect("reopen mid");
+    assert_eq!(store_rollback(&mut store, 3), post);
+    drop(store);
+    let (store, report) = LedgerStore::open(&cut_path, TestHash, p).expect("reopen finished");
+    assert_eq!(report.tail, Tail::Clean);
+    assert_eq!(report.undos, 3);
+    assert_eq!(store.state().state_digest(), post);
+}
+
+/// A flipped bit anywhere in a batch record never yields a half-applied
+/// reorg. Opening either fails, or lands on one of the whole checkpoints
+/// (before the reorg, after it, or after a block committed on top of it).
+/// With a block after the batch the batch is no longer the final record, so
+/// damage inside it must not be quietly truncated away.
+#[test]
+fn qa_store_batch_record_damage_never_gives_a_partial_reorg() {
+    let dir = TempDir::new("qa-store-batch-flip");
+    let path = dir.file("ledger.journal");
+    let p = params(2, 4, None);
+    let (mut store, _) = LedgerStore::open(&path, TestHash, p).expect("open");
+    for h in 0..=4u64 {
+        store.commit_block(empty(h)).unwrap();
+    }
+    let len0 = usize::try_from(std::fs::metadata(&path).unwrap().len()).unwrap();
+    let next0 = store.state().next_height();
+    let digest0 = store.state().state_digest();
+    let post = store_rollback(&mut store, 3);
+    let len3 = usize::try_from(std::fs::metadata(&path).unwrap().len()).unwrap();
+    let last = store.commit_block(empty(next0 - 3)).unwrap();
+    drop(store);
+    let bytes = std::fs::read(&path).unwrap();
+    let checkpoints = [digest0, post, last];
+
+    let flipped = dir.file("flipped.journal");
+    let (mut refused, mut accepted) = (0usize, 0usize);
+    for at in len0..len3 {
+        for mask in [0x01u8, 0x80] {
+            let mut damaged = bytes.clone();
+            damaged[at] ^= mask;
+            std::fs::write(&flipped, &damaged).unwrap();
+            match LedgerStore::open(&flipped, TestHash, p) {
+                Err(_) => refused += 1,
+                Ok((store, _)) => {
+                    accepted += 1;
+                    let next = store.state().next_height();
+                    assert!(
+                        checkpoints.contains(&store.state().state_digest()),
+                        "byte {at} mask {mask:#x} opened to a partial state at height {next}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        refused > 0,
+        "some damage must be refused ({accepted} accepted)"
+    );
+}
+
+/// Depth edges of `rollback_together_with_store` leave the journal, the
+/// ledger and the chain exactly as they were.
+#[test]
+fn qa_store_rollback_depth_edges_change_nothing() {
+    let dir = TempDir::new("qa-store-depth");
+    let path = dir.file("ledger.journal");
+    let p = params(2, 4, None);
+    let (mut store, _) = LedgerStore::open(&path, TestHash, p).expect("open");
+    for h in 0..=1u64 {
+        store.commit_block(empty(h)).unwrap();
+    }
+    let len = std::fs::metadata(&path).unwrap().len();
+    let digest = store.state().state_digest();
+    let head = store.journal_head();
+
+    // Depth 0 is a no-op.
+    let mut tip = tip_for(&store);
+    scs_ledger::rollback_together_with_store(&mut tip, &mut store, 0).expect("zero");
+    // Above the shared limit, and above what the ledger holds.
+    let err = scs_ledger::rollback_together_with_store(&mut tip, &mut store, 5).unwrap_err();
+    assert!(matches!(err, JointRollback::TooDeep { depth: 5, max: 4 }));
+    let err = scs_ledger::rollback_together_with_store(&mut tip, &mut store, 3).unwrap_err();
+    assert!(matches!(
+        err,
+        JointRollback::Ledger(LedgerError::NothingToUndo)
+    ));
+    assert_eq!(tip.height, store.state().next_height(), "chain moved");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), len);
+    assert_eq!(store.state().state_digest(), digest);
+    assert_eq!(store.journal_head(), head);
+    drop(store);
+    let (store, report) = LedgerStore::open(&path, TestHash, p).expect("reopen");
+    assert_eq!((report.undos, report.tail), (0, Tail::Clean));
+    assert_eq!(store.state().state_digest(), digest);
 }
 
 // ---------------------------------------------------------------------------
