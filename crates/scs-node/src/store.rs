@@ -134,7 +134,8 @@ pub struct DevnetDisk<H> {
     work: U256,
     chain_params: ChainParams,
     /// Set after an I/O error that may have left the chain file behind the journal.
-    closed: bool,
+    /// Further use is refused until the directory is opened again.
+    poisoned: bool,
 }
 
 impl<H: TreeHasher + Clone> DevnetDisk<H> {
@@ -182,7 +183,7 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
             files,
             work: U256::ZERO,
             chain_params,
-            closed: false,
+            poisoned: false,
         };
         if disk.ledger.state().next_height() == 0 && disk.files.records.is_empty() {
             disk.commit_genesis(genesis)?;
@@ -239,12 +240,12 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
         let (digest, work, id, trial) = self.prepare_block(body, pow, now)?;
         let mark = self.files.len;
         if let Err(err) = self.files.append_block(&body.encode(), digest, work) {
-            self.closed = true;
+            self.poisoned = true;
             return Err(err);
         }
         if let Err(err) = self.ledger.commit_block(body.ledger_delta()) {
             if self.files.truncate(mark).is_err() {
-                self.closed = true;
+                self.poisoned = true;
             }
             return Err(err.into());
         }
@@ -275,7 +276,7 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
         rollback_together_with_store(&mut self.chain, &mut self.ledger, depth)?;
         for step in &plan {
             if let Err(err) = self.files.append_undo(step.height, step.post, step.work) {
-                self.closed = true;
+                self.poisoned = true;
                 return Err(err);
             }
         }
@@ -284,7 +285,7 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
     }
 
     fn ensure_open(&self) -> Result<(), ChainStoreError> {
-        if self.closed {
+        if self.poisoned {
             Err(ChainStoreError::Closed)
         } else {
             Ok(())
@@ -302,7 +303,7 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
         self.files.append_block(&body.encode(), digest, work)?;
         if let Err(err) = self.ledger.commit_block(genesis) {
             if self.files.truncate(mark).is_err() {
-                self.closed = true;
+                self.poisoned = true;
             }
             return Err(err.into());
         }
@@ -369,7 +370,8 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
         for record in records {
             match record.kind {
                 KIND_BLOCK => {
-                    let (body, digest, work) = decode_block(&record.payload)?;
+                    let payload = self.files.read_payload(record)?;
+                    let (body, digest, work) = decode_block(&payload)?;
                     if expect_genesis {
                         expect_genesis = false;
                         if body.header().id() != self.chain.genesis_id() {
@@ -402,7 +404,8 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
                     // header chain is rebuilt here. A caller's disconnect
                     // goes through [`rollback_together`]; this is not one.
                     expect_genesis = false;
-                    let (height, _post, work) = decode_undo(&record.payload)?;
+                    let payload = self.files.read_payload(record)?;
+                    let (height, _post, work) = decode_undo(&payload)?;
                     let removed = block_work(U256::from_be_bytes(self.chain.tip_header().target));
                     let expect = self
                         .work
@@ -438,8 +441,7 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
             return Err(ChainStoreError::Mismatch("no chain records"));
         };
         let digest = match last.kind {
-            KIND_BLOCK => decode_block(&last.payload)?.1,
-            KIND_UNDO => decode_undo(&last.payload)?.1,
+            KIND_BLOCK | KIND_UNDO => last.digest,
             _ => {
                 return Err(ChainStoreError::Corrupt {
                     offset: last.end,
@@ -451,6 +453,12 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
             return Err(ChainStoreError::Mismatch("tip digest"));
         }
         Ok(())
+    }
+
+    /// The next append fails, as a full disk would, and poisons the store.
+    #[cfg(test)]
+    fn testing_fail_next_append(&mut self) {
+        self.files.fail_appends = 1;
     }
 
     /// Write the chain record and not the ledger. The next open drops it.
@@ -514,11 +522,24 @@ fn header_body<H: TreeHasher>(chain: &ChainParams, ledger: &LedgerParams) -> Vec
     out
 }
 
+/// Compact index of one chain-file record. The payload stays on disk.
 #[derive(Clone, Debug)]
 struct Record {
     kind: u8,
-    payload: Vec<u8>,
+    /// File offset of the payload bytes.
+    payload_at: u64,
+    payload_len: u32,
     end: u64,
+    /// Block height, or the height an undo removes.
+    height: u64,
+    /// Ledger digest after this record.
+    digest: [u8; 32],
+    /// Cumulative work after this record. Kept with the index so a scan
+    /// does not have to recompute it from the body.
+    #[allow(dead_code)]
+    work: U256,
+    /// Hash link at the end of this record.
+    link: [u8; 32],
 }
 
 #[derive(Debug)]
@@ -526,8 +547,13 @@ struct ChainFile {
     file: File,
     len: u64,
     head: [u8; 32],
+    /// Link of the file header. It is the head when no record is kept.
+    header_link: [u8; 32],
     header_end: u64,
     records: Vec<Record>,
+    /// Test hook: the next N appends fail before they write.
+    #[cfg(test)]
+    fail_appends: u32,
 }
 
 impl ChainFile {
@@ -557,15 +583,19 @@ impl ChainFile {
                 file,
                 len: header_end,
                 head: header_link,
+                header_link,
                 header_end,
                 records: Vec::new(),
+                #[cfg(test)]
+                fail_appends: 0,
             });
         }
-        let mut bytes = Vec::new();
+        let file_len = file.metadata()?.len();
+        let mut prefix = vec![0u8; header_end as usize];
         file.seek(SeekFrom::Start(0))?;
-        file.read_to_end(&mut bytes)?;
-        if bytes.len() < header_end as usize || bytes[..header.len()] != header[..] {
-            if bytes.len() >= 8 && bytes[..8] == MAGIC[..] {
+        let read = read_upto(&mut file, &mut prefix)?;
+        if (read as u64) < header_end || prefix[..header.len()] != header[..] {
+            if read >= 8 && prefix[..8] == MAGIC[..] {
                 return Err(ChainStoreError::Header);
             }
             return Err(ChainStoreError::Corrupt {
@@ -573,13 +603,13 @@ impl ChainFile {
                 reason: "file header",
             });
         }
-        if bytes[header.len()..header_end as usize] != header_link {
+        if prefix[header.len()..header_end as usize] != header_link {
             return Err(ChainStoreError::Corrupt {
                 offset: header.len() as u64,
                 reason: "header link",
             });
         }
-        let (records, end, head, torn) = scan(&bytes, header_end as usize, header_link)?;
+        let (records, end, head, torn) = scan(&mut file, header_end, header_link, file_len)?;
         if let Some(at) = torn {
             file.set_len(at)?;
             file.sync_all()?;
@@ -588,9 +618,19 @@ impl ChainFile {
             file,
             len: end,
             head,
+            header_link,
             header_end,
             records,
+            #[cfg(test)]
+            fail_appends: 0,
         })
+    }
+
+    fn read_payload(&mut self, record: &Record) -> Result<Vec<u8>, ChainStoreError> {
+        let mut payload = vec![0u8; record.payload_len as usize];
+        self.file.seek(SeekFrom::Start(record.payload_at))?;
+        self.file.read_exact(&mut payload)?;
+        Ok(payload)
     }
 
     fn append_block(
@@ -625,6 +665,11 @@ impl ChainFile {
     }
 
     fn append(&mut self, kind: u8, payload: &[u8]) -> Result<(), ChainStoreError> {
+        #[cfg(test)]
+        if self.fail_appends > 0 {
+            self.fail_appends -= 1;
+            return Err(ChainStoreError::Io(std::io::ErrorKind::StorageFull));
+        }
         let len = u32::try_from(payload.len()).map_err(|_| ChainStoreError::Corrupt {
             offset: self.len,
             reason: "record length",
@@ -642,10 +687,16 @@ impl ChainFile {
         }
         self.len += bytes.len() as u64;
         self.head = link;
+        let (height, digest, work) = index_of(kind, payload)?;
         self.records.push(Record {
             kind,
-            payload: payload.to_vec(),
+            payload_at: start + RECORD_HEAD as u64,
+            payload_len: len,
             end: self.len,
+            height,
+            digest,
+            work,
+            link,
         });
         Ok(())
     }
@@ -655,29 +706,16 @@ impl ChainFile {
         self.file.sync_all()?;
         self.len = offset;
         self.records.retain(|record| record.end <= offset);
-        // The link head is the header link when every record is gone, and
-        // otherwise the link stored at the end of the last kept record.
-        // Re-read the file so the head is the bytes on disk, not a guess.
-        let mut bytes = Vec::new();
-        self.file.seek(SeekFrom::Start(0))?;
-        self.file.read_to_end(&mut bytes)?;
-        if offset == self.header_end {
-            let mut link = [0u8; 32];
-            let start = self.header_end as usize - LINK_LEN;
-            link.copy_from_slice(&bytes[start..self.header_end as usize]);
-            self.head = link;
-            return Ok(());
-        }
-        let Some(last) = self.records.last() else {
-            return Err(ChainStoreError::Corrupt {
-                offset,
-                reason: "truncate",
-            });
+        self.head = match self.records.last() {
+            Some(last) => last.link,
+            None if offset == self.header_end => self.header_link,
+            None => {
+                return Err(ChainStoreError::Corrupt {
+                    offset,
+                    reason: "truncate",
+                })
+            }
         };
-        let end = last.end as usize;
-        let mut link = [0u8; 32];
-        link.copy_from_slice(&bytes[end - LINK_LEN..end]);
-        self.head = link;
         Ok(())
     }
 }
@@ -725,54 +763,122 @@ fn record_link(prev: &[u8; 32], len: u32, kind: u8, payload: &[u8]) -> [u8; 32] 
 
 type Scan = (Vec<Record>, u64, [u8; 32], Option<u64>);
 
-fn scan(bytes: &[u8], start: usize, mut prev: [u8; 32]) -> Result<Scan, ChainStoreError> {
+fn scan(
+    file: &mut File,
+    start: u64,
+    mut prev: [u8; 32],
+    file_len: u64,
+) -> Result<Scan, ChainStoreError> {
     let mut records = Vec::new();
     let mut at = start;
     loop {
-        let rest = &bytes[at..];
-        if rest.is_empty() {
-            return Ok((records, at as u64, prev, None));
+        if at >= file_len {
+            return Ok((records, at, prev, None));
         }
-        if rest.len() < RECORD_HEAD {
-            return Ok((records, at as u64, prev, Some(at as u64)));
+        let mut head = [0u8; RECORD_HEAD];
+        file.seek(SeekFrom::Start(at))?;
+        let got = read_upto(file, &mut head)?;
+        if got == 0 {
+            return Ok((records, at, prev, None));
         }
-        let len = u32::from_le_bytes(rest[..4].try_into().expect("4 bytes"));
-        let kind = rest[4];
-        if rest[5..13] != head_tag(&prev, len, kind) {
-            if rest.iter().all(|byte| *byte == 0) {
-                return Ok((records, at as u64, prev, Some(at as u64)));
+        if got < RECORD_HEAD {
+            return Ok((records, at, prev, Some(at)));
+        }
+        let len = u32::from_le_bytes(head[..4].try_into().expect("4 bytes"));
+        let kind = head[4];
+        if head[5..13] != head_tag(&prev, len, kind) {
+            if tail_is_zero(file, at, file_len)? {
+                return Ok((records, at, prev, Some(at)));
             }
             return Err(ChainStoreError::Corrupt {
-                offset: at as u64,
+                offset: at,
                 reason: "record header",
             });
         }
         let len_us = len as usize;
         let end = RECORD_HEAD + len_us + LINK_LEN;
-        if rest.len() < end {
-            return Ok((records, at as u64, prev, Some(at as u64)));
+        if at.saturating_add(end as u64) > file_len {
+            return Ok((records, at, prev, Some(at)));
         }
-        let payload = &rest[RECORD_HEAD..RECORD_HEAD + len_us];
-        let link = record_link(&prev, len, kind, payload);
-        if rest[end - LINK_LEN..end] != link {
-            let body = &rest[RECORD_HEAD..end];
-            if rest.len() == end && body.iter().all(|byte| *byte == 0) {
-                return Ok((records, at as u64, prev, Some(at as u64)));
+        let mut payload = vec![0u8; len_us];
+        file.read_exact(&mut payload)?;
+        let mut stored = [0u8; LINK_LEN];
+        file.read_exact(&mut stored)?;
+        let link = record_link(&prev, len, kind, &payload);
+        if stored != link {
+            if payload.iter().chain(stored.iter()).all(|byte| *byte == 0)
+                && at + end as u64 == file_len
+            {
+                return Ok((records, at, prev, Some(at)));
             }
             return Err(ChainStoreError::Corrupt {
-                offset: at as u64,
+                offset: at,
                 reason: "record link",
             });
         }
-        let record_end = (at + end) as u64;
+        let (height, digest, work) = index_of(kind, &payload)?;
+        let record_end = at + end as u64;
         records.push(Record {
             kind,
-            payload: payload.to_vec(),
+            payload_at: at + RECORD_HEAD as u64,
+            payload_len: len,
             end: record_end,
+            height,
+            digest,
+            work,
+            link,
         });
         prev = link;
-        at += end;
+        at = record_end;
     }
+}
+
+fn index_of(kind: u8, payload: &[u8]) -> Result<(u64, [u8; 32], U256), ChainStoreError> {
+    match kind {
+        KIND_BLOCK => {
+            let (body, digest, work) = decode_block(payload)?;
+            Ok((body.header().height, digest, work))
+        }
+        KIND_UNDO => {
+            let (height, post, work) = decode_undo(payload)?;
+            Ok((height, post, work))
+        }
+        _ => Err(ChainStoreError::Corrupt {
+            offset: 0,
+            reason: "record kind",
+        }),
+    }
+}
+
+fn read_upto(file: &mut File, buf: &mut [u8]) -> Result<usize, ChainStoreError> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(filled)
+}
+
+fn tail_is_zero(file: &mut File, at: u64, file_len: u64) -> Result<bool, ChainStoreError> {
+    if at >= file_len {
+        return Ok(true);
+    }
+    file.seek(SeekFrom::Start(at))?;
+    let mut buf = [0u8; 4096];
+    let mut left = file_len - at;
+    while left > 0 {
+        let take = left.min(buf.len() as u64) as usize;
+        let n = read_upto(file, &mut buf[..take])?;
+        if n == 0 || buf[..n].iter().any(|byte| *byte != 0) {
+            return Ok(false);
+        }
+        left -= n as u64;
+    }
+    Ok(true)
 }
 
 fn decode_block(payload: &[u8]) -> Result<(BlockBody, [u8; 32], U256), ChainStoreError> {
@@ -840,35 +946,32 @@ fn align<H: TreeHasher + Clone>(
     for (index, record) in records.iter().enumerate() {
         match record.kind {
             KIND_BLOCK => {
-                let (body, digest, _work) = decode_block(&record.payload)?;
                 let expected = height.map(|h| h + 1).unwrap_or(0);
-                if body.header().height != expected {
+                if record.height != expected {
                     return Err(ChainStoreError::Corrupt {
                         offset: record.end,
                         reason: "block height",
                     });
                 }
-                height = Some(body.header().height);
-                if body.header().height == tip_height && digest == ledger.state().state_digest() {
+                height = Some(record.height);
+                if record.height == tip_height && record.digest == ledger.state().state_digest() {
                     matched = Some(index + 1);
                 }
-                let _ = digest;
             }
             KIND_UNDO => {
-                let (removed, post, _work) = decode_undo(&record.payload)?;
-                if height != Some(removed) {
+                if height != Some(record.height) {
                     return Err(ChainStoreError::Corrupt {
                         offset: record.end,
                         reason: "undo height",
                     });
                 }
-                height = removed.checked_sub(1);
-                if height == Some(tip_height) && post == ledger.state().state_digest() {
+                height = record.height.checked_sub(1);
+                if height == Some(tip_height) && record.digest == ledger.state().state_digest() {
                     matched = Some(index + 1);
                 }
-                if removed == 0 {
+                if record.height == 0 {
                     height = None;
-                    if next == 0 && post == ledger.state().state_digest() {
+                    if next == 0 && record.digest == ledger.state().state_digest() {
                         matched = Some(index + 1);
                     }
                 }
@@ -884,14 +987,10 @@ fn align<H: TreeHasher + Clone>(
     matched.ok_or(ChainStoreError::Mismatch("tip digest"))
 }
 
-fn record_parent_is_empty(
-    record: &Record,
-    _empty_digest: [u8; 32],
-) -> Result<bool, ChainStoreError> {
-    if record.kind != KIND_BLOCK {
-        return Ok(false);
-    }
-    decode_block(&record.payload).map(|_| true)
+fn record_parent_is_empty(record: &Record, empty_digest: [u8; 32]) -> Result<bool, ChainStoreError> {
+    // A height-0 block's parent state is the empty ledger. Its own digest is
+    // the state after genesis, so it must differ from `empty_digest`.
+    Ok(record.kind == KIND_BLOCK && record.height == 0 && record.digest != empty_digest)
 }
 
 #[cfg(unix)]
@@ -1045,6 +1144,53 @@ mod tests {
         assert_eq!(disk.ledger().next_height(), 1);
         push(&mut disk, &mut pow, false);
         assert_ne!(disk.chain().tip_id(), before);
+    }
+
+    #[test]
+    fn an_io_error_after_rollback_poisons_the_store_until_reopen() {
+        let dir = Temp::new("poison");
+        let mut pow = ZeroHash;
+        let mut disk = open_at(&dir.path, &mut pow);
+        push(&mut disk, &mut pow, false);
+        let before = disk.chain().tip_height();
+        disk.testing_fail_next_append();
+        let err = disk.disconnect(1).expect_err("undo write");
+        assert!(matches!(err, ChainStoreError::Io(_)));
+        let again = disk.connect_block(
+            &{
+                let now = GENESIS + 90;
+                let template = disk.chain().template(now).expect("template");
+                BlockBody::new(*template.header(), template.coinbase().clone(), Vec::new())
+            },
+            &mut pow,
+            GENESIS + 90,
+        );
+        assert!(matches!(again, Err(ChainStoreError::Closed)));
+        drop(disk);
+        let disk = open_at(&dir.path, &mut pow);
+        assert_eq!(disk.chain().tip_height(), before - 1);
+    }
+
+    #[test]
+    fn a_crash_between_the_journal_undo_and_the_chain_undo_reopens_at_the_journal() {
+        let dir = Temp::new("undo-crash");
+        let mut pow = ZeroHash;
+        let mut disk = open_at(&dir.path, &mut pow);
+        push(&mut disk, &mut pow, false);
+        push(&mut disk, &mut pow, false);
+        let path = disk.chain_file();
+        let before_file = std::fs::read(&path).expect("read chain");
+        disk.disconnect(1).expect("disconnect");
+        std::fs::write(&path, &before_file).expect("restore chain file");
+        let journal_height = disk.chain().tip_height();
+        drop(disk);
+        let mut disk = open_at(&dir.path, &mut pow);
+        assert_eq!(disk.chain().tip_height(), journal_height);
+        push(&mut disk, &mut pow, false);
+        let height = disk.chain().tip_height();
+        drop(disk);
+        let disk = open_at(&dir.path, &mut pow);
+        assert_eq!(disk.chain().tip_height(), height);
     }
 
     #[test]
