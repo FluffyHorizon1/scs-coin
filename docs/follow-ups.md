@@ -10,10 +10,10 @@ These stay with Finnian. The code does not pick them.
 
 | | Topic | What the devnet does meanwhile |
 | --- | --- | --- |
-| B-N5 | How a RandomX hash is compared with the target | No default in code. [`devnet/scs-devnet.toml`](../devnet/scs-devnet.toml) sets `le-at-most` and labels it devnet-only. `be-at-most` is the other implemented reading. A hash equal to the target meets it. The rule is not written into the header: every process on one devnet must be given the same value, or they will split. |
+| B-N5 | How a RandomX hash is compared with the target | **PROVISIONAL, pending Finnian's decision on B-N5.** No consensus default in code. [`devnet/scs-devnet.toml`](../devnet/scs-devnet.toml) sets `le-at-most` (the little-endian compare) and labels it devnet-only. `be-at-most` is still implemented so a devnet can try the other reading. A hash equal to the target meets it. The rule is not written into the header: every process on one devnet must be given the same value, or they will split. |
 | B-N6 | Note-tree hash, tree depth, anchor age, and reorg depth | Not used by the devnet chain yet. `scs-ledger` still takes them as parameters and has no `Default`. |
 | | Naming | No default added. |
-| | Merge-mining with Monero, or standalone RandomX | No default added. The devnet uses the existing private-testnet RandomX key `scs-testnet-v1` from [consensus-parameters.md](specs/consensus-parameters.md). |
+| | Merge-mining with Monero, or standalone RandomX, and RandomX key rotation | **Finnian's call.** No default added. The devnet uses the existing private-testnet RandomX key `scs-testnet-v1` and does not rotate it. |
 | | Keystore policy | No default added. The wallet keystore is unchanged. |
 | | Treasury ceremony | No default added. Genesis still uses the existing testnet placeholder treasury record. |
 | | Audits | No default added. Nothing here is audited. |
@@ -28,7 +28,7 @@ B-N1 through B-N13 are the open set those rows belong to. This file does not inv
 
 Each of these is a local scaffolding value. Finnian has not signed it.
 
-1. **Hash compare (B-N5).** `le-at-most` in `devnet/scs-devnet.toml`. Little-endian and "at most" is how Monero and Bitcoin read a proof-of-work hash, which is why the sample uses it. That is not a decision. The node refuses to start if the field is missing.
+1. **Hash compare (B-N5).** `le-at-most` in `devnet/scs-devnet.toml`. **PROVISIONAL, pending Finnian's decision on B-N5.** Little-endian and "at most" is how Monero and Bitcoin read a proof-of-work hash, which is why the sample uses it. That is not a decision. The node refuses to start if the field is missing. RandomX key rotation is also Finnian's call; this devnet does not rotate `scs-testnet-v1`.
 
 2. **Header layout.** Version 1 is 118 bytes: version `u16`, height `u64`, parent block id `[32]`, timestamp `u64`, target `[32]` big-endian, nonce `u32` little-endian at offset 82, transaction root `[32]`. This is mining decision 1 in [mining.md](mining.md). A different header would be a new version.
 

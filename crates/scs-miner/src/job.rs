@@ -16,6 +16,10 @@
 //! 256-bit target is consensus and is not specified for SCS yet
 //! (`docs/specs/consensus-parameters.md` and pull request 22 stop before it).
 //! A job must therefore name its [`TargetRule`]. There is no default.
+//!
+//! The little-endian reading (`le-at-most`) is **PROVISIONAL, pending
+//! Finnian's decision on B-N5**. It is the same comparison #35 pins for the
+//! testnet miner. RandomX key rotation is also Finnian's call.
 
 use std::fmt;
 
