@@ -16,8 +16,10 @@ use std::net::{SocketAddr, TcpStream};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use scs_crypto::domain_separated_sha3_256;
+use scs_crypto::pq::circuit_hash;
 use scs_crypto::pq::note::{self, NoteOpening};
 use scs_crypto::pq::spend::decode_canonical;
+use scs_emission::network::TESTNET_NETWORK_ID;
 use scs_ledger::{
     BlockDelta, LedgerError, LedgerState, NoteCommitment, Nullifier, Spend,
     PROVISIONAL_COINBASE_MATURITY_BLOCKS,
@@ -97,16 +99,28 @@ fn mined_coinbase_matures_and_the_wallet_scans_the_note() {
     let material = wallet.spend_material();
     assert!(decode_canonical(&material.sk_bytes()).is_some());
     assert!(decode_canonical(&material.nk_bytes()).is_some());
-    let encapsulation = wallet.incoming_key().encapsulation_key().clone();
+    let encapsulation = wallet.receive_key(0).encapsulation_key().clone();
     let (kem, shared) = encapsulation.encapsulate();
-    let opening = NoteOpening::new(1_000, &[3; 32], &[4; 32]);
-    let ciphertext = note::seal(&shared, &opening, kem.as_bytes()).expect("seal");
-    // The circuit's note commitment is not specified. This is a test label
-    // over the existing domain-separated SHA3, not a new hash.
-    let output = NoteCommitment::from_bytes(domain_separated_sha3_256(
-        b"scs-coin/testnet/devnet-note-commitment/v1",
-        ciphertext.as_bytes(),
-    ));
+    let rho_bytes = [3u8; 32];
+    let rcm_bytes = [4u8; 32];
+    let opening = NoteOpening::new(1_000, &rho_bytes, &rcm_bytes);
+    let rho = decode_canonical(&rho_bytes).expect("rho");
+    let rcm = decode_canonical(&rcm_bytes).expect("rcm");
+    let commitment = circuit_hash::note_commitment(
+        &circuit_hash::owner_key(material.sk()),
+        opening.value(),
+        &rho,
+        &rcm,
+    )
+    .expect("commitment");
+    let aad = note::note_aad(
+        kem.as_bytes(),
+        &commitment,
+        TESTNET_NETWORK_ID.as_bytes(),
+        note::VERSION,
+    );
+    let ciphertext = note::seal(&shared, &opening, &aad).expect("seal");
+    let output = NoteCommitment::from_bytes(commitment);
     let nullifier = Nullifier::from_bytes(domain_separated_sha3_256(
         b"scs-coin/testnet/devnet-nullifier/v1",
         b"coinbase-0",
@@ -195,20 +209,14 @@ fn mined_coinbase_matures_and_the_wallet_scans_the_note() {
     );
 
     let got = wallet
-        .scan_incoming(kem.as_bytes(), ciphertext.as_bytes())
-        .expect("scan")
-        .expect("incoming key");
+        .scan_output(kem.as_bytes(), ciphertext.as_bytes(), &commitment)
+        .expect("receive key");
     assert_eq!(got.value(), opening.value());
     assert_eq!(got.rho(), opening.rho());
     assert_eq!(got.rcm(), opening.rcm());
-    assert!(wallet
-        .scan_output(0, kem.as_bytes(), ciphertext.as_bytes())
-        .expect("receive key is a different key")
-        .is_none());
     let foreign = WalletKeys::new(MasterSeed::from_bytes(Zeroizing::new([8; 32])));
     assert!(foreign
-        .scan_incoming(kem.as_bytes(), ciphertext.as_bytes())
-        .expect("foreign")
+        .scan_output(kem.as_bytes(), ciphertext.as_bytes(), &commitment)
         .is_none());
 
     let tip = exchange(

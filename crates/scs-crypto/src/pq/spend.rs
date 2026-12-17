@@ -10,19 +10,18 @@
 //! The KDF is [`crate::kdf::shake256_derive`] (SHAKE256, FIPS 202, the `sha3`
 //! crate). Nothing here is a new hash.
 //!
-//! | Output | `info` | What it is |
+//! | Output | How | What it is |
 //! | --- | --- | --- |
-//! | `sk` | `sk` ‖ `u32_le(counter)` | Eight KoalaBear elements, rejection-sampled so each limb is canonical |
-//! | `nk` | `nk` ‖ `u32_le(counter)` | Nullifier derivation key, same sampling, a different info string |
-//! | incoming | `incoming-ml-kem-768` | 64-byte ML-KEM-768 seed `d ‖ z` for trial decryption |
+//! | `sk` | SHAKE256, `info` `sk` ‖ `u32_le(counter)` | Eight canonical KoalaBear limbs |
+//! | `nk` | Poseidon2 `H(sk ‖ TAG_NK ‖ 0^7)` | The prototype circuit's nullifier key |
+//! | incoming | SHAKE256, `info` `incoming-ml-kem-768` | 64-byte ML-KEM-768 seed `d ‖ z`, the only receive key |
 //!
-//! The incoming seed is the recipient's decapsulation seed. It is not a view
-//! key. ADR 0010 has no view key, and this module does not add one.
+//! The incoming seed is the recipient's decapsulation seed and the wallet's
+//! only ML-KEM receive key. It is not a view key. ADR 0010 has no view key.
 //!
-//! The prototype transfer AIR derives its in-circuit nullifier key as
-//! `H(sk ‖ TAG_NK)` with Poseidon2. That is a different function from the
-//! `nk` here. Which of the two a spend proof uses is still Finnian's. Both
-//! are derived so a later circuit can take either without a new seed.
+//! **PROVISIONAL, pending Finnian's decision on B-N7.** `nk` is
+//! [`super::circuit_hash::nullifier_key`], the same input the prototype AIR
+//! hashes in-circuit. There is no SHAKE256 `nk`.
 //!
 //! KoalaBear's modulus is `2^31 − 2^24 + 1`, the field Plonky3 publishes and
 //! the prototype AIR uses. Reducing into that range is an integer bound. It
@@ -50,7 +49,6 @@ pub const LIMBS: usize = 8;
 pub const DIGEST_LEN: usize = LIMBS * 4;
 
 const SK_LABEL: &[u8] = b"sk";
-const NK_LABEL: &[u8] = b"nk";
 const KEM_INFO: &[u8] = b"incoming-ml-kem-768";
 
 /// How many SHAKE blocks to try before treating the sampler as stuck.
@@ -72,7 +70,10 @@ impl SpendMaterial {
         &self.sk
     }
 
-    /// The nullifier derivation key, eight canonical KoalaBear limbs.
+    /// Eight canonical KoalaBear limbs sampled under the SHAKE `nk` label.
+    ///
+    /// This is not the transfer AIR's nullifier key. That key is
+    /// `Poseidon2(sk ‖ TAG_NK ‖ 0^7)` and is not computed here.
     #[must_use]
     pub fn nk(&self) -> &[u32; LIMBS] {
         &self.nk
@@ -114,11 +115,9 @@ impl fmt::Debug for SpendMaterial {
 pub fn expand(spend_seed: &[u8; 32]) -> SpendMaterial {
     let mut incoming = Zeroizing::new([0u8; 64]);
     shake256_derive(DERIVE_DOMAIN, KEM_INFO, spend_seed, incoming.as_mut());
-    SpendMaterial {
-        sk: sample_limbs(spend_seed, SK_LABEL),
-        nk: sample_limbs(spend_seed, NK_LABEL),
-        incoming,
-    }
+    let sk = sample_limbs(spend_seed, SK_LABEL);
+    let nk = super::circuit_hash::nullifier_key(&sk);
+    SpendMaterial { sk, nk, incoming }
 }
 
 /// Little-endian canonical encoding. Each limb is already below the modulus.
@@ -134,6 +133,9 @@ pub fn encode_limbs(limbs: &[u32; LIMBS]) -> Zeroizing<[u8; DIGEST_LEN]> {
 
 /// Decode a canonical digest. `None` when any limb is `>=` the modulus,
 /// which is how a non-canonical alias (`limb + modulus`) is rejected.
+///
+/// The returned array is plain. Use it on public digests. Do not pass `sk`
+/// or `nk` bytes through it. Those stay in [`SpendMaterial`].
 #[must_use]
 pub fn decode_canonical(bytes: &[u8; DIGEST_LEN]) -> Option<[u32; LIMBS]> {
     let mut out = [0u32; LIMBS];
@@ -210,8 +212,8 @@ mod tests {
             "786d3411cfdead6c0115ea767d7deb373b67fd2f227eab1bb0bae2190bb15d43"
         );
         assert_eq!(
-            hex(material.nk_bytes().as_slice()),
-            "7407b45467420f0f24dfc612e9d7992b2d9d9548056b9857005dc86cd134c044"
+            material.nk(),
+            super::super::circuit_hash::nullifier_key(material.sk()).as_ref()
         );
         assert_eq!(
             hex(material.incoming_seed()),

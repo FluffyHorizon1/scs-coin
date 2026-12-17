@@ -179,11 +179,27 @@ pub fn note_aead_key(shared_secret: &SharedSecret) -> Zeroizing<[u8; 32]> {
     key
 }
 
+/// Associated data for one output.
+///
+/// The bytes are the ML-KEM ciphertext, then the 32-byte note commitment,
+/// then the network id, then the wire version byte. **PROVISIONAL, pending
+/// Finnian's decision.** A ciphertext sealed under one of these does not
+/// open under another.
+#[must_use]
+pub fn note_aad(kem: &[u8], commitment: &[u8; 32], network_id: &[u8], version: u8) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(kem.len() + commitment.len() + network_id.len() + 1);
+    aad.extend_from_slice(kem);
+    aad.extend_from_slice(commitment);
+    aad.extend_from_slice(network_id);
+    aad.push(version);
+    aad
+}
+
 /// Encrypt `opening` under `shared_secret`.
 ///
-/// `aad` is authenticated and not encrypted. The wallet passes the ML-KEM
-/// ciphertext, so a note cannot be moved onto a different encapsulation.
-/// The nonce is fresh from the operating-system CSPRNG.
+/// `aad` is authenticated and not encrypted. The wallet passes
+/// [`note_aad`], so the note is bound to that encapsulation, commitment,
+/// network and version. The nonce is fresh from the operating-system CSPRNG.
 ///
 /// # Errors
 ///

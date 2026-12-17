@@ -14,11 +14,9 @@
 //!   XChaCha20-Poly1305), with a strict, versioned byte format.
 //! - [`fs`]: atomic, owner-only keystore files.
 //! - [`backup`]: export, verify, restore and passphrase change.
-//! - [`scan`]: trial decryption of a provisional note ciphertext. The indexed
-//!   receive key and the spend-seed incoming key are different keys. The KDF,
-//!   AEAD and note format are provisional, pending Finnian's decision (ADR
-//!   0010 does not specify them). The spend-seed map is provisional, pending
-//!   Finnian's decision on B-N7.
+//! - [`scan`]: trial decryption of a provisional note ciphertext under the
+//!   spend-seed ML-KEM receive key. A malformed output is skipped. The KDF,
+//!   AEAD and note format are provisional, pending Finnian's decision.
 //!
 //! What is not: addresses, transaction building, proving, and any network
 //! or RPC code.
