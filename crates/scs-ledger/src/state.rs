@@ -235,6 +235,25 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
         self.nullifiers.len() as u64
     }
 
+    /// Spent nullifiers, sorted by their bytes.
+    ///
+    /// The order is the byte order of the canonical encoding, so two ledgers
+    /// with the same set compare equal.
+    #[must_use]
+    pub fn spent_nullifiers(&self) -> Vec<Nullifier> {
+        let mut out: Vec<Nullifier> = self.nullifiers.iter().copied().collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Tree root after each applied block, height 0 first.
+    ///
+    /// A later spend names one of these as its anchor.
+    #[must_use]
+    pub fn anchor_roots(&self) -> Vec<Root> {
+        self.anchors.roots().to_vec()
+    }
+
     /// Whether `nf` is spent.
     ///
     /// Lookup uses the canonical encoding. A second encoding of a spent

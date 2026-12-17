@@ -39,6 +39,11 @@ pub const HEADER_LEN: usize = NONCE_OFFSET + NONCE_LEN + 32;
 const BLOCK_ID_DOMAIN: &[u8] = b"scs-coin/testnet/devnet-block-id/v1";
 const TX_ROOT_DOMAIN: &[u8] = b"scs-coin/testnet/devnet-tx-root/v1";
 
+/// Domain of [`tx_root_v2`].
+///
+/// **PROVISIONAL B-N19, PQC M2.** The tag is not a mainnet commitment.
+pub const TX_ROOT_V2_DOMAIN: &[u8] = b"scs-coin/testnet/devnet-tx-root/v2";
+
 const _: () = assert!(NONCE_OFFSET == 82);
 const _: () = assert!(HEADER_LEN == 118);
 const _: () = assert!(NONCE_LEN == 4);
@@ -130,6 +135,8 @@ pub fn block_id(header: &[u8]) -> [u8; 32] {
 ///
 /// One leaf is the coinbase leaf from `tx`. Further leaves, when a block
 /// carries them, are appended in the same order.
+///
+/// This is the v1 flat hash. New blocks commit with [`tx_root_v2`].
 #[must_use]
 pub fn tx_root(leaves: &[[u8; 32]]) -> [u8; 32] {
     let mut msg = Vec::with_capacity(leaves.len().saturating_mul(32));
@@ -137,6 +144,54 @@ pub fn tx_root(leaves: &[[u8; 32]]) -> [u8; 32] {
         msg.extend_from_slice(leaf);
     }
     domain_separated_sha3_256(TX_ROOT_DOMAIN, &msg)
+}
+
+/// Domain-separated SHA3-256 Merkle root over transaction ids.
+///
+/// `ids` is the coinbase txid followed by the shielded-transaction txids, in
+/// block order. **PROVISIONAL B-N19, PQC M2.** Header v1 still stores the
+/// result in the same 32-byte `tx_root` field.
+///
+/// A leaf is `SHA3-ds(domain, 0x00 || id)`. An internal node is
+/// `SHA3-ds(domain, 0x01 || left || right)`. An odd node at the end of a
+/// level is promoted. It is not duplicated, so a one-id block is not the
+/// same root as a two-id block of that id twice.
+#[must_use]
+pub fn tx_root_v2(ids: &[[u8; 32]]) -> [u8; 32] {
+    if ids.is_empty() {
+        return domain_separated_sha3_256(TX_ROOT_V2_DOMAIN, &[0x02]);
+    }
+    let mut level: Vec<[u8; 32]> = ids.iter().copied().map(tx_root_v2_leaf).collect();
+    while level.len() > 1 {
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        let mut index = 0;
+        while index < level.len() {
+            if index + 1 < level.len() {
+                next.push(tx_root_v2_node(level[index], level[index + 1]));
+                index += 2;
+            } else {
+                next.push(level[index]);
+                index += 1;
+            }
+        }
+        level = next;
+    }
+    level[0]
+}
+
+fn tx_root_v2_leaf(id: [u8; 32]) -> [u8; 32] {
+    let mut message = [0u8; 33];
+    message[0] = 0x00;
+    message[1..].copy_from_slice(&id);
+    domain_separated_sha3_256(TX_ROOT_V2_DOMAIN, &message)
+}
+
+fn tx_root_v2_node(left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
+    let mut message = [0u8; 65];
+    message[0] = 0x01;
+    message[1..33].copy_from_slice(&left);
+    message[33..].copy_from_slice(&right);
+    domain_separated_sha3_256(TX_ROOT_V2_DOMAIN, &message)
 }
 
 fn take<const N: usize>(input: &mut &[u8]) -> [u8; N] {
@@ -211,5 +266,22 @@ mod tests {
         assert_ne!(tx_root(&[a]), tx_root(&[b]));
         assert_ne!(tx_root(&[a, b]), tx_root(&[b, a]));
         assert_eq!(tx_root(&[a]), tx_root(&[a]));
+    }
+
+    #[test]
+    fn tx_root_v2_is_a_merkle_root_and_differs_from_v1() {
+        let coinbase = [3u8; 32];
+        let first = [4u8; 32];
+        let second = [5u8; 32];
+        assert_ne!(tx_root_v2(&[coinbase]), tx_root(&[coinbase]));
+        assert_ne!(
+            tx_root_v2(&[coinbase, first]),
+            tx_root_v2(&[first, coinbase])
+        );
+        assert_ne!(tx_root_v2(&[coinbase]), tx_root_v2(&[coinbase, coinbase]));
+        let leaf = |id: [u8; 32]| tx_root_v2_leaf(id);
+        let promoted = tx_root_v2_node(tx_root_v2_node(leaf(coinbase), leaf(first)), leaf(second));
+        assert_eq!(tx_root_v2(&[coinbase, first, second]), promoted);
+        assert_eq!(TX_ROOT_V2_DOMAIN, b"scs-coin/testnet/devnet-tx-root/v2");
     }
 }

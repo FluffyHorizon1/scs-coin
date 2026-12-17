@@ -28,6 +28,11 @@ pub(crate) struct AnchorIndex {
 }
 
 impl AnchorIndex {
+    /// Roots after each applied block, height 0 first.
+    pub(crate) fn roots(&self) -> &[Root] {
+        &self.by_height
+    }
+
     pub(crate) fn push(&mut self, root: Root) {
         let h = self.by_height.len() as u64;
         self.by_height.push(root);

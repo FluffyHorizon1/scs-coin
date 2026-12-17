@@ -38,8 +38,10 @@ These are local values so one node can run. They are not consensus parameters an
 
 6. **Genesis timestamp.** The process clock when the config omits `genesis_timestamp`. Two processes started at different times do not share a chain. Nothing is stored yet.
 
-7. **Transaction root.** Domain-separated SHA3-256 over the coinbase leaf (`scs-coin/testnet/devnet-tx-root/v1`). A block carries no other transaction yet.
+7. **Transaction root.** Header v1 still stores one 32-byte `tx_root`. PQC M2 writes **tx_root v2**: a domain-separated SHA3-256 Merkle root over the coinbase txid and the ordered shielded-transaction txids (`scs-coin/testnet/devnet-tx-root/v2`). **PROVISIONAL, pending Finnian's decision on B-N19.** The v1 tag (`scs-coin/testnet/devnet-tx-root/v1`) is the earlier flat hash of the coinbase leaf. New blocks do not write it.
 
 8. **Where RandomX runs.** `scs-node` does not link RandomX or CMake. It recomputes a header's proof-of-work hash through `HeaderHasher` after the cheap header checks, and it does not take a caller-supplied hash. `scs-miner` depends on `scs-node` and implements that trait with RandomX. `/submit` has a five-second deadline and does not hash after it. The devnet binary is `scs-devnet` in that crate.
 
 9. **Reorg depth.** The public reorg entry is `rollback_together` / `DevnetState::rollback`. `Chain::rollback` is crate-private: it refuses to move the tip unless `with_reorg_depth` named a limit, and it will not roll back further than that limit or past genesis. That call restores the `SupplyLedger` snapshot stored with the tip. `SupplyLedger` has no undo method. `LedgerState::undo_tip` is crate-private. Two different limits move neither side. That pairing is not a consensus rule. Coinbase maturity stays the provisional 60 (`PROVISIONAL_COINBASE_MATURITY_BLOCKS`); a test may pass a smaller `LedgerParams::coinbase_maturity`.
+
+10. **Block body.** A devnet block is a version-1 header, the devnet coinbase, and shielded transactions that carry nullifiers, anchors, and note commitments. The encoded body must be at most **4,194,304** bytes. Proofs are not checked. **PROVISIONAL, pending Finnian's decision on B-N19.** See `docs/specs/tx-format.md`.

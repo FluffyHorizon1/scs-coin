@@ -273,7 +273,7 @@ Consequences:
 - The spend signature's message is `txid`. A third party who changes the prefix invalidates the signature.
 - A third party who changes the witness either fails verification or, if a second valid witness existed, still leaves `txid` the same. Canonical scalar checks from the audited crate are required so a malleable second witness is rejected where the scheme allows one.
 - Pre-signed refunds **must** reference `txid`, never `witness_id`.
-- The block's commitment to a transaction binds both, so a witness cannot be swapped after inclusion while the header still checks out. The leaf is `BLAKE2b-256( utf8("scs-coin/leaf/v1") || 0x00 || txid || witness_id )`. The rest of the block header and the Merkle construction are #5. This spec only requires that whatever #5 defines, the leaf preimage includes both ids. Flag that dependency; do not invent the header here.
+- The block's commitment to a transaction binds both, so a witness cannot be swapped after inclusion while the header still checks out. The leaf is `BLAKE2b-256( utf8("scs-coin/leaf/v1") || 0x00 || txid || witness_id )`. The rest of the block header and the Merkle construction are #5. This spec only requires that whatever #5 defines, the leaf preimage includes both ids. Flag that dependency; do not invent the header here. The private devnet's provisional block body and `tx_root` v2 are §19. They do not close #5.
 
 Pruning may drop witness bytes after verification. It must keep `witness_id`.
 
@@ -358,8 +358,31 @@ A version-1 standard transaction is valid only if all of the following hold.
 
 ## 17. Out of scope
 
-FCMP++ circuits and parameters. The swap protocol (messages, state machine, punish path). Wallet scanning code. Block header layout beyond the transaction-leaf preimage. The numeric emission function. Any mainnet parameter.
+FCMP++ circuits and parameters. The swap protocol (messages, state machine, punish path). Wallet scanning code. Block header layout beyond the transaction-leaf preimage and beyond the provisional devnet body in §19. The numeric emission function. Any mainnet parameter.
 
 ## 18. Licence
 
 Structure adapted from the Monero Project's published transaction design is under the BSD-3-Clause notice reproduced in [ATTRIBUTION.md](../ATTRIBUTION.md). Copyright (c) 2014-2024, The Monero Project, with parts originally copyright (c) 2012-2013 The CryptoNote developers. The names of those projects and of their contributors are not used to endorse SCS Coin. No source file from those projects is copied into this repository. GPL-3.0 swap implementations are not copied.
+
+## 19. Devnet block body (PQC M2)
+
+**PROVISIONAL B-N19, pending Finnian's decision.** Private testnet and local development only. This section is not a mainnet block format and does not close the open header question in §11 and #5. Header version 1 stays 118 bytes; only the value stored in `tx_root` changes.
+
+```text
+block        = header || coinbase_len:u32 || coinbase || tx_count:u32
+               || (tx_len:u32 || shielded_tx) × tx_count
+shielded_tx  = version:u16 = 1
+               || spend_count:u32 || (nullifier:bytes32 || anchor:bytes32) × spend_count
+               || commitment_count:u32 || commitment:bytes32 × commitment_count
+```
+
+Rules the devnet enforces:
+
+- The encoded body is at most **4,194,304** bytes. A longer buffer is rejected before it is parsed. A length prefix that does not fit in the bytes that follow, or a count above the cap, is rejected before a buffer of that size is allocated.
+- Decoding must consume every byte. A non-canonical encoding is rejected. Re-encoding a value this parser accepts returns the bytes it was given.
+- `tx_root` v2 is a domain-separated SHA3-256 Merkle root over the coinbase txid and the shielded txids in order. The domain tag is `scs-coin/testnet/devnet-tx-root/v2`. A leaf is that hash of `0x00 || txid`. An internal node is that hash of `0x01 || left || right`. An odd node at the end of a level is promoted and is not duplicated.
+- A shielded transaction id is `txid` from §11 over the shielded transaction's own bytes. Spends are at most 64 (**proposed** in §5). Commitments are at most 16 (§4).
+- Connecting a block applies every spend and commitment to the shielded ledger in the same step as the header tip. The devnet coinbase placeholder is not inserted as a note. This carrier has no fee field, so the fee sum passed to the supply check is zero.
+- Disconnecting a block is the inverse, and it goes through `rollback_together` only. A block the ledger rejects does not move the tip.
+
+Membership proofs and range proofs are still not in this carrier. The node does not verify them.

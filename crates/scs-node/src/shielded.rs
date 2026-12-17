@@ -41,7 +41,9 @@ impl TreeHasher for ProvisionalDevnetTree {
     }
 }
 
-use crate::chain::{Chain, ChainError, ChainParams};
+use crate::body::BlockBody;
+use crate::chain::{devnet_coinbase, Chain, ChainError, ChainParams};
+use crate::header::tx_root_v2;
 use crate::pow::HeaderHasher;
 
 /// A devnet header chain and the shielded ledger it must stay with.
@@ -156,10 +158,82 @@ impl<H: TreeHasher + Clone> DevnetState<H> {
         }
     }
 
+    /// Append `body` and apply every shielded transaction, or leave both as they were.
+    ///
+    /// The header's `tx_root` must be [`tx_root_v2`] of the coinbase txid and
+    /// the transaction ids in order. **That root is PROVISIONAL B-N19.** The
+    /// coinbase must be the devnet coinbase for the header's height. Each
+    /// transaction's nullifiers, commitments, and anchors are checked with
+    /// the ledger before either side moves. A rejected block leaves the tip,
+    /// the nullifier set, the tree, and the anchors as they were.
+    ///
+    /// Disconnecting a block that this call accepted is [`Self::disconnect`],
+    /// which goes through [`rollback_together`] and no other reorg path.
+    ///
+    /// # Errors
+    ///
+    /// A header, coinbase, proof-of-work, or ledger failure.
+    pub fn connect_block<R: HeaderHasher>(
+        &mut self,
+        body: &BlockBody,
+        hasher: &mut R,
+        now: u64,
+    ) -> Result<[u8; 32], DevnetStateError> {
+        let expected = self
+            .chain
+            .tip_height()
+            .checked_add(1)
+            .ok_or(DevnetStateError::Chain(ChainError::TimestampOverflow))?;
+        if body.header().height != expected || self.ledger.next_height() != expected {
+            return Err(DevnetStateError::Ledger(LedgerError::HeightMismatch {
+                expected,
+                got: body.header().height,
+            }));
+        }
+        let coinbase = devnet_coinbase(body.header().height)?;
+        if body.coinbase().encode() != coinbase.encode() {
+            return Err(DevnetStateError::Chain(ChainError::CoinbaseMismatch));
+        }
+        let root = tx_root_v2(&body.tx_ids());
+        if body.header().tx_root != root {
+            return Err(DevnetStateError::Chain(ChainError::TxRootMismatch));
+        }
+        let delta = body.ledger_delta();
+        self.ledger.check(&delta)?;
+        let bytes = body.header().encode();
+        let saved = self.chain.clone();
+        self.chain.accept_with_root(&bytes, hasher, now, root)?;
+        match self.ledger.apply(delta) {
+            Ok(_) => Ok(self.chain.tip_id()),
+            Err(err) => {
+                // The ledger did not take the block, so this is not a reorg.
+                // [`Self::disconnect`] is the only path that rolls a committed
+                // block back, and it calls [`rollback_together`].
+                self.chain = saved;
+                Err(DevnetStateError::Ledger(err))
+            }
+        }
+    }
+
+    /// Roll the chain and the ledger back by `depth` blocks, or change neither.
+    ///
+    /// This is the disconnect path. It calls [`rollback_together`] and does
+    /// not roll either side back on its own. **The depth limit is
+    /// PROVISIONAL, pending Finnian's decision on B-N6.**
+    ///
+    /// # Errors
+    ///
+    /// [`DevnetStateError::TooDeep`] when `depth` is above that limit, and
+    /// the chain or ledger error when there is nothing that far back. A
+    /// failure restores both sides.
+    pub fn disconnect(&mut self, depth: u64) -> Result<(), DevnetStateError> {
+        rollback_together(&mut self.chain, &mut self.ledger, depth)
+    }
+
     /// Roll the chain and the ledger back by `depth` blocks, or change neither.
     ///
     /// **PROVISIONAL, pending Finnian's decision on B-N6.** The limit is the
-    /// one this state was opened with.
+    /// one this state was opened with. This is [`Self::disconnect`].
     ///
     /// # Errors
     ///
@@ -167,7 +241,7 @@ impl<H: TreeHasher + Clone> DevnetState<H> {
     /// the chain or ledger error when there is nothing that far back. A
     /// failure restores both sides.
     pub fn rollback(&mut self, depth: u64) -> Result<(), DevnetStateError> {
-        rollback_together(&mut self.chain, &mut self.ledger, depth)
+        self.disconnect(depth)
     }
 }
 

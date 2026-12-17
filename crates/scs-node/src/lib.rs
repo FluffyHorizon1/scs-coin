@@ -29,9 +29,11 @@
 //!   after the cheap checks. RandomX lives in `scs-miner`, which implements
 //!   that trait. The server also checks that `Host` is a loopback name.
 //!
-//! Standard and burn transactions are still refused. There is no shielded
-//! transfer, no persistence, and no peer-to-peer network. This crate does
-//! not link RandomX.
+//! Standard and burn transactions are still refused. A devnet block body may
+//! carry shielded transactions (PQC M2): their nullifiers, commitments, and
+//! anchors are applied with the header, and proofs are not checked.
+//! **That body is PROVISIONAL B-N19.** There is no persistence and no
+//! peer-to-peer network. This crate does not link RandomX.
 //!
 //! Private testnet and local development only.
 
@@ -39,6 +41,7 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod asert;
+pub mod body;
 pub mod chain;
 pub mod config;
 pub mod context;
@@ -51,9 +54,12 @@ pub mod timestamp;
 pub mod tx;
 pub mod uint256;
 
+pub use body::{BlockBody, BodyError, ShieldedTx, BLOCK_SIZE_CAP};
 pub use chain::{BlockTemplate, Chain, ChainError, ChainParams};
 pub use config::{ConfigError, DevnetConfig};
-pub use header::{BlockHeader, HeaderError, DEVNET_HEADER_VERSION, HEADER_LEN, NONCE_OFFSET};
+pub use header::{
+    BlockHeader, HeaderError, DEVNET_HEADER_VERSION, HEADER_LEN, NONCE_OFFSET, TX_ROOT_V2_DOMAIN,
+};
 pub use rpc::{DevnetServer, HeaderHasher};
 pub use shielded::{rollback_together, DevnetState, DevnetStateError, ProvisionalDevnetTree};
 
