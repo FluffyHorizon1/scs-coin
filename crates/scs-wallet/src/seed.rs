@@ -28,8 +28,6 @@ pub const DERIVE_DOMAIN: &[u8] = b"scs-coin/testnet/wallet/derive/v1";
 /// by the little-endian `u32` index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Purpose {
-    /// ML-KEM-768 seed `d || z` for receiving notes (ADR 0010 note encryption).
-    Receive,
     /// ML-DSA-65 seed `ξ` for cold-device approval of a spend's sighash.
     Approval,
     /// The in-pool spend secret. Its mapping to circuit field elements
@@ -40,7 +38,6 @@ pub(crate) enum Purpose {
 impl Purpose {
     const fn label(self) -> &'static [u8] {
         match self {
-            Self::Receive => b"receive/ml-kem-768",
             Self::Approval => b"approval/ml-dsa-65",
             Self::Spend => b"spend/seed",
         }
@@ -146,15 +143,12 @@ mod tests {
     #[test]
     fn purposes_and_indices_are_separated() {
         let seed = fixed();
-        let r0 = seed.derive::<32>(Purpose::Receive, 0);
-        let r1 = seed.derive::<32>(Purpose::Receive, 1);
         let a0 = seed.derive::<32>(Purpose::Approval, 0);
+        let a1 = seed.derive::<32>(Purpose::Approval, 1);
         let s0 = seed.derive::<32>(Purpose::Spend, 0);
-        assert_ne!(*r0, *r1);
-        assert_ne!(*r0, *a0);
-        assert_ne!(*r0, *s0);
+        assert_ne!(*a0, *a1);
         assert_ne!(*a0, *s0);
-        assert_eq!(*r0, *seed.derive::<32>(Purpose::Receive, 0));
+        assert_eq!(*a0, *seed.derive::<32>(Purpose::Approval, 0));
     }
 
     #[test]
@@ -167,15 +161,10 @@ mod tests {
             hex(&*seed.derive::<32>(Purpose::Approval, 0)),
             PINNED_APPROVAL_0
         );
-        assert_eq!(
-            hex(&*seed.derive::<64>(Purpose::Receive, 3)),
-            PINNED_RECEIVE_3
-        );
+        assert_eq!(hex(&*seed.derive::<32>(Purpose::Spend, 0)), PINNED_SPEND_0);
     }
 
     const PINNED_APPROVAL_0: &str =
         "8e468d72baa092a994e7f3af8cafd055df6aecd9f81a6618a844afe5aac08e73";
-    const PINNED_RECEIVE_3: &str =
-        "3227968059528e03aad44a8032e6525d02a7e171bdf2c3670f17b526b941d463\
-        d6305ce6b3a37b5b3ede880fdf62f779bf4dc5f74a9af4f8d147bcc912e75c3a";
+    const PINNED_SPEND_0: &str = "2be894c66ef0aeb4bbce960c2c78a788b91b4e66a7e7004b4d3fc682562a9bb5";
 }
