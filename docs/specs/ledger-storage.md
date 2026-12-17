@@ -22,7 +22,7 @@ A block's ledger effect is a `BlockDelta`: height, spends, ordinary commitments,
 2. Every nullifier, commitment, coinbase note and anchor is the canonical encoding for the tree hash. Lookup of a nullifier uses that encoding, so a second encoding of a spent nullifier is not a new spend. The block that carries the second encoding is rejected.
 3. Every spend names an anchor, and that anchor is a root the tree had after an earlier block, within the anchor rule. A block cannot anchor to its own new root. An anchor cannot appear without the spend that names it.
 4. No nullifier appears twice in the block, and none is already spent.
-5. The tree has room for the ordinary commitments and for any coinbase notes that mature in this block.
+5. The tree has room for the ordinary commitments and for any coinbase notes that mature in this block. Notes that mature in this block count even when the block itself creates none, so an otherwise empty block at the maturity height can be `TreeFull`. At the prototype depth of 32 that only happens after the tree is already full. Room is not reserved when the coinbase is first queued.
 
 Coinbase and genesis notes are not spendable in the block that creates them. The node puts them in `BlockDelta.coinbase`. This crate cannot tell them from an ordinary commitment: a coinbase left in `commitments` is appended immediately and skips the delay.
 
