@@ -135,15 +135,15 @@ impl DecapsulationKey {
     /// Derive a key pair from a 64-byte seed `d || z` (FIPS 203
     /// `ML-KEM.KeyGen_internal`). The same seed always gives the same keys.
     ///
-    /// The seed is borrowed. This function copies it into a local array
-    /// for the backend call and zeroizes that local array before returning.
-    /// `[u8; N]` is `Copy`, so the backend holds another copy. This function
-    /// does not clear that copy, and it does not claim that the backend does.
-    /// Store the seed, not the expanded key: it is 64 bytes instead of 2,400.
+    /// The seed is borrowed. This function keeps its copy in [`Zeroizing`]
+    /// and clears it before returning. `[u8; N]` is `Copy`, so the backend
+    /// holds another copy. This function does not clear that copy, and it
+    /// does not claim that the backend does. Store the seed, not the
+    /// expanded key: it is 64 bytes instead of 2,400.
     #[must_use]
     pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
-        let mut owned = *seed;
-        let pair = mlkem768::generate_key_pair(owned);
+        let mut owned = Zeroizing::new(*seed);
+        let pair = mlkem768::generate_key_pair(*owned);
         owned.zeroize();
         let (dk, ek) = pair.into_parts();
         Self {

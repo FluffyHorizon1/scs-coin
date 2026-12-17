@@ -129,15 +129,15 @@ impl SecretKey {
     /// Derive a key from a 32-byte seed `ξ` (FIPS 204
     /// `ML-DSA.KeyGen_internal`). The same seed always gives the same key.
     ///
-    /// The seed is borrowed. This function copies it into a local array
-    /// for the backend call and zeroizes that local array before returning.
-    /// `[u8; N]` is `Copy`, so the backend holds another copy. This function
-    /// does not clear that copy, and it does not claim that the backend does.
-    /// Store the seed, not the expanded key.
+    /// The seed is borrowed. This function keeps its copy in [`Zeroizing`]
+    /// and clears it before returning. `[u8; N]` is `Copy`, so the backend
+    /// holds another copy. This function does not clear that copy, and it
+    /// does not claim that the backend does. Store the seed, not the
+    /// expanded key.
     #[must_use]
     pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
-        let mut owned = *seed;
-        let pair = ml_dsa_65::generate_key_pair(owned);
+        let mut owned = Zeroizing::new(*seed);
+        let pair = ml_dsa_65::generate_key_pair(*owned);
         owned.zeroize();
         Self {
             sk: pair.signing_key,
