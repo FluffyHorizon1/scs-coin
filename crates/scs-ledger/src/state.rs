@@ -4,8 +4,10 @@
 //! (publishes nullifiers), it creates notes (appends commitments), and its
 //! spends name anchors. [`LedgerState::apply`] checks all of a block before
 //! changing anything, so a rejected block leaves the state exactly as it
-//! was. Every applied block keeps an undo record, up to the reorg depth, so
-//! [`LedgerState::undo_tip`] can roll the tip back exactly.
+//! was. Every applied block keeps an undo record, up to the reorg depth.
+//! [`LedgerState::undo_tip`] is crate-private. A header chain rolls back
+//! with the ledger through [`crate::rollback_together`], which is the public
+//! reorg entry.
 //!
 //! The checks here are the ledger's share of double-spend and membership
 //! safety:
@@ -424,7 +426,10 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
     ///
     /// [`LedgerError::NothingToUndo`] when the ledger is empty or the tip's
     /// undo record has aged out past `max_reorg_depth`.
-    pub fn undo_tip(&mut self) -> Result<[u8; 32], LedgerError> {
+    ///
+    /// Crate-private. Outside this crate, [`crate::rollback_together`] is the
+    /// reorg entry, so a caller cannot move the ledger without the chain.
+    pub(crate) fn undo_tip(&mut self) -> Result<[u8; 32], LedgerError> {
         let undo = self.undo.pop_back().ok_or(LedgerError::NothingToUndo)?;
         debug_assert_eq!(undo.height + 1, self.next_height);
         for nf in &undo.nullifiers {
@@ -546,4 +551,69 @@ fn state_digest(
     m.extend_from_slice(chain);
     m.extend_from_slice(pending);
     scs_crypto::domain_separated_sha3_256(STATE_DOMAIN, &m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BlockDelta, LedgerParams, LedgerState};
+    use crate::tree::TreeHasher;
+    use crate::{AnchorRule, LedgerError, NoteCommitment, PROVISIONAL_COINBASE_MATURITY_BLOCKS};
+
+    #[derive(Clone, Copy)]
+    struct UnitHash;
+
+    impl TreeHasher for UnitHash {
+        const ID: &'static [u8] = b"reorg-unit";
+
+        fn empty_leaf(&self) -> [u8; 32] {
+            [0; 32]
+        }
+
+        fn combine(&self, level: u8, left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+            let mut message = [0u8; 65];
+            message[0] = level;
+            message[1..33].copy_from_slice(left);
+            message[33..].copy_from_slice(right);
+            scs_crypto::domain_separated_sha3_256(b"reorg-unit", &message)
+        }
+
+        fn canonicalize(&self, bytes: &[u8; 32]) -> Option<[u8; 32]> {
+            Some(*bytes)
+        }
+    }
+
+    fn note(byte: u8) -> NoteCommitment {
+        let mut bytes = [0u8; 32];
+        bytes[0] = byte;
+        NoteCommitment::from_bytes(bytes)
+    }
+
+    #[test]
+    fn undo_is_bounded_by_reorg_depth() {
+        let mut ledger = LedgerState::new(
+            UnitHash,
+            LedgerParams {
+                tree_depth: 8,
+                anchors: AnchorRule { max_age: None },
+                max_reorg_depth: 2,
+                coinbase_maturity: PROVISIONAL_COINBASE_MATURITY_BLOCKS,
+            },
+        )
+        .expect("params");
+        for height in 0..=4 {
+            ledger
+                .apply(BlockDelta {
+                    height,
+                    spends: Vec::new(),
+                    commitments: vec![note(u8::try_from(height).expect("height"))],
+                    coinbase: Vec::new(),
+                })
+                .expect("apply");
+        }
+        assert_eq!(ledger.undo_depth(), 2);
+        ledger.undo_tip().expect("1");
+        ledger.undo_tip().expect("2");
+        assert_eq!(ledger.undo_tip().unwrap_err(), LedgerError::NothingToUndo);
+        assert_eq!(ledger.next_height(), 3);
+    }
 }

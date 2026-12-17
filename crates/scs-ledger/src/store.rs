@@ -167,11 +167,15 @@ impl<H: TreeHasher + Clone> LedgerStore<H> {
 
     /// Roll back the tip block, durably. Returns the new state digest.
     ///
+    /// `proof` is minted only inside [`crate::rollback_together`]. Another
+    /// crate cannot build one, so it cannot append a journal undo on its own.
+    ///
     /// # Errors
     ///
     /// [`StoreError::Ledger`] with [`crate::LedgerError::NothingToUndo`] if
     /// no block can be rolled back, or a journal error.
-    pub fn undo_tip(&mut self) -> Result<[u8; 32], StoreError> {
+    pub fn undo_tip(&mut self, proof: &crate::ReorgProof) -> Result<[u8; 32], StoreError> {
+        let _capability = proof;
         let (height, post) = self.state.preview_undo()?;
         let mut payload = Vec::with_capacity(8 + 32);
         payload.extend_from_slice(&height.to_le_bytes());
@@ -396,6 +400,53 @@ mod migrate {
         std::fs::write(&path, &bytes).unwrap();
         let (_store, report) = LedgerStore::open(&path, IdHash, params).expect("torn v1");
         assert!(matches!(report.tail, crate::journal::Tail::Torn { .. }));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn undo_records_replay() {
+        use crate::reorg::ReorgProof;
+        use crate::{BlockDelta, NoteCommitment};
+
+        let path = temp_journal("undo");
+        let params = test_params();
+        let digest = {
+            let (mut store, _) = LedgerStore::open(&path, IdHash, params).expect("open");
+            let mut digests = Vec::new();
+            for height in 0..5 {
+                let mut commitment = [0u8; 32];
+                commitment[0] = u8::try_from(height).expect("height");
+                digests.push(
+                    store
+                        .commit_block(BlockDelta {
+                            height,
+                            spends: Vec::new(),
+                            commitments: vec![NoteCommitment::from_bytes(commitment)],
+                            coinbase: Vec::new(),
+                        })
+                        .expect("block"),
+                );
+            }
+            let proof = ReorgProof::mint();
+            assert_eq!(store.undo_tip(&proof).expect("undo"), digests[3]);
+            assert_eq!(store.undo_tip(&proof).expect("undo"), digests[2]);
+            store
+                .commit_block(BlockDelta {
+                    height: 3,
+                    spends: Vec::new(),
+                    commitments: vec![NoteCommitment::from_bytes([9; 32])],
+                    coinbase: Vec::new(),
+                })
+                .expect("branch");
+            let digest = store.state().state_digest();
+            drop(store);
+            digest
+        };
+        let (store, report) = LedgerStore::open(&path, IdHash, params).expect("replay");
+        assert_eq!(report.blocks, 6);
+        assert_eq!(report.undos, 2);
+        assert_eq!(store.state().state_digest(), digest);
+        assert_eq!(store.state().next_height(), 4);
         cleanup(&path);
     }
 }

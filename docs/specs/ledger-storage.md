@@ -30,7 +30,7 @@ They are queued and appended when block `height + coinbase_maturity - 1` is appl
 
 `coinbase_maturity` defaults to **60** (`PROVISIONAL_COINBASE_MATURITY_BLOCKS`). **That 60 is PROVISIONAL, pending Finnian's decision.** See [consensus parameters](consensus-parameters.md).
 
-A rejected block leaves the state unchanged. `undo_tip` rolls back the tip exactly, which frees its nullifiers and removes its root from the anchors.
+A rejected block leaves the state unchanged. Inside this crate, `undo_tip` rolls the tip back exactly, which frees its nullifiers and removes its root from the anchors. Outside the crate the public reorg entry is `rollback_together`, so a header chain and this ledger move together.
 
 The node must still verify each spend's proof against the nullifier and anchor it publishes. That is not built.
 

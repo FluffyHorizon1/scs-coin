@@ -323,22 +323,24 @@ impl Chain {
         Ok((header, totals))
     }
 
-    /// Move the tip back by `depth` blocks.
+    /// Move the tip back by `depth` blocks, and restore the [`crate::SupplyLedger`]
+    /// snapshot stored with the new tip.
     ///
     /// **PROVISIONAL, pending Finnian's decision on B-N6.** The limit is
     /// [`ChainParams::reorg_depth`]. [`ChainParams::devnet_only`] sets that
     /// to 0, so a chain that was not given a depth does not move. Genesis
     /// stays. A refused rollback leaves the chain as it was.
     ///
-    /// A chain that has a shielded ledger must not call this on its own.
-    /// [`crate::shielded::rollback_together`] moves both under one depth, and
-    /// restores both if either side cannot finish.
+    /// Crate-private. [`crate::SupplyLedger`] has no undo method. Outside
+    /// this crate the public reorg entry is
+    /// [`crate::shielded::rollback_together`], which moves the header chain
+    /// and the shielded ledger under one depth, or moves neither.
     ///
     /// # Errors
     ///
     /// [`ChainError::ReorgTooDeep`] when `depth` is above the configured
     /// limit, and [`ChainError::NothingToUndo`] when it would remove genesis.
-    pub fn rollback(&mut self, depth: u64) -> Result<(), ChainError> {
+    pub(crate) fn rollback(&mut self, depth: u64) -> Result<(), ChainError> {
         if depth == 0 {
             return Ok(());
         }
