@@ -8,8 +8,10 @@
 //! **PROVISIONAL B-N14 and B-N15.**
 //!
 //! B-N14 through B-N23 stay provisional. The constants this crate uses are
-//! named in [`config`] and in `docs/adr/0012-p2p-transport.md`. B-N18, B-N20,
-//! B-N21, and B-N23 have no value here.
+//! named in [`config`] and in `docs/adr/0012-p2p-transport.md`. **B-N18** is
+//! the provisional fork choice in `scs-node`: most cumulative work, and a
+//! tie keeps the first-seen tip. B-N20, B-N21, and B-N23 have no value here.
+//! [`sync`] schedules headers-first initial block download.
 
 #![forbid(unsafe_code)]
 
@@ -17,8 +19,10 @@ pub mod config;
 pub mod frame;
 pub mod msg;
 pub mod node;
+pub mod sync;
 pub mod transport;
 
 pub use config::{P2pConfig, P2pError};
 pub use node::{Disconnect, Node, PeerView};
+pub use sync::{ChainSync, SyncDrive, DOWNLOAD_PER_PEER, DOWNLOAD_WINDOW};
 pub use transport::{Plaintext, Transport};

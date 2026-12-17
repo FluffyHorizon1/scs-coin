@@ -19,6 +19,7 @@ use tokio_util::codec::{Decoder, Encoder};
 use crate::config::{check_addr, P2pConfig, P2pError};
 use crate::frame::{Frame, FrameCodec, MAX_FRAME};
 use crate::msg::{Message, Version, PROTOCOL_VERSION};
+use crate::sync::SyncDrive;
 use crate::transport::{Plaintext, Transport};
 
 const QUEUE_MESSAGES: usize = 256;
@@ -107,6 +108,21 @@ impl Node {
     /// The configuration names a refused address, the port cannot be bound,
     /// or the runtime cannot start.
     pub fn start(config: P2pConfig) -> Result<Self, P2pError> {
+        Self::start_with_drive(config, None)
+    }
+
+    /// [`Self::start`] plus a headers-first sync driver.
+    ///
+    /// `drive` sees each peer's `Version`, each message after the handshake,
+    /// and a poll from the runtime. **PQC M2-2.**
+    ///
+    /// # Errors
+    ///
+    /// The same failures as [`Self::start`].
+    pub fn start_with_drive(
+        config: P2pConfig,
+        drive: Option<Arc<dyn SyncDrive>>,
+    ) -> Result<Self, P2pError> {
         config.check()?;
         let workers = config.workers.max(1);
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -141,9 +157,13 @@ impl Node {
             config: config.clone(),
             nonce,
             transport: Arc::new(Plaintext),
+            drive: drive.clone(),
         };
         runtime.spawn(accept_loop(listener, shared.clone()));
         runtime.spawn(dial_loop(shared.clone()));
+        if drive.is_some() {
+            runtime.spawn(sync_loop(shared.clone()));
+        }
         Ok(Self {
             local,
             table,
@@ -216,7 +236,7 @@ impl Node {
             note(&self.table, address.to_string(), "frame");
             return;
         }
-        let message = Message::Block(bytes);
+        let message = Message::Block(Arc::new(bytes));
         let table = self.table.lock().expect("peer table");
         if let Some(peer) = table.peers.values().find(|peer| peer.address == address) {
             let _ = enqueue(&peer.sender, &peer.queued_bytes, &message);
@@ -266,6 +286,7 @@ struct Shared {
     config: P2pConfig,
     nonce: u64,
     transport: Arc<Plaintext>,
+    drive: Option<Arc<dyn SyncDrive>>,
 }
 
 fn fresh_nonce() -> u64 {
@@ -524,6 +545,35 @@ async fn run_peer(
         );
         id
     };
+    if let Some(drive) = &shared.drive {
+        let drive = Arc::clone(drive);
+        let tx_ready = tx.clone();
+        let queued_ready = Arc::clone(&queued);
+        let table = Arc::clone(&shared.table);
+        let remote_label = remote.to_string();
+        let height = their.best_height;
+        let work = their.best_work;
+        // The read loop starts without waiting. A slow sync must not hold
+        // this task, or an honest ping sits unanswered for the whole hash.
+        tokio::spawn(async move {
+            let replies =
+                match tokio::task::spawn_blocking(move || drive.on_peer_ready(id, height, work))
+                    .await
+                {
+                    Ok(replies) => replies,
+                    Err(_) => {
+                        note(&table, remote_label, "sync task");
+                        return;
+                    }
+                };
+            for reply in replies {
+                if enqueue(&tx_ready, &queued_ready, &reply).is_err() {
+                    note(&table, remote_label, "outbound queue");
+                    return;
+                }
+            }
+        });
+    }
     let mut last_rx = Instant::now();
     let mut since_ping = Instant::now();
     let mut frame_at: Option<Instant> = None;
@@ -585,7 +635,42 @@ async fn run_peer(
                                 }
                             }
                             Message::Pong(_) => awaiting_pong = false,
-                            _ => {}
+                            other => {
+                                if let Some(drive) = &shared.drive {
+                                    let drive = Arc::clone(drive);
+                                    let replies = match tokio::task::spawn_blocking(move || {
+                                        drive.on_message(id, other)
+                                    })
+                                    .await
+                                    {
+                                        Ok(replies) => replies,
+                                        Err(_) => {
+                                            note(
+                                                &shared.table,
+                                                remote.to_string(),
+                                                "sync task",
+                                            );
+                                            break;
+                                        }
+                                    };
+                                    let drive = shared.drive.as_ref().expect("drive");
+                                    if drive.take_fault(id) {
+                                        note(&shared.table, remote.to_string(), "headers");
+                                        break;
+                                    }
+                                    let mut queued_full = false;
+                                    for reply in replies {
+                                        if enqueue(&tx, &queued, &reply).is_err() {
+                                            queued_full = true;
+                                            break;
+                                        }
+                                    }
+                                    if queued_full {
+                                        note(&shared.table, remote.to_string(), "outbound queue");
+                                        break;
+                                    }
+                                }
+                            }
                         }
                     }
                     Err("idle read") => {
@@ -612,7 +697,45 @@ async fn run_peer(
         }
     }
     shared.table.lock().expect("peer table").peers.remove(&id);
+    if let Some(drive) = &shared.drive {
+        let drive = Arc::clone(drive);
+        if tokio::task::spawn_blocking(move || drive.on_peer_gone(id))
+            .await
+            .is_err()
+        {
+            note(&shared.table, remote.to_string(), "sync task");
+        }
+    }
     release(&mut inbound_held, &mut outbound_held);
+}
+
+async fn sync_loop(shared: Shared) {
+    loop {
+        if *shared.shutdown.borrow() {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+        if *shared.shutdown.borrow() {
+            break;
+        }
+        let Some(drive) = &shared.drive else {
+            break;
+        };
+        let drive = Arc::clone(drive);
+        let batch = match tokio::task::spawn_blocking(move || drive.poll(Instant::now())).await {
+            Ok(batch) => batch,
+            Err(_) => {
+                note(&shared.table, "sync".to_string(), "sync task");
+                continue;
+            }
+        };
+        for (id, message) in batch {
+            let table = shared.table.lock().expect("peer table");
+            if let Some(peer) = table.peers.get(&id) {
+                let _ = enqueue(&peer.sender, &peer.queued_bytes, &message);
+            }
+        }
+    }
 }
 
 fn version_reason(their: &Version, shared: &Shared) -> Option<&'static str> {

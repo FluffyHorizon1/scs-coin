@@ -4,6 +4,8 @@
 //! Counts above the caps are rejected before the vector is allocated.
 //! Private testnet only.
 
+use std::sync::Arc;
+
 use scs_emission::network::{TESTNET_MAGIC, TESTNET_NETWORK_ID};
 use scs_node::HEADER_LEN;
 
@@ -11,6 +13,8 @@ use scs_node::HEADER_LEN;
 pub const MAX_HEADERS: usize = 2_000;
 /// Most inventory entries in one message. **PROVISIONAL.**
 pub const MAX_INV: usize = 500;
+/// Most locator hashes in one `GetHeaders`. **PROVISIONAL.**
+pub const MAX_LOCATORS: usize = 64;
 /// Protocol version this crate speaks.
 pub const PROTOCOL_VERSION: u16 = 1;
 
@@ -81,7 +85,7 @@ pub enum Message {
     Pong(u64),
     /// Locator hashes and a stop hash.
     GetHeaders {
-        /// Block ids, newest last. At most [`MAX_HEADERS`].
+        /// Block ids, newest last. At most [`MAX_LOCATORS`].
         locators: Vec<[u8; 32]>,
         /// Stop at this id, or 32 zero bytes for "as far as the cap".
         stop: [u8; 32],
@@ -90,8 +94,8 @@ pub enum Message {
     Headers(Vec<Vec<u8>>),
     /// Items the sender wants.
     GetData(Vec<Inv>),
-    /// An encoded block body.
-    Block(Vec<u8>),
+    /// An encoded block body. Shared so one stored body can answer many peers.
+    Block(Arc<Vec<u8>>),
     /// An encoded transaction.
     Tx(Vec<u8>),
     /// Items the sender can offer.
@@ -150,7 +154,8 @@ impl Message {
             Self::GetHeaders { locators, .. } => 4 + locators.len() * 32 + 32,
             Self::Headers(headers) => 4 + headers.iter().map(Vec::len).sum::<usize>(),
             Self::GetData(items) | Self::Inv(items) | Self::NotFound(items) => 4 + items.len() * 33,
-            Self::Block(bytes) | Self::Tx(bytes) => bytes.len(),
+            Self::Block(bytes) => bytes.len(),
+            Self::Tx(bytes) => bytes.len(),
         }
     }
 
@@ -197,7 +202,8 @@ impl Message {
                 }
                 out
             }
-            Self::Block(bytes) | Self::Tx(bytes) => bytes.clone(),
+            Self::Block(bytes) => bytes.as_ref().clone(),
+            Self::Tx(bytes) => bytes.clone(),
         }
     }
 
@@ -217,7 +223,7 @@ impl Message {
                 .map(|(locators, stop)| Self::GetHeaders { locators, stop }),
             kind::HEADERS => decode_headers(bytes).map(Self::Headers),
             kind::GET_DATA => decode_inv(bytes).map(Self::GetData),
-            kind::BLOCK => Ok(Self::Block(bytes.to_vec())),
+            kind::BLOCK => Ok(Self::Block(Arc::new(bytes.to_vec()))),
             kind::TX => Ok(Self::Tx(bytes.to_vec())),
             kind::INV => decode_inv(bytes).map(Self::Inv),
             kind::NOT_FOUND => decode_inv(bytes).map(Self::NotFound),
@@ -271,7 +277,7 @@ fn decode_version(bytes: &[u8]) -> Result<Version, MsgError> {
 
 fn decode_get_headers(bytes: &[u8]) -> Result<(Vec<[u8; 32]>, [u8; 32]), MsgError> {
     let mut rest = bytes;
-    let locators = read_hashes(&mut rest, MAX_HEADERS)?;
+    let locators = read_hashes(&mut rest, MAX_LOCATORS)?;
     let stop = read_array(&mut rest)?;
     if !rest.is_empty() {
         return Err(MsgError::Trailing(rest.len()));
@@ -386,4 +392,26 @@ fn read_array<const N: usize>(rest: &mut &[u8]) -> Result<[u8; N], MsgError> {
     read_exact(rest, N)?
         .try_into()
         .map_err(|_| MsgError::Truncated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Message, MsgError, MAX_LOCATORS};
+
+    #[test]
+    fn sixty_five_locators_are_rejected() {
+        let ok = Message::GetHeaders {
+            locators: vec![[1; 32]; MAX_LOCATORS],
+            stop: [0; 32],
+        };
+        assert!(Message::decode(ok.kind(), &ok.encode()).is_ok());
+        let big = Message::GetHeaders {
+            locators: vec![[1; 32]; MAX_LOCATORS + 1],
+            stop: [0; 32],
+        };
+        assert_eq!(
+            Message::decode(big.kind(), &big.encode()),
+            Err(MsgError::Overlong)
+        );
+    }
 }

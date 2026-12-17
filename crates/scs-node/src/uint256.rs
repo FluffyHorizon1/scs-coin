@@ -159,6 +159,71 @@ impl U256 {
     pub(crate) const fn from_limbs(limbs: [u64; LIMBS]) -> Self {
         Self(limbs)
     }
+
+    /// `floor(2^256 / self)`.
+    ///
+    /// `None` when `self` is zero, or when the quotient does not fit in 256
+    /// bits (`self` is 1, so the quotient is `2^256`).
+    ///
+    /// This is the division in the provisional block-work formula
+    /// `floor(2^256 / (target + 1))`. **PROVISIONAL B-N18, PQC M2-2.**
+    #[must_use]
+    pub fn floor_div_pow2_256(self) -> Option<Self> {
+        if self.is_zero() || self == Self::ONE {
+            return None;
+        }
+        let div = self.0;
+        let mut rem = [0u64; 5];
+        let mut quot = [0u64; LIMBS];
+        for bit in (0..=256).rev() {
+            rem_shl(&mut rem);
+            if bit == 256 {
+                rem[0] |= 1;
+            }
+            if rem_ge(&rem, &div) {
+                rem_sub(&mut rem, &div);
+                if bit == 256 {
+                    return None;
+                }
+                let index = (bit / 64) as usize;
+                quot[index] |= 1u64 << (bit % 64);
+            }
+        }
+        Some(Self(quot))
+    }
+}
+
+/// Shift a 5-limb little-endian remainder left by one bit.
+fn rem_shl(rem: &mut [u64; 5]) {
+    let mut carry = 0u64;
+    for limb in rem.iter_mut() {
+        let next = *limb >> 63;
+        *limb = (*limb << 1) | carry;
+        carry = next;
+    }
+}
+
+fn rem_ge(rem: &[u64; 5], div: &[u64; 4]) -> bool {
+    if rem[4] != 0 {
+        return true;
+    }
+    for index in (0..4).rev() {
+        if rem[index] != div[index] {
+            return rem[index] > div[index];
+        }
+    }
+    true
+}
+
+fn rem_sub(rem: &mut [u64; 5], div: &[u64; 4]) {
+    let mut borrow = 0u64;
+    for index in 0..4 {
+        let (diff, borrowed) = rem[index].overflowing_sub(div[index]);
+        let (diff, borrowed_carry) = diff.overflowing_sub(borrow);
+        rem[index] = diff;
+        borrow = u64::from(borrowed) + u64::from(borrowed_carry);
+    }
+    rem[4] = rem[4].wrapping_sub(borrow);
 }
 
 impl Ord for U256 {
@@ -357,6 +422,26 @@ mod tests {
     }
 
     const ALL_ONES: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+    #[test]
+    fn floor_div_pow2_256_matches_small_cases() {
+        assert!(U256::ZERO.floor_div_pow2_256().is_none());
+        assert!(U256::ONE.floor_div_pow2_256().is_none());
+        assert_eq!(
+            U256::from_u64(2).floor_div_pow2_256(),
+            U256::ONE.checked_shl(255)
+        );
+        assert_eq!(U256::from_u64(3).floor_div_pow2_256().unwrap().0[0] & 1, 1);
+        // 2^256 / (2^256 - 1) = 1.
+        assert_eq!(U256::MAX.floor_div_pow2_256(), Some(U256::ONE));
+        // floor(2^8 / 3) = 85, and the same recurrence holds one limb up:
+        // floor(2^256 / 3) = (2^256 - 1) / 3, which is 256/2 ones in hex.
+        let third = U256::from_u64(3).floor_div_pow2_256().expect("3");
+        assert_eq!(
+            third.to_string(),
+            "5555555555555555555555555555555555555555555555555555555555555555"
+        );
+    }
 
     #[test]
     fn constants_are_what_they_say() {

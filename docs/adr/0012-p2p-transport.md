@@ -18,7 +18,7 @@ PQC M2 needs two local devnet processes to exchange blocks. The node crate must 
 
 **B-N17, PROVISIONAL.** There is no `Addr` message. Peers come from the static list.
 
-**B-N18, PROVISIONAL.** No value is chosen.
+**B-N18, PROVISIONAL.** Fork choice is most cumulative work, `floor(2^256 / (target + 1))` per block, and a tie keeps the first-seen tip. The download that uses it is [ADR 0013](0013-headers-first-sync.md). The formula is not a consensus parameter.
 
 **B-N19, PROVISIONAL.** The block body cap is 4,194,304 bytes. The frame cap is that plus 64 KiB.
 
