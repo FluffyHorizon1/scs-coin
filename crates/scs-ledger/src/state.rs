@@ -54,7 +54,7 @@ const PENDING_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/coinbase-queue/v1";
 /// Default value for [`LedgerParams::coinbase_maturity`]. This is
 /// [`scs_emission::network::COINBASE_MATURITY_BLOCKS`] (60), the window
 /// `docs/specs/consensus-parameters.md` states. `docs/specs/tx-format.md`
-/// still treats that window as unaccepted. See `docs/follow-ups.md`.
+/// still treats that window as unaccepted. See `docs/specs/consensus-parameters.md`.
 pub const PROVISIONAL_COINBASE_MATURITY_BLOCKS: u64 =
     scs_emission::network::COINBASE_MATURITY_BLOCKS;
 
@@ -331,6 +331,9 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
             }
         }
         let (matured, pending) = queue_after(&self.pending, delta, self.params.coinbase_maturity)?;
+        // Matured coinbase notes count even when this block adds none.
+        // An empty block at the maturity height can therefore be `TreeFull`.
+        // Depth 32 makes that a full tree, not a liveness trap in practice.
         let adding = matured.len() as u64 + delta.commitments.len() as u64;
         let room = self.tree.capacity() - self.tree.size();
         if adding > room {
