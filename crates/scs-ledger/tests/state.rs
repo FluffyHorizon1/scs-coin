@@ -259,12 +259,257 @@ fn same_blocks_same_digest_different_order_different_digest() {
 }
 
 #[test]
+fn a_coinbase_is_not_spendable_at_h_plus_59_and_is_at_h_plus_60() {
+    use scs_ledger::{BlockDelta, PROVISIONAL_COINBASE_MATURITY_BLOCKS};
+
+    let maturity = PROVISIONAL_COINBASE_MATURITY_BLOCKS;
+    let mut l = ledger(None, maturity + 2);
+    l.apply(BlockDelta {
+        height: 0,
+        spends: vec![],
+        commitments: vec![],
+        coinbase: vec![cm(7)],
+    })
+    .expect("coinbase at h");
+    let empty = l.root();
+    // Insertion is block h+59. Through h+58 the note is still out of the tree.
+    for height in 1..maturity - 1 {
+        l.apply(delta(height, &[], &[], &[]))
+            .expect("before insertion");
+        assert_eq!(l.commitment_count(), 0, "absent at height {height}");
+        assert_eq!(l.root(), empty);
+    }
+    assert_eq!(l.next_height(), maturity - 1);
+
+    let mut probe = l.clone();
+    probe
+        .apply(delta(maturity - 1, &[], &[], &[]))
+        .expect("probe inserts the note");
+    let inserted = probe.root();
+    assert_eq!(probe.commitment_count(), 1);
+    assert_eq!(
+        l.apply(delta(maturity - 1, &[1], &[], &[inserted]))
+            .unwrap_err(),
+        LedgerError::UnknownAnchor(inserted),
+        "h+59 cannot name the root it is about to produce"
+    );
+    assert!(!l.is_spent(&nf(1)));
+    assert_eq!(l.commitment_count(), 0);
+
+    l.apply(delta(maturity - 1, &[], &[], &[]))
+        .expect("block h+59 inserts the note");
+    assert_eq!(l.commitment_count(), 1);
+    let mature = l.root();
+    assert_eq!(mature, inserted);
+    l.apply(delta(maturity, &[1], &[], &[mature]))
+        .expect("h+60 is the first block that can spend it");
+    assert!(l.is_spent(&nf(1)));
+}
+
+#[test]
+fn a_spend_at_h_plus_59_naming_the_later_root_is_refused() {
+    use scs_ledger::PROVISIONAL_COINBASE_MATURITY_BLOCKS;
+
+    let maturity = PROVISIONAL_COINBASE_MATURITY_BLOCKS;
+    let mut l = ledger(None, maturity + 2);
+    l.apply(scs_ledger::BlockDelta {
+        height: 0,
+        spends: vec![],
+        commitments: vec![],
+        coinbase: vec![cm(7)],
+    })
+    .expect("genesis coinbase");
+    for height in 1..maturity - 1 {
+        l.apply(delta(height, &[], &[], &[])).expect("before h+59");
+    }
+    assert_eq!(l.next_height(), maturity - 1);
+    assert_eq!(l.commitment_count(), 0);
+
+    let mut later = l.clone();
+    later
+        .apply(delta(maturity - 1, &[], &[], &[]))
+        .expect("h+59 inserts the note but cannot spend it");
+    assert_eq!(later.commitment_count(), 1);
+    let matured = later.root();
+    later
+        .apply(delta(maturity, &[9], &[], &[matured]))
+        .expect("the clone can spend it at h+60");
+
+    assert_eq!(
+        l.apply(delta(maturity - 1, &[1], &[], &[matured]))
+            .unwrap_err(),
+        LedgerError::UnknownAnchor(matured)
+    );
+    assert!(!l.is_spent(&nf(1)));
+    assert_eq!(l.commitment_count(), 0);
+}
+
+#[test]
+fn the_genesis_note_uses_the_same_delay() {
+    use scs_ledger::PROVISIONAL_COINBASE_MATURITY_BLOCKS;
+
+    let maturity = PROVISIONAL_COINBASE_MATURITY_BLOCKS;
+    let mut l = ledger(None, maturity + 2);
+    l.apply(scs_ledger::BlockDelta {
+        height: 0,
+        spends: vec![],
+        commitments: vec![],
+        coinbase: vec![cm(7)],
+    })
+    .expect("genesis note");
+    assert_eq!(l.commitment_count(), 0, "absent in the genesis block");
+    for height in 1..maturity - 1 {
+        l.apply(delta(height, &[], &[], &[]))
+            .expect("before insertion");
+    }
+    assert_eq!(l.commitment_count(), 0, "absent through h+58");
+    l.apply(delta(maturity - 1, &[], &[], &[]))
+        .expect("block h+59 inserts the genesis note");
+    assert_eq!(l.commitment_count(), 1);
+
+    let mut plain = ledger(None, maturity + 2);
+    plain
+        .apply(delta(0, &[], &[7], &[]))
+        .expect("the same note inserted immediately");
+    assert_eq!(l.root(), plain.root());
+}
+
+#[test]
+fn a_shorter_maturity_parameter_inserts_earlier() {
+    let mut p = params(None, 8);
+    p.coinbase_maturity = 2;
+    let mut l = LedgerState::new(TestHash, p).expect("params");
+    l.apply(scs_ledger::BlockDelta {
+        height: 0,
+        spends: vec![],
+        commitments: vec![],
+        coinbase: vec![cm(1)],
+    })
+    .expect("coinbase");
+    assert_eq!(l.commitment_count(), 0, "absent in the creating block");
+    let mut probe = l.clone();
+    probe.apply(delta(1, &[], &[], &[])).expect("insert");
+    let root = probe.root();
+    assert_eq!(
+        l.apply(delta(1, &[1], &[], &[root])).unwrap_err(),
+        LedgerError::UnknownAnchor(root)
+    );
+    l.apply(delta(1, &[], &[], &[])).expect("h+1 inserts");
+    assert_eq!(l.commitment_count(), 1);
+    let root = l.root();
+    l.apply(delta(2, &[1], &[], &[root]))
+        .expect("h+2 is the first spend");
+    assert!(l.is_spent(&nf(1)));
+}
+
+#[test]
+fn rollback_restores_the_coinbase_queue_and_unspends() {
+    let mut p = params(None, 8);
+    p.coinbase_maturity = 4;
+    let mut l = LedgerState::new(TestHash, p).expect("params");
+    l.apply(scs_ledger::BlockDelta {
+        height: 0,
+        spends: vec![],
+        commitments: vec![],
+        coinbase: vec![cm(7)],
+    })
+    .expect("create");
+    let after_create = l.state_digest();
+    assert_eq!(l.commitment_count(), 0);
+    l.apply(delta(1, &[], &[], &[])).expect("1");
+    l.apply(delta(2, &[], &[], &[])).expect("2");
+    let mid = l.state_digest();
+    assert_eq!(l.commitment_count(), 0, "still queued before h+3");
+    l.undo_tip().expect("undo a block inside the window");
+    assert_eq!(l.next_height(), 2);
+    assert_eq!(l.commitment_count(), 0);
+    l.apply(delta(2, &[], &[], &[])).expect("reapply");
+    assert_eq!(l.state_digest(), mid);
+
+    l.apply(delta(3, &[], &[], &[])).expect("insert at h+3");
+    assert_eq!(l.commitment_count(), 1);
+    let root = l.root();
+    l.apply(delta(4, &[4, 5], &[], &[root]))
+        .expect("spend at h+4");
+    assert!(l.is_spent(&nf(4)));
+    assert!(l.is_spent(&nf(5)));
+    l.undo_tip().expect("reorg the spend");
+    assert!(!l.is_spent(&nf(4)));
+    assert!(!l.is_spent(&nf(5)));
+    assert_eq!(l.commitment_count(), 1);
+    l.undo_tip().expect("reorg the insertion block");
+    assert_eq!(l.commitment_count(), 0);
+    assert_eq!(l.state_digest(), mid);
+    l.undo_tip().expect("undo 2");
+    l.undo_tip().expect("undo 1");
+    assert_eq!(l.state_digest(), after_create);
+    l.undo_tip().expect("undo the creating block");
+    assert_eq!(l.next_height(), 0);
+    assert_eq!(l.commitment_count(), 0);
+    l.apply(scs_ledger::BlockDelta {
+        height: 0,
+        spends: vec![],
+        commitments: vec![],
+        coinbase: vec![cm(7)],
+    })
+    .expect("recreate");
+    assert_eq!(l.state_digest(), after_create);
+    assert_eq!(l.commitment_count(), 0);
+}
+
+#[test]
+fn coinbase_unlock_height_overflow_is_rejected_and_changes_nothing() {
+    let mut p = params(None, 4);
+    p.coinbase_maturity = u64::MAX;
+    let mut l = LedgerState::new(TestHash, p).expect("params");
+    l.apply(delta(0, &[], &[0], &[])).expect("genesis");
+    l.apply(scs_ledger::BlockDelta {
+        height: 1,
+        spends: vec![],
+        commitments: vec![],
+        coinbase: vec![cm(1)],
+    })
+    .expect("1 + (u64::MAX - 1) fits");
+    assert_eq!(
+        l.commitment_count(),
+        1,
+        "the queued note is not in the tree"
+    );
+    let before = l.state_digest();
+    let err = l
+        .apply(scs_ledger::BlockDelta {
+            height: 2,
+            spends: vec![],
+            commitments: vec![],
+            coinbase: vec![cm(2)],
+        })
+        .unwrap_err();
+    assert_eq!(err, LedgerError::InvalidParams("coinbase unlock height"));
+    assert_eq!(l.state_digest(), before);
+    assert_eq!(l.next_height(), 2);
+}
+
+#[test]
+fn zero_coinbase_maturity_is_refused() {
+    let mut p = params(None, 1);
+    p.coinbase_maturity = 0;
+    assert!(matches!(
+        LedgerState::new(TestHash, p),
+        Err(LedgerError::InvalidParams(_))
+    ));
+}
+
+#[test]
 fn parameters_are_bound_into_the_chain_digest() {
     let a = LedgerState::new(TestHash, params(None, 10)).expect("a");
     let b = LedgerState::new(TestHash, params(Some(100), 10)).expect("b");
     let c = LedgerState::new(common::OtherHash, params(None, 10)).expect("c");
+    let mut mature = params(None, 10);
+    mature.coinbase_maturity = 2;
+    let d = LedgerState::new(TestHash, mature).expect("d");
     assert_ne!(a.chain_digest(), b.chain_digest());
     assert_ne!(a.chain_digest(), c.chain_digest());
+    assert_ne!(a.chain_digest(), d.chain_digest());
 }
 
 #[test]
@@ -381,6 +626,7 @@ fn a_noncanonical_encoding_cannot_double_spend() {
                 bytes[0] = 1;
                 bytes
             })],
+            coinbase: vec![],
         })
         .expect("a root to anchor against");
     let anchor = ledger.root();
@@ -393,6 +639,7 @@ fn a_noncanonical_encoding_cannot_double_spend() {
                 anchor,
             }],
             commitments: vec![],
+            coinbase: vec![],
         })
         .unwrap_err();
     assert_eq!(err, LedgerError::NonCanonical("nullifier"));
@@ -407,6 +654,7 @@ fn a_noncanonical_encoding_cannot_double_spend() {
                 anchor,
             }],
             commitments: vec![],
+            coinbase: vec![],
         })
         .expect("canonical spend");
     let before = ledger.state_digest();
@@ -424,6 +672,7 @@ fn a_noncanonical_encoding_cannot_double_spend() {
                 anchor,
             }],
             commitments: vec![],
+            coinbase: vec![],
         })
         .unwrap_err();
     assert_eq!(err, LedgerError::NonCanonical("nullifier"));
@@ -437,6 +686,7 @@ fn a_noncanonical_encoding_cannot_double_spend() {
             height: 2,
             spends: vec![],
             commitments: vec![bad_note],
+            coinbase: vec![],
         })
         .unwrap_err();
     assert_eq!(err, LedgerError::NonCanonical("commitment"));
@@ -450,8 +700,111 @@ fn a_noncanonical_encoding_cannot_double_spend() {
                 anchor: bad_anchor,
             }],
             commitments: vec![],
+            coinbase: vec![],
         })
         .unwrap_err();
     assert_eq!(err, LedgerError::NonCanonical("anchor"));
     assert_eq!(ledger.state_digest(), before);
+}
+
+fn limb_nullifier_at(limb: usize, value: u32) -> scs_ledger::Nullifier {
+    let mut bytes = [0u8; 32];
+    bytes[4 * limb..4 * limb + 4].copy_from_slice(&value.to_le_bytes());
+    scs_ledger::Nullifier::from_bytes(bytes)
+}
+
+#[test]
+fn several_noncanonical_aliases_of_one_nullifier_are_rejected() {
+    let mut ledger = LedgerState::new(LimbHash, params(None, 10)).expect("params");
+    ledger
+        .apply(scs_ledger::BlockDelta {
+            height: 0,
+            spends: vec![],
+            commitments: vec![scs_ledger::NoteCommitment::from_bytes({
+                let mut bytes = [0u8; 32];
+                bytes[0] = 1;
+                bytes
+            })],
+            coinbase: vec![],
+        })
+        .expect("anchor");
+    let anchor = ledger.root();
+    let canonical = limb_nullifier(7);
+    let aliases = [
+        limb_nullifier(7 + KOALABEAR_P),
+        limb_nullifier(7 + 2 * KOALABEAR_P),
+        limb_nullifier_at(3, 7 + KOALABEAR_P),
+        limb_nullifier_at(7, 7 + KOALABEAR_P),
+    ];
+    for alias in &aliases {
+        assert!(!LimbHash.is_canonical(alias.as_bytes()));
+        assert!(!ledger.is_spent(alias));
+    }
+    // Two aliases in one block are refused before either is stored.
+    let err = ledger
+        .apply(scs_ledger::BlockDelta {
+            height: 1,
+            spends: vec![
+                Spend {
+                    nullifier: aliases[0],
+                    anchor,
+                },
+                Spend {
+                    nullifier: aliases[1],
+                    anchor,
+                },
+            ],
+            commitments: vec![],
+            coinbase: vec![],
+        })
+        .unwrap_err();
+    assert_eq!(err, LedgerError::NonCanonical("nullifier"));
+    assert_eq!(ledger.nullifier_count(), 0);
+
+    ledger
+        .apply(scs_ledger::BlockDelta {
+            height: 1,
+            spends: vec![Spend {
+                nullifier: canonical,
+                anchor,
+            }],
+            commitments: vec![],
+            coinbase: vec![],
+        })
+        .expect("canonical");
+    let before = ledger.state_digest();
+    for alias in &aliases[..2] {
+        assert!(ledger.is_spent(alias), "same limb, higher residue");
+        let err = ledger
+            .check(&scs_ledger::BlockDelta {
+                height: 2,
+                spends: vec![Spend {
+                    nullifier: *alias,
+                    anchor,
+                }],
+                commitments: vec![],
+                coinbase: vec![],
+            })
+            .unwrap_err();
+        assert_eq!(err, LedgerError::NonCanonical("nullifier"));
+    }
+    // A non-canonical limb that is not the first one is still refused.
+    for alias in &aliases[2..] {
+        assert_eq!(
+            ledger
+                .check(&scs_ledger::BlockDelta {
+                    height: 2,
+                    spends: vec![Spend {
+                        nullifier: *alias,
+                        anchor,
+                    }],
+                    commitments: vec![],
+                    coinbase: vec![],
+                })
+                .unwrap_err(),
+            LedgerError::NonCanonical("nullifier")
+        );
+    }
+    assert_eq!(ledger.state_digest(), before);
+    assert_eq!(ledger.nullifier_count(), 1);
 }

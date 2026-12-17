@@ -192,6 +192,10 @@ fn journal_is_bound_to_parameters_and_hash() {
     assert_eq!(other_depth.unwrap_err(), StoreError::HeaderMismatch);
     let other_hash = LedgerStore::open(&path, OtherHash, params(None, 8));
     assert_eq!(other_hash.unwrap_err(), StoreError::HeaderMismatch);
+    let mut other_maturity = params(None, 8);
+    other_maturity.coinbase_maturity = 2;
+    let wrong_delay = LedgerStore::open(&path, TestHash, other_maturity);
+    assert_eq!(wrong_delay.unwrap_err(), StoreError::HeaderMismatch);
     // The right parameters still open it.
     let (s, report) = open(&path);
     assert_eq!(report.blocks, 2);

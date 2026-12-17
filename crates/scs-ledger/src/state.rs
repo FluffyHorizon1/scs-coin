@@ -14,12 +14,26 @@
 //! - no nullifier twice in one block, and none that is already spent;
 //! - every spend names an anchor, and that anchor is a root the tree had
 //!   after an earlier block, within the anchor rule;
-//! - the tree has room for the block's commitments;
+//! - the tree has room for the block's commitments and for any coinbase
+//!   notes that mature in this block;
 //! - heights are consecutive.
+//!
+//! Coinbase and genesis notes are not spendable in the block that creates
+//! them. They enter the tree when block `height + coinbase_maturity - 1` is
+//! applied. Anchors are earlier roots, so that block cannot spend them, and
+//! the next block (`height + coinbase_maturity`) is the first that can.
+//! With the provisional default of 60, a note mined at `h` is not spendable
+//! at `h+59` and is first spendable at `h+60`.
+//!
+//! The maturity delay defaults to [`PROVISIONAL_COINBASE_MATURITY_BLOCKS`]
+//! (60). That figure is **PROVISIONAL, pending Finnian's decision**.
 //!
 //! Proof verification, fees and block format are elsewhere. The node must
 //! check each spend's proof against the anchor and nullifier it publishes,
-//! and pass this crate exactly those values.
+//! and pass this crate exactly those values. It must also put coinbase and
+//! genesis outputs in [`BlockDelta::coinbase`]. This crate cannot tell those
+//! notes from an ordinary commitment, so a coinbase placed in
+//! [`BlockDelta::commitments`] skips the delay.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -29,10 +43,20 @@ use crate::tree::{CommitmentTree, TreeError, TreeHasher, TreeSnapshot, MAX_DEPTH
 use crate::types::{NoteCommitment, Nullifier, Root};
 use crate::LedgerError;
 
-const STATE_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/state/v1";
+const STATE_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/state/v2";
 const CHAIN_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/chain/v1";
 const GENESIS_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/chain-start/v1";
-const DELTA_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/block-delta/v1";
+const DELTA_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/block-delta/v2";
+const PENDING_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/coinbase-queue/v1";
+
+/// **PROVISIONAL, pending Finnian's decision.**
+///
+/// Default value for [`LedgerParams::coinbase_maturity`]. This is
+/// [`scs_emission::network::COINBASE_MATURITY_BLOCKS`] (60), the window
+/// `docs/specs/consensus-parameters.md` states. `docs/specs/tx-format.md`
+/// still treats that window as unaccepted. See `docs/follow-ups.md`.
+pub const PROVISIONAL_COINBASE_MATURITY_BLOCKS: u64 =
+    scs_emission::network::COINBASE_MATURITY_BLOCKS;
 
 /// Consensus parameters of the ledger. None is decided, so there is no
 /// `Default`.
@@ -44,6 +68,16 @@ pub struct LedgerParams {
     pub anchors: AnchorRule,
     /// How many blocks can be rolled back. Older undo records are dropped.
     pub max_reorg_depth: u64,
+    /// Blocks after creation before a coinbase or genesis note can be spent.
+    /// A note created at height `h` enters the tree in block
+    /// `h + coinbase_maturity - 1` and is first spendable in block
+    /// `h + coinbase_maturity`, which is the first block that can name the
+    /// root that contains it. Zero is rejected: the anchor rule cannot name
+    /// the creating block's own root.
+    ///
+    /// **PROVISIONAL, pending Finnian's decision.** Pass
+    /// [`PROVISIONAL_COINBASE_MATURITY_BLOCKS`] (60) until that decision.
+    pub coinbase_maturity: u64,
 }
 
 impl LedgerParams {
@@ -54,6 +88,11 @@ impl LedgerParams {
         if self.anchors.max_age == Some(0) {
             return Err(LedgerError::InvalidParams(
                 "anchor max age 0 admits no anchor",
+            ));
+        }
+        if self.coinbase_maturity == 0 {
+            return Err(LedgerError::InvalidParams(
+                "coinbase maturity 0 cannot be spent under the anchor rule",
             ));
         }
         Ok(())
@@ -79,9 +118,30 @@ pub struct BlockDelta {
     pub height: u64,
     /// Every spend in the block, each with the anchor it names.
     pub spends: Vec<Spend>,
-    /// Commitments of every note the block creates, in tree order,
-    /// coinbase and genesis notes included.
+    /// Ordinary note commitments, appended in this block, in tree order.
+    ///
+    /// Coinbase and genesis notes do not go here. They go in [`Self::coinbase`]
+    /// and enter the tree only after [`LedgerParams::coinbase_maturity`].
     pub commitments: Vec<NoteCommitment>,
+    /// Coinbase and genesis note commitments created by this block.
+    ///
+    /// **The node fills this.** This crate does not see a coinbase
+    /// transaction, so it cannot tell these notes from [`Self::commitments`].
+    /// A coinbase output left in `commitments` is appended immediately and
+    /// the maturity delay does not apply.
+    ///
+    /// Notes here are appended when block `height + coinbase_maturity - 1`
+    /// is applied, before that block's ordinary commitments, and are first
+    /// spendable in the following block.
+    pub coinbase: Vec<NoteCommitment>,
+}
+
+/// Coinbase notes waiting for maturity.
+#[derive(Clone, Debug)]
+struct PendingCoinbase {
+    /// The height at which these notes are appended.
+    unlock_height: u64,
+    notes: Vec<NoteCommitment>,
 }
 
 impl BlockDelta {
@@ -98,6 +158,7 @@ struct Undo {
     height: u64,
     nullifiers: Vec<Nullifier>,
     tree: TreeSnapshot,
+    pending: VecDeque<PendingCoinbase>,
     chain_before: [u8; 32],
     state_before: [u8; 32],
 }
@@ -109,6 +170,8 @@ pub struct LedgerState<H> {
     tree: CommitmentTree<H>,
     nullifiers: HashSet<Nullifier>,
     anchors: AnchorIndex,
+    /// Coinbase notes that are not in the tree yet, oldest first.
+    pending: VecDeque<PendingCoinbase>,
     next_height: u64,
     chain: [u8; 32],
     undo: VecDeque<Undo>,
@@ -133,6 +196,7 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
             tree,
             nullifiers: HashSet::new(),
             anchors: AnchorIndex::default(),
+            pending: VecDeque::new(),
             next_height: 0,
             chain,
             undo: VecDeque::new(),
@@ -202,12 +266,13 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
     /// under the same parameters have the same state digest.
     #[must_use]
     pub fn state_digest(&self) -> [u8; 32] {
-        state_digest(
+        digest_of(
             self.next_height,
             self.tree.size(),
             &self.tree.root(),
             self.nullifiers.len() as u64,
             &self.chain,
+            &self.pending,
         )
     }
 
@@ -226,6 +291,11 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
     ///
     /// The first rule `delta` breaks.
     pub fn check(&self, delta: &BlockDelta) -> Result<(), LedgerError> {
+        self.prepare(delta).map(|_| ())
+    }
+
+    /// The notes that mature at `height`, and the queue after this block.
+    fn prepare(&self, delta: &BlockDelta) -> Result<Prepared, LedgerError> {
         if delta.height != self.next_height {
             return Err(LedgerError::HeightMismatch {
                 expected: self.next_height,
@@ -237,6 +307,9 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
             self.require_canonical(spend.anchor.as_bytes(), "anchor")?;
         }
         for cm in &delta.commitments {
+            self.require_canonical(cm.as_bytes(), "commitment")?;
+        }
+        for cm in &delta.coinbase {
             self.require_canonical(cm.as_bytes(), "commitment")?;
         }
         for spend in &delta.spends {
@@ -257,15 +330,17 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
                 return Err(LedgerError::NullifierAlreadySpent(canon));
             }
         }
+        let (matured, pending) = queue_after(&self.pending, delta, self.params.coinbase_maturity)?;
+        let adding = matured.len() as u64 + delta.commitments.len() as u64;
         let room = self.tree.capacity() - self.tree.size();
-        if delta.commitments.len() as u64 > room {
+        if adding > room {
             return Err(LedgerError::TreeFull {
                 size: self.tree.size(),
-                adding: delta.commitments.len() as u64,
+                adding,
                 capacity: self.tree.capacity(),
             });
         }
-        Ok(())
+        Ok(Prepared { matured, pending })
     }
 
     /// The state digest `delta` would produce, without changing anything.
@@ -274,17 +349,18 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
     ///
     /// As [`Self::check`].
     pub fn preview(&self, delta: &BlockDelta) -> Result<[u8; 32], LedgerError> {
-        self.check(delta)?;
+        let prepared = self.prepare(delta)?;
         let mut tree = self.tree.clone();
-        for cm in &delta.commitments {
+        for cm in prepared.matured.iter().chain(&delta.commitments) {
             tree.append(*cm.as_bytes()).map_err(tree_full)?;
         }
-        Ok(state_digest(
+        Ok(digest_of(
             self.next_height + 1,
             tree.size(),
             &tree.root(),
             self.nullifiers.len() as u64 + delta.spends.len() as u64,
             &next_chain(&self.chain, delta),
+            &prepared.pending,
         ))
     }
 
@@ -294,21 +370,23 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
     ///
     /// As [`Self::check`]. On error the state is unchanged.
     pub fn apply(&mut self, delta: BlockDelta) -> Result<[u8; 32], LedgerError> {
-        self.check(&delta)?;
+        let prepared = self.prepare(&delta)?;
         let nullifiers: Vec<Nullifier> = delta.spends.iter().map(|s| s.nullifier).collect();
         let undo = Undo {
             height: delta.height,
             nullifiers: nullifiers.clone(),
             tree: self.tree.snapshot(),
+            pending: self.pending.clone(),
             chain_before: self.chain,
             state_before: self.state_digest(),
         };
-        for cm in &delta.commitments {
-            // `check` proved there is room.
+        for cm in prepared.matured.iter().chain(&delta.commitments) {
+            // `prepare` proved there is room and that the bytes are canonical.
             self.tree.append(*cm.as_bytes()).map_err(tree_full)?;
         }
         self.chain = next_chain(&self.chain, &delta);
         self.nullifiers.extend(nullifiers);
+        self.pending = prepared.pending;
         self.anchors.push(Root::from_bytes(self.tree.root()));
         self.next_height += 1;
 
@@ -344,6 +422,7 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
         self.tree
             .restore(undo.tree)
             .map_err(|_| LedgerError::InvalidParams("tree snapshot"))?;
+        self.pending = undo.pending;
         self.anchors.pop();
         self.chain = undo.chain_before;
         self.next_height -= 1;
@@ -353,8 +432,84 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
     }
 }
 
+/// What [`LedgerState::prepare`] decided, still unapplied.
+struct Prepared {
+    matured: Vec<NoteCommitment>,
+    pending: VecDeque<PendingCoinbase>,
+}
+
+fn digest_of(
+    next_height: u64,
+    tree_size: u64,
+    root: &[u8; 32],
+    nullifier_count: u64,
+    chain: &[u8; 32],
+    pending: &VecDeque<PendingCoinbase>,
+) -> [u8; 32] {
+    state_digest(
+        next_height,
+        tree_size,
+        root,
+        nullifier_count,
+        chain,
+        &pending_digest(pending),
+    )
+}
+
 fn tree_full(_: TreeError) -> LedgerError {
     LedgerError::InvalidParams("tree full after check")
+}
+
+fn matured_notes(pending: &VecDeque<PendingCoinbase>, height: u64) -> Vec<NoteCommitment> {
+    pending
+        .iter()
+        .filter(|batch| batch.unlock_height == height)
+        .flat_map(|batch| batch.notes.iter().copied())
+        .collect()
+}
+
+fn queue_after(
+    pending: &VecDeque<PendingCoinbase>,
+    delta: &BlockDelta,
+    maturity: u64,
+) -> Result<(Vec<NoteCommitment>, VecDeque<PendingCoinbase>), LedgerError> {
+    let mut matured = matured_notes(pending, delta.height);
+    let mut next = pending.clone();
+    next.retain(|batch| batch.unlock_height != delta.height);
+    if !delta.coinbase.is_empty() {
+        // Enter one block before the note is spendable. Anchors are earlier
+        // roots, so the insertion block cannot spend the note and the next
+        // block can. `maturity` is at least 1 (`LedgerParams::check`).
+        let delay = maturity
+            .checked_sub(1)
+            .ok_or(LedgerError::InvalidParams("coinbase maturity 0"))?;
+        let unlock_height = delta
+            .height
+            .checked_add(delay)
+            .ok_or(LedgerError::InvalidParams("coinbase unlock height"))?;
+        if unlock_height == delta.height {
+            matured.extend(delta.coinbase.iter().copied());
+        } else {
+            next.push_back(PendingCoinbase {
+                unlock_height,
+                notes: delta.coinbase.clone(),
+            });
+        }
+    }
+    Ok((matured, next))
+}
+
+fn pending_digest(pending: &VecDeque<PendingCoinbase>) -> [u8; 32] {
+    let mut m = Vec::new();
+    m.extend_from_slice(&(pending.len() as u64).to_le_bytes());
+    for batch in pending {
+        m.extend_from_slice(&batch.unlock_height.to_le_bytes());
+        m.extend_from_slice(&(batch.notes.len() as u64).to_le_bytes());
+        for note in &batch.notes {
+            m.extend_from_slice(note.as_bytes());
+        }
+    }
+    scs_crypto::domain_separated_sha3_256(PENDING_DOMAIN, &m)
 }
 
 fn next_chain(chain: &[u8; 32], delta: &BlockDelta) -> [u8; 32] {
@@ -370,12 +525,14 @@ fn state_digest(
     root: &[u8; 32],
     nullifier_count: u64,
     chain: &[u8; 32],
+    pending: &[u8; 32],
 ) -> [u8; 32] {
-    let mut m = Vec::with_capacity(8 + 8 + 32 + 8 + 32);
+    let mut m = Vec::with_capacity(8 + 8 + 32 + 8 + 32 + 32);
     m.extend_from_slice(&next_height.to_le_bytes());
     m.extend_from_slice(&tree_size.to_le_bytes());
     m.extend_from_slice(root);
     m.extend_from_slice(&nullifier_count.to_le_bytes());
     m.extend_from_slice(chain);
+    m.extend_from_slice(pending);
     scs_crypto::domain_separated_sha3_256(STATE_DOMAIN, &m)
 }
