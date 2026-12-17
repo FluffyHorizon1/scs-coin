@@ -157,7 +157,9 @@ where
 /// Roll `chain` and the on-disk `store` back by `depth` blocks, or change neither.
 ///
 /// The store's in-memory ledger and its journal move together with the chain.
-/// A failure restores the chain, the in-memory ledger, and the journal length.
+/// Two or more blocks are one journal record, flushed once, so a crash
+/// during the write drops the whole reorg. A returned error restores the
+/// chain, the in-memory ledger, and the journal length.
 /// **The shared depth is PROVISIONAL, pending Finnian's decision on B-N6.**
 ///
 /// # Errors
