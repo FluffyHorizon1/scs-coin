@@ -23,8 +23,10 @@
 //! One proof covers `n_in` spent notes and `n_out` new notes and shows:
 //!
 //! - **Spend authority:** knowledge of `sk` behind the spent note's `pk`.
-//! - **Membership:** each spent `cm` is a leaf of the depth-32 tree under the
-//!   public root.
+//! - **Membership:** each spent `cm` is a leaf of the tree under the public
+//!   root. Depth defaults to 32 and is configurable. That depth, and the
+//!   Poseidon2 tree hash, are **PROVISIONAL, pending Finnian's decision on
+//!   B-N6**.
 //! - **Nullifiers:** each `nf` above is public.
 //! - **New notes:** each output `cm` is public, with `rho` derived as above.
 //! - **Range:** every value is a `u128`, as eight 16-bit limbs, each checked
@@ -58,8 +60,14 @@ use rand::RngExt;
 
 pub type Digest = [Val; DIGEST];
 
-/// Merkle depth: 2^32 notes.
-pub const DEPTH: usize = 32;
+/// Prototype Merkle depth: 2^32 notes.
+///
+/// **PROVISIONAL, pending Finnian's decision on B-N6.** Pass another depth
+/// to [`TransferAir::with_depth`] and [`tree_with_depth`]. The hash is
+/// [`TreeHash::Poseidon2KoalaBear`], also provisional.
+pub const PROVISIONAL_DEPTH: usize = 32;
+/// [`PROVISIONAL_DEPTH`], kept so existing call sites still name it `DEPTH`.
+pub const DEPTH: usize = PROVISIONAL_DEPTH;
 /// Limbs per value, and bits per limb.
 pub const LIMBS: usize = 8;
 pub const LIMB_BITS: usize = 16;
@@ -69,10 +77,28 @@ const R_A: usize = 1;
 const R_NK: usize = 2;
 const R_B: usize = 3;
 const R_CM: usize = 4;
-const R_ROOT: usize = R_CM + DEPTH;
-const R_NF1: usize = R_ROOT + 1;
-const R_NF: usize = R_NF1 + 1;
-pub const IN_BLOCK: usize = R_NF + 1;
+
+/// Rows of one input block at `depth`.
+#[must_use]
+pub const fn in_block(depth: usize) -> usize {
+    // cm row, `depth` Merkle rows, H(nk‖rho), nullifier.
+    R_CM + depth + 3
+}
+
+const _: () = assert!(in_block(PROVISIONAL_DEPTH) == 39);
+
+/// Rows of an input block at [`PROVISIONAL_DEPTH`].
+pub const IN_BLOCK: usize = in_block(PROVISIONAL_DEPTH);
+
+fn r_root(depth: usize) -> usize {
+    R_CM + depth
+}
+fn r_nf1(depth: usize) -> usize {
+    r_root(depth) + 1
+}
+fn r_nf(depth: usize) -> usize {
+    r_nf1(depth) + 1
+}
 /// Rows of an output block, by offset.
 const O_RHO: usize = 0;
 const O_A: usize = 1;
@@ -168,18 +194,67 @@ pub fn pv_binding(n_in: usize, n_out: usize) -> usize {
     pv_fee(n_in, n_out) + LIMBS
 }
 
+/// Which hash the membership path uses.
+///
+/// **PROVISIONAL, pending Finnian's decision on B-N6.** Only the prototype
+/// Poseidon2 compression is implemented. A later hash is a new variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TreeHash {
+    /// One Poseidon2 width-16 permutation, truncated to 8 KoalaBear elements.
+    Poseidon2KoalaBear,
+}
+
+impl TreeHash {
+    /// Stable id for a ledger `TreeHasher`. Not a consensus id.
+    #[must_use]
+    pub const fn id(self) -> &'static [u8] {
+        match self {
+            Self::Poseidon2KoalaBear => b"scs-coin/testnet/tree/poseidon2-koalabear/v1",
+        }
+    }
+}
+
+/// Depth and hash for one circuit. The prototype values are the default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CircuitConfig {
+    /// Merkle depth. The prototype uses [`PROVISIONAL_DEPTH`].
+    pub depth: usize,
+    /// Membership hash. The prototype uses Poseidon2.
+    pub hash: TreeHash,
+}
+
+impl CircuitConfig {
+    /// Prototype depth 32 and Poseidon2. Provisional for B-N6.
+    #[must_use]
+    pub const fn provisional() -> Self {
+        Self {
+            depth: PROVISIONAL_DEPTH,
+            hash: TreeHash::Poseidon2KoalaBear,
+        }
+    }
+}
+
 /// The transfer AIR for `n_in` inputs and `n_out` outputs.
 pub struct TransferAir {
     perm: Perm,
     n_in: usize,
     n_out: usize,
+    depth: usize,
+    hash: TreeHash,
     height: usize,
     selectors: Vec<Vec<Val>>,
 }
 
-/// Rows a transfer occupies before padding.
+/// Rows a transfer occupies before padding, at [`PROVISIONAL_DEPTH`].
 pub fn used_rows(n_in: usize, n_out: usize) -> usize {
-    n_in * IN_BLOCK + n_out * OUT_BLOCK + BAL_ROWS
+    used_rows_at(PROVISIONAL_DEPTH, n_in, n_out)
+}
+
+/// Rows a transfer occupies before padding at `depth`.
+#[must_use]
+pub fn used_rows_at(depth: usize, n_in: usize, n_out: usize) -> usize {
+    n_in * in_block(depth) + n_out * OUT_BLOCK + BAL_ROWS
 }
 
 /// Smallest trace height for this shape under the hiding PCS budget.
@@ -189,9 +264,49 @@ pub fn min_height(p: Params, ext: usize, n_in: usize, n_out: usize) -> usize {
 }
 
 impl TransferAir {
+    /// How many notes this proof spends.
+    #[must_use]
+    pub fn input_count(&self) -> usize {
+        self.n_in
+    }
+
+    /// How many notes this proof creates.
+    #[must_use]
+    pub fn output_count(&self) -> usize {
+        self.n_out
+    }
+
+    /// An AIR at [`PROVISIONAL_DEPTH`] and the prototype Poseidon2 hash.
     pub fn new(n_in: usize, n_out: usize, height: usize) -> Self {
+        Self::from_config(CircuitConfig::provisional(), n_in, n_out, height)
+    }
+
+    /// An AIR at `depth` with the prototype hash.
+    pub fn with_depth(depth: usize, n_in: usize, n_out: usize, height: usize) -> Self {
+        Self::from_config(
+            CircuitConfig {
+                depth,
+                hash: TreeHash::Poseidon2KoalaBear,
+            },
+            n_in,
+            n_out,
+            height,
+        )
+    }
+
+    /// An AIR for `config`.
+    pub fn from_config(config: CircuitConfig, n_in: usize, n_out: usize, height: usize) -> Self {
+        let depth = config.depth;
+        assert!((1..=32).contains(&depth), "depth must be 1..=32");
         assert!(n_in >= 1 && n_out >= 1 && n_in + n_out <= MAX_NOTES);
-        assert!(height.is_power_of_two() && height >= used_rows(n_in, n_out));
+        assert!(height.is_power_of_two() && height >= used_rows_at(depth, n_in, n_out));
+        match config.hash {
+            TreeHash::Poseidon2KoalaBear => {}
+        }
+        let block = in_block(depth);
+        let root_at = r_root(depth);
+        let nf1_at = r_nf1(depth);
+        let nf_at = r_nf(depth);
         let mut s = vec![vec![Val::ZERO; height]; NUM_SEL + n_in + n_out];
         let mut set = |sel: usize, row: usize| s[sel][row] = Val::ONE;
         let range = |set: &mut dyn FnMut(usize, usize), b: usize| {
@@ -205,7 +320,7 @@ impl TransferAir {
             }
         };
         for i in 0..n_in {
-            let b = i * IN_BLOCK;
+            let b = i * block;
             set(S_PK, b + R_PK);
             set(S_LINK8, b + R_PK);
             set(S_A, b + R_A);
@@ -213,18 +328,18 @@ impl TransferAir {
             set(S_B, b + R_B);
             set(S_CM, b + R_CM);
             set(S_CM_COL, b + R_CM);
-            for r in b + R_CM..b + R_ROOT {
+            for r in b + R_CM..b + root_at {
                 set(S_LINK, r);
             }
-            for r in b + R_CM + 1..=b + R_ROOT {
+            for r in b + R_CM + 1..=b + root_at {
                 set(S_LEVEL, r);
             }
-            set(S_ROOT, b + R_ROOT);
-            set(S_NF1, b + R_NF1);
-            set(S_LINK8, b + R_NF1);
-            set(S_NF, b + R_NF);
-            set(NUM_SEL + i, b + R_NF);
-            for r in b..b + IN_BLOCK - 1 {
+            set(S_ROOT, b + root_at);
+            set(S_NF1, b + nf1_at);
+            set(S_LINK8, b + nf1_at);
+            set(S_NF, b + nf_at);
+            set(NUM_SEL + i, b + nf_at);
+            for r in b..b + block - 1 {
                 set(S_KEEP, r);
             }
             range(&mut set, b);
@@ -233,7 +348,7 @@ impl TransferAir {
             }
         }
         for k in 0..n_out {
-            let b = n_in * IN_BLOCK + k * OUT_BLOCK;
+            let b = n_in * block + k * OUT_BLOCK;
             set(S_RHO, b + O_RHO);
             set(S_A, b + O_A);
             set(S_A_OUT, b + O_A);
@@ -246,7 +361,7 @@ impl TransferAir {
             range(&mut set, b);
             set(S_ADD_OUT, b - 1);
         }
-        let q = n_in * IN_BLOCK + n_out * OUT_BLOCK;
+        let q = n_in * block + n_out * OUT_BLOCK;
         set(S_CIN0, q);
         for t in 0..BAL_ROWS {
             set(S_BALROW + t, q + t);
@@ -256,12 +371,14 @@ impl TransferAir {
         }
         set(S_CLAST, q + BAL_ROWS - 1);
         for k in 0..n_out {
-            s[P_OUT_INDEX][n_in * IN_BLOCK + k * OUT_BLOCK + O_RHO] = Val::from_usize(k);
+            s[P_OUT_INDEX][n_in * block + k * OUT_BLOCK + O_RHO] = Val::from_usize(k);
         }
         Self {
             perm: Perm::new(bakeoff_plonky3::round_constants()),
             n_in,
             n_out,
+            depth,
+            hash: config.hash,
             height,
             selectors: s,
         }
@@ -275,6 +392,15 @@ impl TransferAir {
     }
     pub fn height(&self) -> usize {
         self.height
+    }
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+    pub fn hash(&self) -> TreeHash {
+        self.hash
+    }
+    pub fn width_cols(&self) -> usize {
+        NUM_COLS
     }
     fn sel(&self, sel: usize, row: usize) -> bool {
         self.selectors[sel][row] == Val::ONE
@@ -556,6 +682,95 @@ pub fn nullifier(nk: &Digest, note: &Note) -> Digest {
     h(tagged(&h(pair(nk, &note.rho)), &note.commitment(), TAG_NF))
 }
 
+/// KoalaBear modulus, `2^31 - 2^24 + 1`. A limb at or above this is not a
+/// canonical encoding of a digest.
+pub const KOALABEAR_MODULUS: u32 = (1 << 31) - (1 << 24) + 1;
+
+/// `sum(inputs) = sum(outputs) + fee` with no wrap. A wrapped sum is not a
+/// balance, even when the field equation would hold.
+#[must_use]
+pub fn values_conserve(inputs: &[u128], outputs: &[u128], fee: u128) -> bool {
+    let mut acc = 0u128;
+    for value in inputs {
+        acc = match acc.checked_add(*value) {
+            Some(sum) => sum,
+            None => return false,
+        };
+    }
+    for value in outputs.iter().copied().chain(core::iter::once(fee)) {
+        acc = match acc.checked_sub(value) {
+            Some(sum) => sum,
+            None => return false,
+        };
+    }
+    acc == 0
+}
+
+/// Canonical 32-byte encoding: eight little-endian KoalaBear limbs.
+#[must_use]
+pub fn digest_bytes(digest: &Digest) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (i, limb) in digest.iter().enumerate() {
+        let value = limb.as_canonical_u32();
+        debug_assert!(value < KOALABEAR_MODULUS);
+        out[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    out
+}
+
+/// Decode a canonical digest. `None` when any limb is at least the modulus.
+#[must_use]
+pub fn digest_from_canonical(bytes: &[u8; 32]) -> Option<Digest> {
+    let mut out = [Val::ZERO; DIGEST];
+    for i in 0..DIGEST {
+        let mut limb = [0u8; 4];
+        limb.copy_from_slice(&bytes[i * 4..i * 4 + 4]);
+        let value = u32::from_le_bytes(limb);
+        if value >= KOALABEAR_MODULUS {
+            return None;
+        }
+        out[i] = Val::from_u32(value);
+    }
+    Some(out)
+}
+
+/// `limb + modulus` in the first limb, when that sum fits in a `u32`.
+/// The field element is the same. The bytes are not canonical.
+#[must_use]
+pub fn noncanonical_alias(bytes: &[u8; 32]) -> Option<[u8; 32]> {
+    let digest = digest_from_canonical(bytes)?;
+    let aliased = digest[0]
+        .as_canonical_u32()
+        .checked_add(KOALABEAR_MODULUS)?;
+    let mut out = *bytes;
+    out[..4].copy_from_slice(&aliased.to_le_bytes());
+    Some(out)
+}
+
+/// Canonical bytes of [`nullifier`].
+#[must_use]
+pub fn canonical_nullifier(nk: &Digest, note: &Note) -> [u8; 32] {
+    digest_bytes(&nullifier(nk, note))
+}
+
+/// Whether `siblings` and `bits` open `leaf` to `root`.
+#[must_use]
+pub fn path_opens(leaf: &Digest, siblings: &[Digest], bits: &[bool], root: &Digest) -> bool {
+    if siblings.len() != bits.len() {
+        return false;
+    }
+    let mut node = *leaf;
+    for (sibling, bit) in siblings.iter().zip(bits) {
+        let (left, right) = if *bit {
+            (sibling, &node)
+        } else {
+            (&node, sibling)
+        };
+        node = compress(left, right);
+    }
+    node == *root
+}
+
 pub fn compress(l: &Digest, r: &Digest) -> Digest {
     let mut i = [Val::ZERO; WIDTH];
     i[..DIGEST].copy_from_slice(l);
@@ -566,9 +781,15 @@ pub fn compress(l: &Digest, r: &Digest) -> Digest {
 /// A Merkle path: siblings from the leaf up, and the matching position bits.
 pub type Path = (Vec<Digest>, Vec<bool>);
 
-/// A sparse depth-[`DEPTH`] tree with `leaves` at positions `0..n`, other
-/// leaves zero. Returns the root and each leaf's path.
+/// A sparse depth-[`PROVISIONAL_DEPTH`] tree. See [`tree_with_depth`].
 pub fn tree(leaves: &[Digest]) -> (Digest, Vec<Path>) {
+    tree_with_depth(PROVISIONAL_DEPTH, leaves)
+}
+
+/// A sparse tree of `depth` with `leaves` at positions `0..n`, other leaves
+/// zero. Returns the root and each leaf's path.
+pub fn tree_with_depth(depth: usize, leaves: &[Digest]) -> (Digest, Vec<Path>) {
+    assert!((1..=32).contains(&depth));
     let width = leaves.len().next_power_of_two();
     let mut empty = [Val::ZERO; DIGEST];
     let mut level: Vec<Digest> = (0..width)
@@ -576,7 +797,7 @@ pub fn tree(leaves: &[Digest]) -> (Digest, Vec<Path>) {
         .collect();
     let mut levels = vec![level.clone()];
     let mut empties = vec![empty];
-    for _ in 0..DEPTH {
+    for _ in 0..depth {
         level = if level.len() > 1 {
             level.chunks(2).map(|p| compress(&p[0], &p[1])).collect()
         } else {
@@ -589,9 +810,9 @@ pub fn tree(leaves: &[Digest]) -> (Digest, Vec<Path>) {
     let paths = (0..leaves.len())
         .map(|idx| {
             let mut pos = idx;
-            let mut sibs = Vec::with_capacity(DEPTH);
-            let mut bits = Vec::with_capacity(DEPTH);
-            for (l, lv) in levels.iter().take(DEPTH).enumerate() {
+            let mut sibs = Vec::with_capacity(depth);
+            let mut bits = Vec::with_capacity(depth);
+            for (l, lv) in levels.iter().take(depth).enumerate() {
                 sibs.push(lv.get(pos ^ 1).copied().unwrap_or(empties[l]));
                 bits.push(pos & 1 == 1);
                 pos >>= 1;
@@ -599,7 +820,7 @@ pub fn tree(leaves: &[Digest]) -> (Digest, Vec<Path>) {
             (sibs, bits)
         })
         .collect();
-    (levels[DEPTH][0], paths)
+    (levels[depth][0], paths)
 }
 
 /// A 256-bit transaction hash as [`BINDING`] public elements of 26 bits each.
@@ -672,6 +893,32 @@ pub fn fee_limbs_canonical(pv: &[Val], n_in: usize, n_out: usize) -> bool {
         .all(|l| l.as_canonical_u32() < 1 << LIMB_BITS)
 }
 
+/// Why [`verify_transfer`] refused a proof.
+#[derive(Debug)]
+pub enum VerifyFailure<E> {
+    /// A public fee limb is not a 16-bit value.
+    NonCanonicalFee,
+    /// The STARK verifier refused the proof.
+    Proof(E),
+}
+
+/// Verify a transfer proof.
+///
+/// Calls [`fee_limbs_canonical`] before the STARK verifier. A non-canonical
+/// fee limb is refused even when the caller would otherwise ask the STARK
+/// verifier to accept the public values.
+pub fn verify_transfer<E>(
+    pv: &[Val],
+    n_in: usize,
+    n_out: usize,
+    verify_proof: impl FnOnce() -> Result<(), E>,
+) -> Result<(), VerifyFailure<E>> {
+    if !fee_limbs_canonical(pv, n_in, n_out) {
+        return Err(VerifyFailure::NonCanonicalFee);
+    }
+    verify_proof().map_err(VerifyFailure::Proof)
+}
+
 fn signed(v: Val) -> i64 {
     let u = v.as_canonical_u32();
     if u > Val::ORDER_U32 / 2 {
@@ -699,6 +946,10 @@ pub fn generate_trace(
 ) -> RowMajorMatrix<Val> {
     assert_eq!(inputs.len(), air.n_in);
     assert_eq!(outputs.len(), air.n_out);
+    for inp in inputs {
+        assert_eq!(inp.siblings.len(), air.depth, "Merkle path length");
+        assert_eq!(inp.bits.len(), air.depth, "Merkle path length");
+    }
     let mut rows: Vec<Vec<Val>> = Vec::with_capacity(air.height);
     // One row: the permutation of `input`, then the block's kept columns.
     let push = |rows: &mut Vec<Vec<Val>>, input: [Val; WIDTH], kept: &[Val]| -> Digest {
@@ -748,9 +999,10 @@ pub fn generate_trace(
     }
 
     // Range nibbles, most significant first within each limb.
+    let block = in_block(air.depth);
     let starts: Vec<usize> = (0..air.n_in)
-        .map(|i| i * IN_BLOCK)
-        .chain((0..air.n_out).map(|k| air.n_in * IN_BLOCK + k * OUT_BLOCK))
+        .map(|i| i * block)
+        .chain((0..air.n_out).map(|k| air.n_in * block + k * OUT_BLOCK))
         .collect();
     for &b in &starts {
         for k in 0..LIMBS {
@@ -790,7 +1042,7 @@ pub fn generate_trace(
     }
 
     // Carry chain.
-    let q = air.n_in * IN_BLOCK + air.n_out * OUT_BLOCK;
+    let q = air.n_in * in_block(air.depth) + air.n_out * OUT_BLOCK;
     let fee_l = limbs_of(fee);
     let mut cin = 0i64;
     for t in 0..LIMBS {

@@ -53,7 +53,8 @@ fn main() {
             size = postcard::to_allocvec(&proof).expect("serialise").len();
             degree_bits = proof.degree_bits;
             let t = Instant::now();
-            verify(&config, &air, &proof, &pv).expect("verify");
+            verify_transfer(&pv, n_in, n_out, || verify(&config, &air, &proof, &pv))
+                .expect("verify");
             vt.push(t.elapsed());
         }
         let fri: FriParameters<()> = p.fri(());
