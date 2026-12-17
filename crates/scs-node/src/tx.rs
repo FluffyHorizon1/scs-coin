@@ -77,6 +77,12 @@ const COINBASE_OUTPUT: u8 = 2;
 
 /// Domain of [`txid`] (§11).
 const TXID_DOMAIN: &[u8] = b"scs-coin/txid/v1";
+/// Domain of a devnet shielded-transaction id.
+///
+/// **PROVISIONAL B-N19.** The coinbase id uses [`TXID_DOMAIN`] over bytes
+/// that carry a type byte. A shielded transaction does not, so it must not
+/// share that domain. This is not a mainnet transaction id.
+pub const SHIELDED_TXID_DOMAIN: &[u8] = b"scs-coin/testnet/devnet-shielded-txid/v1";
 /// Domain of [`witness_id`] (§11).
 const WITNESS_DOMAIN: &[u8] = b"scs-coin/witness/v1";
 /// Domain of [`leaf`] (§11).
@@ -328,6 +334,14 @@ impl CoinbaseTx {
 #[must_use]
 pub fn txid(version_type_and_prefix: &[u8]) -> [u8; 32] {
     domain_hash(TXID_DOMAIN, &[version_type_and_prefix])
+}
+
+/// Id of a devnet shielded transaction. Not the coinbase [`txid`] domain.
+///
+/// **PROVISIONAL B-N19.**
+#[must_use]
+pub fn shielded_txid(bytes: &[u8]) -> [u8; 32] {
+    domain_hash(SHIELDED_TXID_DOMAIN, &[bytes])
 }
 
 /// The witness id (§11) of the witness `witness`.

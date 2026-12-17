@@ -24,7 +24,7 @@ use core::fmt;
 use scs_emission::{Atomic, EmissionError, Schedule};
 
 use crate::context::{BlockTime, ChainContext, ContextError};
-use crate::header::{block_id, tx_root, BlockHeader, HeaderError, DEVNET_HEADER_VERSION};
+use crate::header::{block_id, tx_root_v2, BlockHeader, HeaderError, DEVNET_HEADER_VERSION};
 use crate::pow::{meets_target, HeaderHasher};
 use crate::supply::{BlockSupply, SupplyError, SupplyLedger};
 use crate::tx::{CoinbaseOutput, CoinbaseTx, Extra, TxError};
@@ -255,7 +255,9 @@ impl Chain {
     /// 1. the bytes are one canonical version-1 header;
     /// 2. the parent is the tip;
     /// 3. the target field is the target this chain requires;
-    /// 4. the transaction root is the devnet coinbase for that height;
+    /// 4. the transaction root is [`tx_root_v2`] of that height's coinbase
+    ///    txid (a block with shielded transactions uses
+    ///    [`Self::accept_with_root`]);
     /// 5. height and timestamp pass the context rules at `now`;
     /// 6. the coinbase amount passes the supply ledger;
     /// 7. `hasher` recomputes the hash of `bytes`;
@@ -269,7 +271,30 @@ impl Chain {
         hasher: &mut H,
         now: u64,
     ) -> Result<[u8; 32], ChainError> {
-        let (header, totals) = self.screen(bytes, now)?;
+        let height = self
+            .context
+            .tip_height()
+            .checked_add(1)
+            .ok_or(ChainError::TimestampOverflow)?;
+        let coinbase = devnet_coinbase(height)?;
+        let root = tx_root_v2(&[coinbase.txid()]);
+        self.accept_with_root(bytes, hasher, now, root)
+    }
+
+    /// [`Self::accept_solved`] for a block whose [`tx_root_v2`](crate::header::tx_root_v2)
+    /// is `expected_root`.
+    ///
+    /// The caller computed that root from the coinbase txid and the shielded
+    /// transaction ids. A header that carries a different root is rejected
+    /// before the proof-of-work hash.
+    pub(crate) fn accept_with_root<H: HeaderHasher>(
+        &mut self,
+        bytes: &[u8],
+        hasher: &mut H,
+        now: u64,
+        expected_root: [u8; 32],
+    ) -> Result<[u8; 32], ChainError> {
+        let (header, totals) = self.screen(bytes, now, expected_root)?;
         let pow_hash = hasher.hash_header(bytes).map_err(ChainError::Hash)?;
         if !meets_target(&pow_hash, U256::from_be_bytes(header.target)) {
             return Err(ChainError::PowMiss);
@@ -296,7 +321,12 @@ impl Chain {
     }
 
     /// Cheap checks. Does not hash.
-    fn screen(&self, bytes: &[u8], now: u64) -> Result<(BlockHeader, BlockSupply), ChainError> {
+    fn screen(
+        &self,
+        bytes: &[u8],
+        now: u64,
+        expected_root: [u8; 32],
+    ) -> Result<(BlockHeader, BlockSupply), ChainError> {
         let header = BlockHeader::decode(bytes)?;
         if header.encode().as_slice() != bytes {
             return Err(ChainError::NonCanonical);
@@ -311,7 +341,7 @@ impl Chain {
             return Err(ChainError::TargetMismatch);
         }
         let coinbase = devnet_coinbase(header.height)?;
-        if header.tx_root != tx_root(&[coinbase.leaf()]) {
+        if header.tx_root != expected_root {
             return Err(ChainError::TxRootMismatch);
         }
         let block = BlockTime {
@@ -386,7 +416,7 @@ fn header_for(
         timestamp,
         target: target.to_be_bytes(),
         nonce: 0,
-        tx_root: tx_root(&[coinbase.leaf()]),
+        tx_root: tx_root_v2(&[coinbase.txid()]),
     }
 }
 
@@ -447,8 +477,11 @@ pub enum ChainError {
     PrevMismatch,
     /// The target field is not the target this chain requires.
     TargetMismatch,
-    /// The transaction root is not the devnet coinbase for that height.
+    /// The transaction root is not [`tx_root_v2`](crate::header::tx_root_v2)
+    /// of this block. **PROVISIONAL B-N19.**
     TxRootMismatch,
+    /// The block's coinbase is not the devnet coinbase for its height.
+    CoinbaseMismatch,
     /// The proof-of-work hash does not meet the target.
     PowMiss,
     /// The header hasher failed. The chain was not changed.
@@ -482,8 +515,9 @@ impl fmt::Display for ChainError {
             Self::TargetMismatch => {
                 f.write_str("header target is not the target this chain requires")
             }
-            Self::TxRootMismatch => {
-                f.write_str("header transaction root is not this chain's coinbase")
+            Self::TxRootMismatch => f.write_str("header transaction root does not match the block"),
+            Self::CoinbaseMismatch => {
+                f.write_str("the block coinbase is not the devnet coinbase for that height")
             }
             Self::PowMiss => f.write_str("proof-of-work hash does not meet the target"),
             Self::Hash(err) => write!(f, "header hash failed: {err}"),
