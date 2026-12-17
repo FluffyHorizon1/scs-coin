@@ -148,6 +148,8 @@ A 2-in/2-out transfer is about 241 KB, inside ADR 0010's 185–330 KB planning r
 
 Depth and the tree hash are parameters. [`CircuitConfig::provisional`](transfer-air/src/lib.rs) keeps depth 32 and Poseidon2-over-KoalaBear. **Both are PROVISIONAL, pending Finnian's decision on B-N6.** A shorter depth is for tests. The canonical digest encoding rejects a limb at or above the KoalaBear modulus, so a nullifier alias (`limb + p`) is not a second nullifier. `values_conserve` rejects a sum that overflows or underflows `u128`.
 
+One release run of `transfer-air/tests/measure.rs` (ignored by default) on 17 Dec 2026, single-threaded, 1-in/1-out, provisional depth 32, ADR 0011 parameters: trace width 243 columns, 256 rows, proof 240,424 bytes, prove 89.3 ms, verify 13.23 ms. Not audited. Testnet only. That is one machine, not a median.
+
 **Still open for Finnian:**
 
 - **Hash review.** Poseidon2 itself, its round counts, and the domain tags.
