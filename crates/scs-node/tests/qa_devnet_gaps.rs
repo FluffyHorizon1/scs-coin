@@ -8,8 +8,8 @@
 //! crates/scs-miner/tests/qa_devnet_rpc_abuse.rs.
 //!
 //! Reorg depth and coinbase maturity are PROVISIONAL (B-N6, maturity 60).
-//! Tests marked #[ignore] state the invariant we want and fail today; each
-//! names the finding it tracks.
+//! Tests named qa_gap_* pass today and record a gap; each names the finding
+//! it tracks.
 
 mod common;
 
@@ -23,11 +23,13 @@ use scs_crypto::pq::spend::{self, decode_canonical};
 use scs_emission::network::TESTNET_NETWORK_ID;
 use scs_emission::{Atomic, Schedule};
 use scs_ledger::journal::Tail;
-use scs_ledger::{BlockDelta, LedgerError, LedgerState, LedgerStore, Root, Spend};
+use scs_ledger::{
+    BlockDelta, ChainRollback, LedgerError, LedgerState, LedgerStore, ReorgProof, Root, Spend,
+};
 use scs_node::timestamp::median_time_past;
 use scs_node::{
-    BlockSupply, Chain, ChainError, ChainParams, CoinbaseFeeRule, ContextError, DevnetServer,
-    HeaderHasher, SupplyLedger, TimestampError,
+    rollback_together, BlockSupply, Chain, ChainError, ChainParams, CoinbaseFeeRule, ContextError,
+    DevnetServer, DevnetState, DevnetStateError, HeaderHasher, SupplyLedger, TimestampError,
 };
 use scs_wallet::seed::MasterSeed;
 use scs_wallet::WalletKeys;
@@ -81,10 +83,40 @@ fn submit(
 }
 
 fn rollback_both(chain: &mut Chain, ledger: &mut LedgerState<TestHash>, depth: u64) {
-    chain.rollback(depth).expect("chain rollback");
-    for _ in 0..depth {
-        ledger.undo_tip().expect("ledger undo");
+    rollback_together(chain, ledger, depth).expect("joint rollback");
+}
+
+/// A \`ChainRollback\` that keeps the \`ReorgProof\` it is handed. #49 916c7c5
+/// derives \`Clone, Copy\` on \`ReorgProof\`, so the capability escapes
+/// \`rollback_together\`. See \`qa_gap_reorg_proof_escapes_rollback_together\`.
+#[derive(Clone)]
+struct ProofKeeper {
+    depth: u64,
+    kept: std::rc::Rc<std::cell::Cell<Option<ReorgProof>>>,
+}
+
+impl ChainRollback for ProofKeeper {
+    type Error = ();
+    fn reorg_depth(&self) -> u64 {
+        self.depth
     }
+    fn rollback(&mut self, _depth: u64, proof: &ReorgProof) -> Result<(), ()> {
+        self.kept.set(Some(*proof));
+        Ok(())
+    }
+}
+
+fn leaked_proof() -> ReorgProof {
+    let kept = std::rc::Rc::new(std::cell::Cell::new(None));
+    let mut keeper = ProofKeeper {
+        depth: 1,
+        kept: kept.clone(),
+    };
+    let mut scratch = LedgerState::new(TestHash, params(2, 1, None)).unwrap();
+    scratch.apply(empty(0)).unwrap();
+    scratch.apply(empty(1)).unwrap();
+    scs_ledger::rollback_together(&mut keeper, &mut scratch, 1).expect("joint rollback");
+    kept.get().expect("proof kept")
 }
 
 fn unix_now() -> u64 {
@@ -270,65 +302,109 @@ fn qa_default_maturity_sixty_through_the_devnet_harness() {
 // Case 3: chain and ledger rollback depth (#49 M1).
 // ---------------------------------------------------------------------------
 
-/// G3. Characterisation of #49 M1. Chain and ledger roll back through two
-/// separate calls with two separate depth limits. With chain depth 4 and
-/// ledger depth 2 the chain moves three blocks and the ledger only two.
-/// Passes today; it records the gap. See the ignored invariant test below.
-#[test]
-fn qa_gap_chain_and_ledger_rollback_are_not_coupled() {
-    let mut chain = Chain::open(ChainParams::devnet_only(GENESIS).with_reorg_depth(4)).unwrap();
-    let mut ledger = LedgerState::new(TestHash, params(2, 2, None)).unwrap();
-    ledger.apply(empty(0)).unwrap();
-    for h in 1..=3u64 {
-        submit(&mut chain, &mut ledger, empty(h), GENESIS + 30 * h).unwrap();
-    }
-    assert_eq!(chain.rollback(3), Ok(()));
-    assert_eq!(chain.tip_height(), 0);
-    let mut undone = 0;
-    while ledger.undo_tip().is_ok() {
-        undone += 1;
-    }
-    assert_eq!(undone, 2, "ledger keeps only max_reorg_depth undo records");
-    assert_eq!(
-        ledger.next_height(),
-        2,
-        "ledger is now one block ahead of the chain"
-    );
-    assert_eq!(ledger.undo_tip(), Err(LedgerError::NothingToUndo));
-}
-
 /// Invariant for #49 M1: a node's chain and ledger never end at different
 /// heights after a rollback. Either both move by the requested depth or
-/// neither moves. Fails today: the chain moves 3 blocks, the ledger 2.
+/// neither moves. Goes through the public reorg entry only
+/// (\`scs_node::rollback_together\` and \`DevnetState\`); \`Chain::rollback\`
+/// and \`LedgerState::undo_tip\` are crate-private from #49 916c7c5. The depth
+/// is PROVISIONAL (B-N6).
 #[test]
-#[ignore = "tracks #49 M1: decoupled chain and ledger rollback"]
 fn qa_chain_and_ledger_cannot_drift_apart_on_rollback() {
+    // The original M1 shape: chain limit 4, ledger limit 2. Refused, and
+    // neither side moves.
     let mut chain = Chain::open(ChainParams::devnet_only(GENESIS).with_reorg_depth(4)).unwrap();
     let mut ledger = LedgerState::new(TestHash, params(2, 2, None)).unwrap();
     ledger.apply(empty(0)).unwrap();
     for h in 1..=3u64 {
         submit(&mut chain, &mut ledger, empty(h), GENESIS + 30 * h).unwrap();
     }
-    // The node-level reorg: the same depth to both halves.
-    let _ = chain.rollback(3);
-    for _ in 0..3 {
-        if ledger.undo_tip().is_err() {
-            break;
-        }
-    }
-    assert_eq!(
-        ledger.next_height(),
-        chain.tip_height() + 1,
-        "chain tip {} but ledger next height {}: chain and ledger drifted",
+    let before = (
+        chain.tip_id(),
         chain.tip_height(),
-        ledger.next_height()
+        chain.issued(),
+        ledger.state_digest(),
+        ledger.next_height(),
     );
+    assert_eq!(
+        rollback_together(&mut chain, &mut ledger, 3),
+        Err(DevnetStateError::SplitLimit {
+            chain: 4,
+            ledger: 2
+        })
+    );
+    assert_eq!(
+        (
+            chain.tip_id(),
+            chain.tip_height(),
+            chain.issued(),
+            ledger.state_digest(),
+            ledger.next_height(),
+        ),
+        before,
+        "a refused rollback moved one side"
+    );
+
+    // One shared limit of 3 over 4 blocks.
+    let mut state = DevnetState::open(GENESIS, TestHash, params(2, 3, None), 3).unwrap();
+    state.apply_genesis(empty(0)).unwrap();
+    for h in 1..=4u64 {
+        let now = GENESIS + 30 * h;
+        let bytes = state.chain().template(now).unwrap().header_bytes();
+        state
+            .accept_solved(&bytes, &mut ZeroHash, now, empty(h))
+            .unwrap();
+        assert_eq!(state.ledger().next_height(), state.chain().tip_height() + 1);
+    }
+    let tip = (state.chain().tip_id(), state.ledger().state_digest());
+    assert_eq!(
+        state.rollback(4),
+        Err(DevnetStateError::TooDeep { depth: 4, max: 3 })
+    );
+    assert_eq!(
+        (state.chain().tip_id(), state.ledger().state_digest()),
+        tip,
+        "a rollback past the shared limit moved one side"
+    );
+    state.rollback(3).expect("inside the shared limit");
+    assert_eq!(state.chain().tip_height(), 1);
+    assert_eq!(
+        state.ledger().next_height(),
+        state.chain().tip_height() + 1,
+        "chain tip {} but ledger next height {}: chain and ledger drifted",
+        state.chain().tip_height(),
+        state.ledger().next_height()
+    );
+
+    // Nothing left to undo: refused, and neither side moves.
+    let tip = (state.chain().tip_id(), state.ledger().state_digest());
+    assert!(state.rollback(1).is_err());
+    assert_eq!((state.chain().tip_id(), state.ledger().state_digest()), tip);
+}
+
+/// Finding on #49 916c7c5 (passes today, records the gap): \`ReorgProof\` is
+/// \`Clone + Copy\`, so a \`ChainRollback\` implementation outside \`scs-ledger\`
+/// can keep the proof it is handed and later call
+/// \`LedgerStore::undo_tip(&proof)\` alone, moving the journal-backed ledger
+/// without any chain. When the derive is dropped this test stops compiling;
+/// replace it with a compile-fail check.
+#[test]
+fn qa_gap_reorg_proof_escapes_rollback_together() {
+    let dir = TempDir::new("qa-proof-escape");
+    let path = dir.file("ledger.journal");
+    let (mut store, _) = LedgerStore::open(&path, TestHash, params(2, 4, None)).expect("open");
+    for h in 0..=2u64 {
+        store.commit_block(empty(h)).unwrap();
+    }
+    let proof = leaked_proof();
+    store.undo_tip(&proof).expect("store moved alone");
+    assert_eq!(store.state().next_height(), 2);
 }
 
 /// Case 3b. A ledger rollback past max_reorg_depth is refused and leaves the
 /// state, nullifiers and height exactly as they were.
 #[test]
 fn qa_ledger_rollback_past_max_reorg_depth_is_refused_without_moving() {
+    let mut chain = Chain::open(ChainParams::devnet_only(GENESIS).with_reorg_depth(2)).unwrap();
     let mut ledger = LedgerState::new(TestHash, params(2, 2, None)).unwrap();
     ledger
         .apply(BlockDelta {
@@ -340,25 +416,28 @@ fn qa_ledger_rollback_past_max_reorg_depth_is_refused_without_moving() {
         .unwrap();
     let anchor = ledger.root();
     for h in 1..=4u8 {
-        ledger
-            .apply(BlockDelta {
-                height: u64::from(h),
-                spends: vec![Spend {
-                    nullifier: nf(u32::from(h)),
-                    anchor,
-                }],
-                commitments: vec![cm(10 + h)],
-                coinbase: vec![],
-            })
-            .unwrap();
+        let delta = BlockDelta {
+            height: u64::from(h),
+            spends: vec![Spend {
+                nullifier: nf(u32::from(h)),
+                anchor,
+            }],
+            commitments: vec![cm(10 + h)],
+            coinbase: vec![],
+        };
+        submit(&mut chain, &mut ledger, delta, GENESIS + 30 * u64::from(h)).unwrap();
     }
     assert_eq!(ledger.undo_depth(), 2);
-    ledger.undo_tip().unwrap();
-    ledger.undo_tip().unwrap();
+    rollback_together(&mut chain, &mut ledger, 2).expect("inside the limit");
     let digest = ledger.state_digest();
+    let tip = chain.tip_id();
     assert_eq!(ledger.next_height(), 3);
-    assert_eq!(ledger.undo_tip(), Err(LedgerError::NothingToUndo));
+    assert_eq!(
+        rollback_together(&mut chain, &mut ledger, 1),
+        Err(DevnetStateError::Ledger(LedgerError::NothingToUndo))
+    );
     assert_eq!(ledger.state_digest(), digest);
+    assert_eq!(chain.tip_id(), tip);
     assert_eq!(ledger.next_height(), 3);
     assert!(ledger.is_spent(&nf(2)));
     assert!(!ledger.is_spent(&nf(3)));
@@ -373,8 +452,12 @@ fn qa_huge_rollback_is_refused() {
     let now = GENESIS + 30;
     let b = chain.template(now).unwrap().header_bytes();
     chain.accept_solved(&b, &mut ZeroHash, now).unwrap();
-    assert_eq!(chain.rollback(u64::MAX), Err(ChainError::NothingToUndo));
+    let mut ledger = LedgerState::new(TestHash, params(2, u64::MAX, None)).unwrap();
+    ledger.apply(empty(0)).unwrap();
+    ledger.apply(empty(1)).unwrap();
+    assert!(rollback_together(&mut chain, &mut ledger, u64::MAX).is_err());
     assert_eq!(chain.tip_height(), 1);
+    assert_eq!(ledger.next_height(), 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -432,32 +515,45 @@ fn qa_supply_rollback_with_fees_and_burns_matches_a_fresh_walk() {
 /// the replacement fork matches a chain walked fresh from genesis.
 #[test]
 fn qa_chain_supply_and_difficulty_restore_exactly_across_rollback() {
-    let mut chain = Chain::open(ChainParams::devnet_only(GENESIS).with_reorg_depth(8)).unwrap();
+    let mut state = DevnetState::open(GENESIS, TestHash, params(2, 8, None), 8).unwrap();
+    state.apply_genesis(empty(0)).unwrap();
     let mine = |chain: &mut Chain, now: u64| {
         let b = chain.template(now).unwrap().header_bytes();
         chain.accept_solved(&b, &mut ZeroHash, now).unwrap();
     };
+    let mine_state = |state: &mut DevnetState<TestHash>, now: u64| {
+        let b = state.chain().template(now).unwrap().header_bytes();
+        let h = state.chain().tip_height() + 1;
+        state
+            .accept_solved(&b, &mut ZeroHash, now, empty(h))
+            .unwrap();
+    };
     for h in 1..=3u64 {
-        mine(&mut chain, GENESIS + 120 * h);
+        mine_state(&mut state, GENESIS + 120 * h);
     }
     let probe = GENESIS + 480;
     let before = (
-        chain.tip_id(),
-        chain.issued(),
-        chain.template(probe).unwrap().header_bytes(),
+        state.chain().tip_id(),
+        state.chain().issued(),
+        state.chain().template(probe).unwrap().header_bytes(),
     );
 
     // Fork A: four blocks one second apart (harder target).
     for i in 1..=4u64 {
-        mine(&mut chain, GENESIS + 360 + i);
+        mine_state(&mut state, GENESIS + 360 + i);
     }
-    let fork_a_target = chain.template(GENESIS + 365).unwrap().header().target;
-    chain.rollback(4).unwrap();
+    let fork_a_target = state
+        .chain()
+        .template(GENESIS + 365)
+        .unwrap()
+        .header()
+        .target;
+    state.rollback(4).unwrap();
     assert_eq!(
         (
-            chain.tip_id(),
-            chain.issued(),
-            chain.template(probe).unwrap().header_bytes()
+            state.chain().tip_id(),
+            state.chain().issued(),
+            state.chain().template(probe).unwrap().header_bytes()
         ),
         before
     );
@@ -465,8 +561,9 @@ fn qa_chain_supply_and_difficulty_restore_exactly_across_rollback() {
     // Fork B: four blocks ten minutes apart.
     let fork_b: Vec<u64> = (1..=4u64).map(|i| GENESIS + 360 + 600 * i).collect();
     for &t in &fork_b {
-        mine(&mut chain, t);
+        mine_state(&mut state, t);
     }
+    let chain = state.chain();
     let mut fresh = Chain::open(ChainParams::devnet_only(GENESIS).with_reorg_depth(8)).unwrap();
     for h in 1..=3u64 {
         mine(&mut fresh, GENESIS + 120 * h);
@@ -589,11 +686,10 @@ fn qa_alias_nullifier_bytes_posted_to_devnet_submit_do_not_move_the_tip() {
 }
 
 /// Invariant for #49 M1: the devnet RPC must expose a spend path and refuse
-/// a non-canonical nullifier alias on it with an explicit error. Today the
-/// devnet binary has no ledger, and every path but /template, /submit and
-/// /tip is 404.
+/// a non-canonical nullifier alias on it with an explicit error. POST /spend
+/// landed in #49 59bef7a.
 #[test]
-#[ignore = "tracks #49 M1: devnet binary has no ledger/spend RPC"]
+
 fn qa_devnet_rpc_refuses_a_noncanonical_nullifier_spend() {
     let chain = Chain::open(ChainParams::devnet_only(unix_now() - 120)).unwrap();
     let server =
@@ -640,7 +736,7 @@ fn sealed_output(
         &decode_canonical(&rcm_bytes).expect("rcm"),
     )
     .expect("commitment");
-    let aad = note::note_aad(kem.as_bytes(), &commitment, network, version);
+    let aad = note::note_aad(&kem, &commitment, network, version);
     let ciphertext = note::seal(&shared, &opening, &aad).expect("seal");
     (
         Output {
@@ -745,7 +841,7 @@ enum Op {
 
 fn run_op(store: &mut LedgerStore<TestHash>, op: &Op) -> [u8; 32] {
     match op {
-        Op::Undo => store.undo_tip().expect("undo"),
+        Op::Undo => store.undo_tip(&leaked_proof()).expect("undo"),
         Op::Commit(delta) => store.commit_block(delta.clone()).expect("commit"),
     }
 }
@@ -757,7 +853,10 @@ fn run_op(store: &mut LedgerStore<TestHash>, op: &Op) -> [u8; 32] {
 /// from there reaches the same final state as the uninterrupted run.
 ///
 /// The devnet chain itself is in memory and rebuilt from genesis on restart,
-/// so only the ledger half can be checked here (#49 M1).
+/// so only the ledger half can be checked here (#49 M1). From #49 916c7c5
+/// \`LedgerStore::undo_tip\` needs a \`ReorgProof\` and there is no public
+/// joint reorg over a \`LedgerStore\`; this test borrows \`leaked_proof\`
+/// (see \`qa_gap_reorg_proof_escapes_rollback_together\`).
 #[test]
 fn qa_crash_mid_reorg_recovers_to_a_consistent_checkpoint() {
     let dir = TempDir::new("qa-midreorg");
