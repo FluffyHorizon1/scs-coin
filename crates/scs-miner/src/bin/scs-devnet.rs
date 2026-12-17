@@ -201,6 +201,15 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
                 .map(|cfg| cfg.p2p_peers().to_vec())
                 .unwrap_or_default();
             peer_config.best_height = height;
+            peer_config.params_digest = scs_node::devnet_params_digest(&scs_node::DevnetParamsId {
+                genesis_id: state.chain().genesis_id(),
+                reorg_depth: 0,
+                tree_depth: PROVISIONAL_TREE_DEPTH,
+                coinbase_maturity: PROVISIONAL_COINBASE_MATURITY_BLOCKS,
+                anchor_max_age: None,
+                fee_rule: scs_node::CoinbaseFeeRule::SubsidyPlusFees,
+                pow_key_id: TESTNET_KEY,
+            });
             let node = Node::start(peer_config).map_err(|err| RunError::Run(err.to_string()))?;
             Some(std::sync::Arc::new(node))
         }

@@ -117,6 +117,8 @@ pub struct Version {
     pub best_work: [u8; 32],
     /// Random per process. A peer that echoes ours is this process.
     pub nonce: u64,
+    /// Devnet parameter digest. Peers must match. **PROVISIONAL.**
+    pub params_digest: [u8; 32],
 }
 
 impl Message {
@@ -138,6 +140,22 @@ impl Message {
         }
     }
 
+    /// Payload length. Matches [`Self::encode`] without allocating.
+    #[must_use]
+    pub fn wire_len(&self) -> usize {
+        match self {
+            Self::Version(version) => {
+                4 + 1 + version.network_id.len() + 2 + 32 + 8 + 32 + 8 + 32
+            }
+            Self::Verack => 0,
+            Self::Ping(_) | Self::Pong(_) => 8,
+            Self::GetHeaders { locators, .. } => 4 + locators.len() * 32 + 32,
+            Self::Headers(headers) => 4 + headers.iter().map(Vec::len).sum::<usize>(),
+            Self::GetData(items) | Self::Inv(items) | Self::NotFound(items) => 4 + items.len() * 33,
+            Self::Block(bytes) | Self::Tx(bytes) => bytes.len(),
+        }
+    }
+
     /// Canonical bytes of the payload (not the frame).
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
@@ -153,6 +171,7 @@ impl Message {
                 out.extend_from_slice(&version.best_height.to_le_bytes());
                 out.extend_from_slice(&version.best_work);
                 out.extend_from_slice(&version.nonce.to_le_bytes());
+                out.extend_from_slice(&version.params_digest);
                 out
             }
             Self::Verack => Vec::new(),
@@ -236,6 +255,7 @@ fn decode_version(bytes: &[u8]) -> Result<Version, MsgError> {
     let best_height = u64::from_le_bytes(read_array(&mut rest)?);
     let best_work = read_array(&mut rest)?;
     let nonce = u64::from_le_bytes(read_array(&mut rest)?);
+    let params_digest = read_array(&mut rest)?;
     if !rest.is_empty() {
         return Err(MsgError::Trailing(rest.len()));
     }
@@ -247,6 +267,7 @@ fn decode_version(bytes: &[u8]) -> Result<Version, MsgError> {
         best_height,
         best_work,
         nonce,
+        params_digest,
     })
 }
 
@@ -284,6 +305,9 @@ fn decode_inv(bytes: &[u8]) -> Result<Vec<Inv>, MsgError> {
         }
         let kind = rest[0];
         rest = &rest[1..];
+        if kind != 1 && kind != 2 {
+            return Err(MsgError::Unknown(kind));
+        }
         let hash = read_array(&mut rest)?;
         items.push(Inv { kind, hash });
     }

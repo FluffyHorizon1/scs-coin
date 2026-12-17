@@ -179,6 +179,7 @@ fn a_peer_that_stops_reading_is_dropped_while_another_still_pings() {
     version.extend_from_slice(&0u64.to_le_bytes());
     version.extend_from_slice(&[0u8; 32]);
     version.extend_from_slice(&99u64.to_le_bytes());
+    version.extend_from_slice(&[0u8; 32]);
     write_frame(&mut slow, 1, &version);
     let _ack = read_some(&mut slow);
     write_frame(&mut slow, 2, &[]);
@@ -210,4 +211,99 @@ fn a_peer_that_stops_reading_is_dropped_while_another_still_pings() {
         right.peers()
     );
     let _ = slow;
+}
+
+fn handshake(stream: &mut TcpStream, genesis: [u8; 32]) {
+    let _ = read_some(stream);
+    let mut version = Vec::new();
+    version.extend_from_slice(b"SCTN");
+    version.push(b"scs-testnet-1".len() as u8);
+    version.extend_from_slice(b"scs-testnet-1");
+    version.extend_from_slice(&1u16.to_le_bytes());
+    version.extend_from_slice(&genesis);
+    version.extend_from_slice(&1u64.to_le_bytes());
+    version.extend_from_slice(&[0u8; 32]);
+    version.extend_from_slice(&7u64.to_le_bytes());
+    version.extend_from_slice(&[0u8; 32]);
+    write_frame(stream, 1, &version);
+    let _ = read_some(stream);
+    write_frame(stream, 2, &[]);
+}
+
+#[test]
+fn a_silent_peer_after_handshake_is_dropped() {
+    let genesis = [3u8; 32];
+    let mut cfg = config(genesis);
+    cfg.read_idle = Duration::from_millis(200);
+    cfg.ping_interval = Duration::from_millis(40);
+    let node = Node::start(cfg).unwrap();
+    let mut stream = TcpStream::connect(node.local_addr()).unwrap();
+    handshake(&mut stream, genesis);
+    assert!(
+        wait_for(|| node.peers().iter().any(|peer| peer.state == "ready")),
+        "peers {:?}",
+        node.peers()
+    );
+    assert!(
+        wait_for(|| {
+            node.disconnects()
+                .iter()
+                .any(|row| row.reason == "idle read")
+        }),
+        "disconnects {:?}",
+        node.disconnects()
+    );
+}
+
+#[test]
+fn a_block_over_one_mib_is_not_a_rate_disconnect() {
+    let genesis = [5u8; 32];
+    let mut cfg = config(genesis);
+    cfg.read_idle = Duration::from_secs(2);
+    cfg.ping_interval = Duration::from_secs(30);
+    let node = Node::start(cfg).unwrap();
+    let mut stream = TcpStream::connect(node.local_addr()).unwrap();
+    handshake(&mut stream, genesis);
+    assert!(wait_for(|| node.peers().len() == 1));
+    write_frame(&mut stream, 8, &vec![0u8; 2 * 1024 * 1024]);
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        node.disconnects().iter().all(|row| row.reason != "rate"),
+        "disconnects {:?}",
+        node.disconnects()
+    );
+}
+
+#[test]
+fn disconnect_notes_stay_within_256() {
+    let genesis = [6u8; 32];
+    let mut cfg = config(genesis);
+    cfg.inbound_cap = 1;
+    cfg.handshake_timeout = Duration::from_millis(200);
+    let node = Node::start(cfg).unwrap();
+    for _ in 0..300 {
+        if let Ok(mut stream) = TcpStream::connect(node.local_addr()) {
+            let _ = stream.write_all(b"nope");
+        }
+    }
+    assert!(
+        wait_for(|| node.disconnects().len() >= 200),
+        "only {:?}",
+        node.disconnects().len()
+    );
+    assert!(node.disconnects().len() <= 256);
+}
+
+#[test]
+fn an_oversize_pre_handshake_frame_is_rejected() {
+    let genesis = [7u8; 32];
+    let node = Node::start(config(genesis)).unwrap();
+    let mut stream = TcpStream::connect(node.local_addr()).unwrap();
+    write_frame(&mut stream, 1, &vec![0u8; 64 * 1024]);
+    assert!(
+        wait_for(|| node.disconnects().iter().any(|row| row.reason == "frame")),
+        "disconnects {:?}",
+        node.disconnects()
+    );
+    assert!(node.peers().is_empty());
 }

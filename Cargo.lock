@@ -1202,6 +1202,7 @@ name = "scs-p2p"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "getrandom",
  "proptest",
  "scs-emission",
  "scs-node",

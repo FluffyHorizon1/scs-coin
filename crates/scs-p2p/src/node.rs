@@ -5,7 +5,6 @@
 //! Private testnet only. There is no `Addr` relay (**B-N17**).
 
 use std::collections::{HashMap, VecDeque};
-use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -271,9 +270,7 @@ struct Shared {
 
 fn fresh_nonce() -> u64 {
     let mut bytes = [0u8; 8];
-    let from_os =
-        std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes));
-    if from_os.is_ok() {
+    if getrandom::fill(&mut bytes).is_ok() {
         let nonce = u64::from_le_bytes(bytes) | 1;
         if nonce != 0 {
             return nonce;
@@ -370,6 +367,7 @@ async fn dial_loop(shared: Shared) {
                 let mut table = shared.table.lock().expect("peer table");
                 table.outbound += 1;
             }
+            delay = shared.config.reconnect_base;
             let shared = shared.clone();
             tokio::spawn(async move {
                 run_peer(stream, peer, false, shared).await;
@@ -419,6 +417,7 @@ async fn run_peer(
         best_height: shared.config.best_height,
         best_work: shared.config.best_work,
         nonce: shared.nonce,
+        params_digest: shared.config.params_digest,
     });
     if send_message(&mut write, &version, shared.config.write_timeout)
         .await
@@ -438,6 +437,11 @@ async fn run_peer(
     {
         Ok(message) => message,
         Err(reason) => {
+            let reason = if reason == "idle read" {
+                "handshake deadline"
+            } else {
+                reason
+            };
             note(&shared.table, remote.to_string(), reason);
             release(&mut inbound_held, &mut outbound_held);
             return;
@@ -471,6 +475,11 @@ async fn run_peer(
     {
         Ok(message) => message,
         Err(reason) => {
+            let reason = if reason == "idle read" {
+                "handshake deadline"
+            } else {
+                reason
+            };
             note(&shared.table, remote.to_string(), reason);
             release(&mut inbound_held, &mut outbound_held);
             return;
@@ -504,9 +513,24 @@ async fn run_peer(
     };
     let mut last_rx = Instant::now();
     let mut since_ping = Instant::now();
+    let mut frame_at: Option<Instant> = None;
+    let mut awaiting_pong = false;
     let mut bucket = Bucket::new();
     loop {
         if *shared.shutdown.borrow() {
+            break;
+        }
+        if buf.is_empty() {
+            frame_at = None;
+        } else {
+            let started = *frame_at.get_or_insert_with(Instant::now);
+            if started.elapsed() >= shared.config.read_idle {
+                note(&shared.table, remote.to_string(), "frame");
+                break;
+            }
+        }
+        if awaiting_pong && since_ping.elapsed() >= shared.config.read_idle {
+            note(&shared.table, remote.to_string(), "idle read");
             break;
         }
         let idle_left = shared.config.read_idle.saturating_sub(last_rx.elapsed());
@@ -526,6 +550,7 @@ async fn run_peer(
             }
             _ = sleep(until_ping) => {
                 since_ping = Instant::now();
+                awaiting_pong = true;
                 if enqueue(&tx, &queued, &Message::Ping(shared.nonce)).is_err() {
                     note(&shared.table, remote.to_string(), "outbound queue");
                     break;
@@ -539,11 +564,15 @@ async fn run_peer(
                             note(&shared.table, remote.to_string(), "rate");
                             break;
                         }
-                        if let Message::Ping(nonce) = message {
-                            if enqueue(&tx, &queued, &Message::Pong(nonce)).is_err() {
-                                note(&shared.table, remote.to_string(), "outbound queue");
-                                break;
+                        match message {
+                            Message::Ping(nonce) => {
+                                if enqueue(&tx, &queued, &Message::Pong(nonce)).is_err() {
+                                    note(&shared.table, remote.to_string(), "outbound queue");
+                                    break;
+                                }
                             }
+                            Message::Pong(_) => awaiting_pong = false,
+                            _ => {}
                         }
                     }
                     Err("idle read") => {
@@ -589,11 +618,14 @@ fn version_reason(their: &Version, shared: &Shared) -> Option<&'static str> {
     if their.nonce == shared.nonce {
         return Some("self");
     }
+    if their.params_digest != shared.config.params_digest {
+        return Some("params");
+    }
     None
 }
 
 fn message_len(message: &Message) -> usize {
-    message.encode().len()
+    message.wire_len()
 }
 
 fn enqueue(tx: &mpsc::Sender<Message>, queued: &AtomicUsize, message: &Message) -> Result<(), ()> {
@@ -655,24 +687,14 @@ where
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(if limit >= Duration::from_secs(20) {
-                "idle read"
-            } else {
-                "handshake deadline"
-            });
+            return Err("idle read");
         }
         let mut tmp = [0u8; 4096];
         match timeout(left, read.read(&mut tmp)).await {
             Ok(Ok(0)) => return Err("eof"),
             Ok(Ok(n)) => buf.extend_from_slice(&tmp[..n]),
             Ok(Err(_)) => return Err("read"),
-            Err(_) => {
-                return Err(if limit >= Duration::from_secs(20) {
-                    "idle read"
-                } else {
-                    "handshake deadline"
-                })
-            }
+            Err(_) => return Err("idle read"),
         }
     }
 }
@@ -707,7 +729,8 @@ impl Bucket {
             )
             .unwrap_or(RATE_MESSAGES);
             self.messages = self.messages.saturating_add(added).min(RATE_MESSAGES);
-            self.at = Instant::now();
+            // Keep the sub-millisecond remainder instead of dropping it.
+            self.at += Duration::from_millis(elapsed as u64);
         }
         if self.messages == 0 || self.bytes < payload {
             return false;
