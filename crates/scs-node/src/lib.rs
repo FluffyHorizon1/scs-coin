@@ -54,7 +54,7 @@ pub mod timestamp;
 pub mod tx;
 pub mod uint256;
 
-pub use body::{BlockBody, BodyError, ShieldedTx, BLOCK_SIZE_CAP};
+pub use body::{BlockBody, BodyError, ShieldedTx, BLOCK_SIZE_CAP, MAX_TXS_PER_BLOCK};
 pub use chain::{BlockTemplate, Chain, ChainError, ChainParams};
 pub use config::{ConfigError, DevnetConfig};
 pub use header::{
