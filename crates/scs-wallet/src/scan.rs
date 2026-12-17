@@ -45,47 +45,68 @@ impl WalletKeys {
     ) -> Option<NoteOpening> {
         let kem = ml_kem::Ciphertext::from_bytes(kem_ciphertext).ok()?;
         let note = NoteCiphertext::from_bytes(note_wire).ok()?;
-        let aad = note::note_aad(
-            kem.as_bytes(),
-            commitment,
-            TESTNET_NETWORK_ID.as_bytes(),
-            note::VERSION,
-        );
-        let opening = match note::trial_open(&self.receive_key(0), &kem, &note, &aad) {
-            Ok(opening) => opening,
-            Err(_) => return None,
-        };
-        if self.opening_matches(&opening, commitment) {
-            Some(opening)
-        } else {
-            None
-        }
+        let key = self.receive_key(0);
+        let pk = circuit_hash::owner_key(self.spend_material().sk());
+        open_output(&key, &pk, &kem, &note, commitment)
     }
 
     /// Scan several outputs. A bad output is skipped. Later outputs are
     /// still scanned.
+    ///
+    /// Each hit is the output's index in `outputs` and the opening. The
+    /// receive key and the owner key are derived once for the whole call.
     #[must_use]
-    pub fn scan_outputs(&self, outputs: &[ScanOutput<'_>]) -> Vec<NoteOpening> {
+    pub fn scan_outputs(&self, outputs: &[ScanOutput<'_>]) -> Vec<(usize, NoteOpening)> {
+        let key = self.receive_key(0);
+        let pk = circuit_hash::owner_key(self.spend_material().sk());
         outputs
             .iter()
-            .filter_map(|output| {
-                self.scan_output(output.kem_ciphertext, output.note_wire, output.commitment)
+            .enumerate()
+            .filter_map(|(index, output)| {
+                let kem = ml_kem::Ciphertext::from_bytes(output.kem_ciphertext).ok()?;
+                let note = NoteCiphertext::from_bytes(output.note_wire).ok()?;
+                open_output(&key, &pk, &kem, &note, output.commitment)
+                    .map(|opening| (index, opening))
             })
             .collect()
     }
+}
 
-    fn opening_matches(&self, opening: &NoteOpening, commitment: &[u8; 32]) -> bool {
-        let Some(rho) = decode_canonical(opening.rho()) else {
-            return false;
-        };
-        let Some(rcm) = decode_canonical(opening.rcm()) else {
-            return false;
-        };
-        let pk = circuit_hash::owner_key(self.spend_material().sk());
-        match note_commitment(&pk, opening.value(), &rho, &rcm) {
-            Some(got) => got == *commitment,
-            None => false,
-        }
+fn open_output(
+    key: &ml_kem::DecapsulationKey,
+    pk: &[u32; circuit_hash::DIGEST],
+    kem: &ml_kem::Ciphertext,
+    note: &NoteCiphertext,
+    commitment: &[u8; 32],
+) -> Option<NoteOpening> {
+    let aad = note::note_aad(
+        kem,
+        commitment,
+        TESTNET_NETWORK_ID.as_bytes(),
+        note::VERSION,
+    );
+    let opening = note::trial_open(key, kem, note, &aad).ok()?;
+    if opening_matches(pk, &opening, commitment) {
+        Some(opening)
+    } else {
+        None
+    }
+}
+
+fn opening_matches(
+    pk: &[u32; circuit_hash::DIGEST],
+    opening: &NoteOpening,
+    commitment: &[u8; 32],
+) -> bool {
+    let Some(rho) = decode_canonical(opening.rho()) else {
+        return false;
+    };
+    let Some(rcm) = decode_canonical(opening.rcm()) else {
+        return false;
+    };
+    match note_commitment(pk, opening.value(), &rho, &rcm) {
+        Some(got) => got == *commitment,
+        None => false,
     }
 }
 
@@ -126,7 +147,7 @@ mod tests {
         let ek = wallet.receive_key(0).encapsulation_key().clone();
         let (kem, shared) = ek.encapsulate();
         let opening = NoteOpening::new(value, &[3; 32], &[4; 32]);
-        let aad = note::note_aad(kem.as_bytes(), commitment, network, version);
+        let aad = note::note_aad(&kem, commitment, network, version);
         let ct = note::seal(&shared, &opening, &aad).expect("seal");
         (kem.as_bytes().to_vec(), ct.as_bytes().to_vec())
     }
@@ -197,7 +218,8 @@ mod tests {
             },
         ]);
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].value(), 99);
+        assert_eq!(found[0].0, 1);
+        assert_eq!(found[0].1.value(), 99);
         assert!(ours.scan_output(&junk_kem, &junk_note, &cm).is_none());
     }
 }

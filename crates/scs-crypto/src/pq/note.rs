@@ -181,15 +181,24 @@ pub fn note_aead_key(shared_secret: &SharedSecret) -> Zeroizing<[u8; 32]> {
 
 /// Associated data for one output.
 ///
-/// The bytes are the ML-KEM ciphertext, then the 32-byte note commitment,
-/// then the network id, then the wire version byte. **PROVISIONAL, pending
-/// Finnian's decision.** A ciphertext sealed under one of these does not
-/// open under another.
+/// `kem` is an ML-KEM-768 ciphertext, so its length is fixed by the type.
+/// The network id is a `u16` length prefix, so a longer or shorter id cannot
+/// slide into the commitment. Then the wire version byte.
+/// **PROVISIONAL, pending Finnian's decision.** A ciphertext sealed under
+/// one of these does not open under another.
 #[must_use]
-pub fn note_aad(kem: &[u8], commitment: &[u8; 32], network_id: &[u8], version: u8) -> Vec<u8> {
-    let mut aad = Vec::with_capacity(kem.len() + commitment.len() + network_id.len() + 1);
-    aad.extend_from_slice(kem);
+pub fn note_aad(
+    kem: &Ciphertext,
+    commitment: &[u8; 32],
+    network_id: &[u8],
+    version: u8,
+) -> Vec<u8> {
+    let network_len = u16::try_from(network_id.len()).expect("network id fits in u16");
+    let mut aad =
+        Vec::with_capacity(kem.as_bytes().len() + commitment.len() + 2 + network_id.len() + 1);
+    aad.extend_from_slice(kem.as_bytes());
     aad.extend_from_slice(commitment);
+    aad.extend_from_slice(&network_len.to_le_bytes());
     aad.extend_from_slice(network_id);
     aad.push(version);
     aad
