@@ -89,14 +89,30 @@ impl WalletKeys {
     }
 
     /// The 32-byte input to the in-pool spend key.
-    ///
-    /// The circuit specification owns the map from these bytes to the spend
-    /// key `sk` (and from `sk` to `pk` and `nk`, per the Orchard-style
-    /// decision of 10 Dec 2026). That map is not specified yet, so this
-    /// crate stops at the bytes.
     #[must_use]
     pub fn spend_seed(&self) -> Zeroizing<[u8; 32]> {
         self.seed.derive::<32>(Purpose::Spend, 0)
+    }
+
+    /// Expand the spend seed into `sk`, `nk`, and the incoming ML-KEM seed.
+    ///
+    /// **PROVISIONAL, pending Finnian's decision on B-N7.** The indexed
+    /// [`Self::receive_key`] is a different derivation and is unchanged.
+    /// The incoming seed here is not a view key.
+    #[must_use]
+    pub fn spend_material(&self) -> scs_crypto::pq::spend::SpendMaterial {
+        let seed = self.spend_seed();
+        scs_crypto::pq::spend::expand(&seed)
+    }
+
+    /// ML-KEM-768 key from the spend seed's incoming material.
+    ///
+    /// This is not [`Self::receive_key`]. Scanning with the indexed receive
+    /// key does not see notes sealed to this one.
+    #[must_use]
+    pub fn incoming_key(&self) -> ml_kem::DecapsulationKey {
+        let material = self.spend_material();
+        ml_kem::DecapsulationKey::from_seed(material.incoming_seed())
     }
 
     /// A short public identifier for this wallet, for checking that a
@@ -187,7 +203,27 @@ mod tests {
             b.approval_key(0).public_key()
         );
         assert_eq!(*a.spend_seed(), *b.spend_seed());
+        assert_eq!(
+            a.spend_material().sk_bytes().as_slice(),
+            b.spend_material().sk_bytes().as_slice()
+        );
+        assert_eq!(
+            a.incoming_key().encapsulation_key(),
+            b.incoming_key().encapsulation_key()
+        );
         assert_eq!(a.fingerprint(), b.fingerprint());
+    }
+
+    #[test]
+    fn spend_expansion_is_separated_from_the_receive_key() {
+        let k = keys(1);
+        let material = k.spend_material();
+        assert_ne!(material.sk().as_slice(), material.nk().as_slice());
+        assert_ne!(
+            k.incoming_key().encapsulation_key(),
+            k.receive_key(0).encapsulation_key()
+        );
+        assert!(format!("{material:?}").contains("redacted"));
     }
 
     #[test]

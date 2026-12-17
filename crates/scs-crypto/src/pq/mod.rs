@@ -21,7 +21,8 @@
 //!
 //! The note-encryption AEAD, the KDF from the ML-KEM shared secret, and the
 //! note format are not specified (ADR 0010). This module stops at the shared
-//! secret.
+//! secret. [`spend`] expands a wallet spend seed. That map is provisional,
+//! pending Finnian's decision on B-N7.
 //!
 //! # Algorithm identifiers
 //!
@@ -51,6 +52,7 @@ use zeroize::Zeroizing;
 pub mod ml_dsa;
 pub mod ml_kem;
 pub mod slh_dsa;
+pub mod spend;
 
 /// The longest context string FIPS 204 and FIPS 205 accept, in bytes.
 pub const MAX_CONTEXT_LEN: usize = 255;
