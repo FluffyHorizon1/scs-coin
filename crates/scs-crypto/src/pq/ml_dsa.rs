@@ -212,7 +212,8 @@ impl SecretKey {
         rnd: &Zeroizing<[u8; SIGNING_RANDOMNESS_SIZE]>,
     ) -> Result<Signature, PqError> {
         require_context(context)?;
-        ml_dsa_65::sign(&self.sk, message, context, *rnd.as_ref())
+        let bytes: &[u8; SIGNING_RANDOMNESS_SIZE] = rnd;
+        ml_dsa_65::sign(&self.sk, message, context, *bytes)
             .map(Signature)
             .map_err(|_| PqError::Signing)
     }
