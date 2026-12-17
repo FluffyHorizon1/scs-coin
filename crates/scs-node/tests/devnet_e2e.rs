@@ -120,7 +120,8 @@ fn mined_coinbase_matures_and_the_wallet_scans_the_note() {
         &commitment,
         TESTNET_NETWORK_ID.as_bytes(),
         note::VERSION,
-    );
+    )
+    .expect("network id");
     let ciphertext = note::seal(&shared, &opening, &aad).expect("seal");
     let output = NoteCommitment::from_bytes(commitment);
     let nullifier = Nullifier::from_bytes(domain_separated_sha3_256(

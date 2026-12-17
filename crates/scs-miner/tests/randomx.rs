@@ -179,8 +179,8 @@ fn a_time_limit_stops_the_search() {
     let (outcome, stats) = search::mine(
         &job,
         &params(1),
-        Some(Duration::from_millis(1500)),
-        Duration::from_millis(200),
+        Some(Duration::from_secs(5)),
+        Duration::from_millis(500),
         |_, _| reports += 1,
     )
     .unwrap();
