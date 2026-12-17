@@ -2,16 +2,17 @@
 //!
 //! | Key | Scheme | Use (ADR 0010) |
 //! | --- | --- | --- |
-//! | [`WalletKeys::receive_key`] | ML-KEM-768 | Decapsulate the per-output shared secret of incoming notes |
+//! | [`WalletKeys::receive_key`] | ML-KEM-768 | The spend-seed incoming key. One key. Provisional (B-N7) |
 //! | [`WalletKeys::approval_key`] | ML-DSA-65 | Cold-device approval of a spend's sighash |
 //! | [`WalletKeys::spend_seed`] | 32 bytes | Input to the in-pool spend key `sk` |
 //!
 //! Every key is recomputed from the seed on demand and dropped (zeroized)
 //! after use. Nothing here stores an expanded secret key.
 //!
-//! Receive and approval keys take an index, so a wallet can rotate them
-//! without a new seed. How long a key lives, and when to rotate, is not
-//! decided (PQ threat model §8.4).
+//! Approval keys take an index. The ML-KEM receive key does not: it is the
+//! spend-seed incoming key. **PROVISIONAL, pending Finnian's decision on
+//! B-N7.** How long a key lives, and when to rotate, is not decided (PQ
+//! threat model §8.4).
 
 use core::fmt;
 
@@ -51,13 +52,14 @@ impl WalletKeys {
         &self.seed
     }
 
-    /// The ML-KEM-768 receive key at `index`.
+    /// The ML-KEM-768 receive key.
+    ///
+    /// **PROVISIONAL, pending Finnian's decision on B-N7.** This is the
+    /// spend-seed expansion's incoming seed, and it is the only ML-KEM key
+    /// the wallet derives for notes. `index` does not select another key.
     #[must_use]
-    pub fn receive_key(&self, index: u32) -> ml_kem::DecapsulationKey {
-        let seed = self
-            .seed
-            .derive::<{ ml_kem::SEED_LEN }>(Purpose::Receive, index);
-        ml_kem::DecapsulationKey::from_seed(&seed)
+    pub fn receive_key(&self, _index: u32) -> ml_kem::DecapsulationKey {
+        self.incoming_key()
     }
 
     /// The ML-DSA-65 approval key at `index`.
@@ -96,9 +98,9 @@ impl WalletKeys {
 
     /// Expand the spend seed into `sk`, `nk`, and the incoming ML-KEM seed.
     ///
-    /// **PROVISIONAL, pending Finnian's decision on B-N7.** The indexed
-    /// [`Self::receive_key`] is a different derivation and is unchanged.
-    /// The incoming seed here is not a view key.
+    /// **PROVISIONAL, pending Finnian's decision on B-N7.** `nk` is the
+    /// prototype circuit's Poseidon2 nullifier key. The incoming seed is
+    /// [`Self::receive_key`]. It is not a view key.
     #[must_use]
     pub fn spend_material(&self) -> scs_crypto::pq::spend::SpendMaterial {
         let seed = self.spend_seed();
@@ -107,8 +109,8 @@ impl WalletKeys {
 
     /// ML-KEM-768 key from the spend seed's incoming material.
     ///
-    /// This is not [`Self::receive_key`]. Scanning with the indexed receive
-    /// key does not see notes sealed to this one.
+    /// This is the same key as [`Self::receive_key`]. **PROVISIONAL, pending
+    /// Finnian's decision on B-N7.**
     #[must_use]
     pub fn incoming_key(&self) -> ml_kem::DecapsulationKey {
         let material = self.spend_material();
@@ -215,13 +217,17 @@ mod tests {
     }
 
     #[test]
-    fn spend_expansion_is_separated_from_the_receive_key() {
+    fn the_receive_key_is_the_spend_seed_incoming_key() {
         let k = keys(1);
         let material = k.spend_material();
         assert_ne!(material.sk().as_slice(), material.nk().as_slice());
-        assert_ne!(
+        assert_eq!(
             k.incoming_key().encapsulation_key(),
             k.receive_key(0).encapsulation_key()
+        );
+        assert_eq!(
+            k.receive_key(0).encapsulation_key(),
+            k.receive_key(1).encapsulation_key()
         );
         assert!(format!("{material:?}").contains("redacted"));
     }
@@ -231,9 +237,10 @@ mod tests {
         let a = keys(1);
         let b = keys(2);
         assert_ne!(a.fingerprint(), b.fingerprint());
-        assert_ne!(
+        assert_eq!(
             a.receive_key(0).encapsulation_key(),
-            a.receive_key(1).encapsulation_key()
+            a.receive_key(1).encapsulation_key(),
+            "the receive key does not have a second derivation"
         );
         assert_ne!(
             a.approval_key(0).public_key(),

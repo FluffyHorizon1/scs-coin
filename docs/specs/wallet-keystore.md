@@ -10,9 +10,9 @@ Derivation is `scs_crypto::kdf::shake256_derive`: SHAKE256 (FIPS 202) over a fix
 
 | Key | `info` | Output | Then |
 | --- | --- | --- | --- |
-| Receive key `i` | `receive/ml-kem-768` ‖ `u32_le(i)` | 64 bytes `d ‖ z` | ML-KEM-768 `KeyGen_internal` (FIPS 203) |
+| Receive key | `incoming-ml-kem-768` under the spend-seed domain in §6 | 64 bytes `d ‖ z` | ML-KEM-768 `KeyGen_internal` (FIPS 203). One key. Provisional (B-N7) |
 | Approval key `i` | `approval/ml-dsa-65` ‖ `u32_le(i)` | 32 bytes `ξ` | ML-DSA-65 `KeyGen_internal` (FIPS 204) |
-| Spend seed | `spend/seed` ‖ `u32_le(0)` | 32 bytes | Input to the in-pool spend key `sk`; the map to circuit field elements belongs to the circuit spec |
+| Spend seed | `spend/seed` ‖ `u32_le(0)` | 32 bytes | Input to `sk`. `nk` is Poseidon2 of `sk`, not another SHAKE output. Provisional (B-N7) |
 
 `domain` is `scs-coin/testnet/wallet/derive/v1`. Because the domain names the testnet, the same seed gives unrelated keys on any later network. Pinned vectors in `seed.rs` were computed with Python's `hashlib.shake_256`.
 
@@ -79,8 +79,9 @@ None of these has a default in code beyond what is listed above.
 2. **Passphrase rules.** Minimum length or strength, and Unicode normalisation (the bytes are used as given; the same passphrase typed on two systems can differ).
 3. **Paper backup.** A word-list form of the seed (which list, checksum) is not built.
 4. **Split backup.** Dividing the seed across holders (for example for the treasury) is not built. The treasury uses SLH-DSA-SHA2-128s keys per ADR 0010, and its key holders and threshold are open.
-5. **Key rotation.** Receive and approval keys take an index. How long a key lives is open (PQ threat model §8.4).
-6. **Spend key mapping.** **PROVISIONAL, pending Finnian's decision on B-N7.** `scs_crypto::pq::spend` expands the 32-byte spend seed with SHAKE256, domain `scs-coin/testnet/spend-seed/v1`:
-   - `sk` and `nk`: eight canonical KoalaBear limbs, rejection-sampled (`info` `sk` or `nk` plus a counter).
-   - incoming ML-KEM-768 seed: 64 bytes `d ‖ z` (`info` `incoming-ml-kem-768`). This is the recipient's decapsulation seed, not a view key, and not the indexed receive key.
-   The prototype transfer AIR constrains its nullifier key as Poseidon2 `H(sk ‖ TAG_NK ‖ 0^7)`, and the note commitment does not include this SHAKE `nk`. Do not pass this `nk` into that AIR as a witness. Choosing the AIR's derivation, or committing `pk` to both keys, is still B-N7. The indexed receive key and this incoming seed are also different ML-KEM keys. A scan with one does not see notes sealed to the other.
+5. **Key rotation.** Approval keys take an index. The ML-KEM receive key does not: it is the spend-seed incoming key. How long a key lives is open (PQ threat model §8.4).
+6. **Spend key mapping.** **PROVISIONAL, pending Finnian's decision on B-N7.** `scs_crypto::pq::spend` expands the 32-byte spend seed:
+   - `sk`: eight canonical KoalaBear limbs, SHAKE256, domain `scs-coin/testnet/spend-seed/v1`, rejection-sampled (`info` `sk` plus a counter).
+   - `nk`: Poseidon2 `H(sk ‖ TAG_NK ‖ 0^7)` with Plonky3's published width-16 KoalaBear constants, `TAG_NK = 0x4E4B4559`. This is the prototype transfer AIR's nullifier key. There is no SHAKE256 `nk`.
+   - incoming ML-KEM-768 seed: 64 bytes `d ‖ z` (`info` `incoming-ml-kem-768`). This is the wallet's only note receive key. It is not a view key, and it is not a second ML-KEM derivation.
+   The prototype AIR still computes its in-circuit nullifier key as that same Poseidon2. A research test checks the two `nk` values are equal for one `sk`.
