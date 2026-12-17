@@ -149,8 +149,7 @@ fn damage_before_the_final_record_is_a_hard_error() {
     }
     let original = std::fs::read(&path).expect("read");
     let len = original.len();
-    // Flip one byte at a time across the middle of the file (skipping the
-    // final record, whose damage reads as a torn write).
+    // Flip one byte at a time across the middle of the file.
     let mut hard = 0;
     for at in (64..len - 400).step_by(37) {
         let mut b = original.clone();
@@ -169,6 +168,29 @@ fn damage_before_the_final_record_is_a_hard_error() {
         assert_eq!(std::fs::read(&path).expect("read").len(), len);
     }
     assert!(hard > 10);
+}
+
+#[test]
+fn a_full_length_final_record_with_a_bad_link_is_not_truncated() {
+    let dir = TempDir::new("full-link");
+    let path = dir.file("ledger.journal");
+    {
+        let (mut s, _) = open(&path);
+        build(&mut s, 3);
+    }
+    let original = std::fs::read(&path).expect("read");
+    let mut damaged = original.clone();
+    let at = damaged.len() - 40;
+    damaged[at] ^= 0x20;
+    std::fs::write(&path, &damaged).expect("write");
+    match LedgerStore::open(&path, TestHash, params(None, 8)) {
+        Err(StoreError::Corrupt {
+            reason: "record link",
+            ..
+        }) => {}
+        other => panic!("expected a hard error, got {other:?}"),
+    }
+    assert_eq!(std::fs::read(&path).expect("read"), damaged);
 }
 
 #[test]

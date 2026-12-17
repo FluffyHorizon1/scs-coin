@@ -55,7 +55,8 @@ Kind `1` is a block (delta encoding, then the 32-byte state digest after it). Ki
 
 | Situation | Result |
 | --- | --- |
-| File ends mid-record, or the final record fails its link, or the tail is all zeros | Torn write from a crash. Cut off, flushed, and reported in `OpenReport::tail`. |
+| File ends mid-record, or the tail is all zeros | Torn write from a crash. Cut off, flushed, and reported in `OpenReport::tail`. |
+| A full-length record fails its link, and the bytes after its header are not all zero | `Corrupt { offset }`. The file is not truncated. A bit flip in the last acknowledged block is not dropped. |
 | A record before the final one fails its tag or link | `Corrupt { offset }`. The file is not truncated. |
 | Header from another network, tree hash or parameter set, including a different `coinbase_maturity` | `HeaderMismatch`. |
 | Version-1 file (header domain `.../journal/header/v1`, no maturity field) | The hash chain is checked and the records are replayed under the current rules, including the maturity delay. A version-1 record has no coinbase field, so that replay has an empty coinbase queue and does not compare the stored version-1 state digest. The version-2 image is fsynced to a temporary file, the version-1 bytes are fsynced to `<name>.v1.bak`, and only then is the temporary file renamed over the original and the directory fsynced. A failure before that rename leaves the version-1 file unchanged. A record whose nullifier list and anchor list differ in length is refused. A tampered version-1 header is refused and not rewritten. |

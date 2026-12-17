@@ -5,7 +5,8 @@
 //! - **Crashes.** Each record is written and flushed (`fsync`) before the
 //!   caller is told it is stored. A crash part-way through an append leaves
 //!   an incomplete final record, which [`Journal::open`] detects, reports
-//!   and cuts off. Nothing that was acknowledged is lost.
+//!   and cuts off. A full-length record that fails its link is corruption
+//!   and is not cut off. Nothing that was acknowledged is lost.
 //! - **Silent corruption.** Every record carries a SHA3-256 link over the
 //!   previous link and its own bytes, and its header carries a short tag
 //!   over its length. A flipped bit anywhere before the final record is a
@@ -473,8 +474,9 @@ fn encode_record(prev: &[u8; 32], kind: u8, len: u32, payload: &[u8]) -> (Vec<u8
 
 type Scan = (Vec<Record>, usize, [u8; 32], Tail);
 
-/// Walk the records from `start`. Anything wrong with the final record is a
-/// torn tail; anything wrong earlier is corruption.
+/// Walk the records from `start`. A short or zero-filled final record is a
+/// torn tail. A full-length record that fails its link is corruption, as is
+/// damage before the final record.
 fn scan(bytes: &[u8], start: usize, mut prev: [u8; 32]) -> Result<Scan, StoreError> {
     let mut records = Vec::new();
     let mut at = start;
@@ -515,7 +517,11 @@ fn scan(bytes: &[u8], start: usize, mut prev: [u8; 32]) -> Result<Scan, StoreErr
         let payload = &rest[RECORD_HEAD_LEN..RECORD_HEAD_LEN + len as usize];
         let l = link(&prev, len, kind, payload);
         if rest[end - LINK_LEN..end] != l {
-            if rest.len() == end {
+            // A short final record is a crash. A full-length record whose
+            // link fails is an acknowledged block with a flipped bit, unless
+            // the bytes after a valid header are all zero (a zero-filled tail).
+            let body = &rest[RECORD_HEAD_LEN..end];
+            if rest.len() == end && body.iter().all(|&b| b == 0) {
                 return Ok((records, at, prev, torn(at)));
             }
             return Err(StoreError::Corrupt {
