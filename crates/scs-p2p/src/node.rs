@@ -5,7 +5,7 @@
 //! Private testnet only. There is no `Addr` relay (**B-N17**).
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -284,7 +284,20 @@ fn fresh_nonce() -> u64 {
 }
 
 fn note(table: &Arc<Mutex<Table>>, address: String, reason: &str) {
-    eprintln!("p2p disconnect {address}: {reason}");
+    // The disconnect list stays complete. The log line is at most one a second.
+    static LAST_LOG_MS: AtomicU64 = AtomicU64::new(0);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let previous = LAST_LOG_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(previous) >= 1_000
+        && LAST_LOG_MS
+            .compare_exchange(previous, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
+        eprintln!("p2p disconnect {address}: {reason}");
+    }
     let mut table = table.lock().expect("peer table");
     if table.disconnects.len() == DISCONNECT_LOG {
         table.disconnects.pop_front();
@@ -703,6 +716,8 @@ struct Bucket {
     bytes: usize,
     messages: u32,
     at: Instant,
+    /// Milliseconds not yet turned into a message token.
+    msg_spare_ms: u128,
 }
 
 impl Bucket {
@@ -711,26 +726,29 @@ impl Bucket {
             bytes: RATE_BYTES,
             messages: RATE_MESSAGES,
             at: Instant::now(),
+            msg_spare_ms: 0,
         }
     }
 
     fn allow(&mut self, payload: usize) -> bool {
-        let elapsed = usize::try_from(self.at.elapsed().as_millis()).unwrap_or(usize::MAX);
+        let elapsed = u128::try_from(self.at.elapsed().as_millis()).unwrap_or(u128::MAX);
         if elapsed > 0 {
+            let elapsed_us = usize::try_from(elapsed).unwrap_or(usize::MAX);
             self.bytes = self
                 .bytes
-                .saturating_add(RATE_BYTES.saturating_mul(elapsed) / 1000)
+                .saturating_add(RATE_BYTES.saturating_mul(elapsed_us) / 1000)
                 .min(RATE_BYTES);
-            let added = u32::try_from(
-                usize::try_from(RATE_MESSAGES)
-                    .unwrap_or(usize::MAX)
-                    .saturating_mul(elapsed)
-                    / 1000,
-            )
-            .unwrap_or(RATE_MESSAGES);
+            // Keep the milliseconds that were not enough for a whole message
+            // token. `at` still moves by the whole elapsed millisecond count,
+            // so the sub-millisecond part of `Instant` is kept too.
+            self.msg_spare_ms = self.msg_spare_ms.saturating_add(elapsed);
+            let added =
+                u32::try_from(self.msg_spare_ms.saturating_mul(u128::from(RATE_MESSAGES)) / 1000)
+                    .unwrap_or(RATE_MESSAGES);
+            let credited = u128::from(added).saturating_mul(1000) / u128::from(RATE_MESSAGES);
+            self.msg_spare_ms = self.msg_spare_ms.saturating_sub(credited);
             self.messages = self.messages.saturating_add(added).min(RATE_MESSAGES);
-            // Keep the sub-millisecond remainder instead of dropping it.
-            self.at += Duration::from_millis(elapsed as u64);
+            self.at += Duration::from_millis(u64::try_from(elapsed).unwrap_or(u64::MAX));
         }
         if self.messages == 0 || self.bytes < payload {
             return false;
