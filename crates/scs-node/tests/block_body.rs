@@ -83,6 +83,12 @@ fn body_with(spec: &[(u8, u8)]) -> (DevnetState<TestHash>, BlockBody, u64) {
 }
 
 #[test]
+fn a_shielded_txid_is_not_the_coinbase_domain() {
+    let tx = ShieldedTx::new(Vec::new(), vec![NoteCommitment::from_bytes([1; 32])]).expect("tx");
+    assert_ne!(tx.txid(), scs_node::tx::txid(&tx.encode()));
+}
+
+#[test]
 fn encode_and_decode_round_trip() {
     let (_state, body, _) = body_with(&[(1, 1), (0, 2), (2, 0)]);
     let bytes = body.encode();
