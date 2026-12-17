@@ -3,8 +3,9 @@
 //! ADR 0010 uses ML-KEM-768 to set up one shared secret per output. A sender
 //! encapsulates to the recipient's [`EncapsulationKey`] and publishes the
 //! 1,088-byte [`Ciphertext`]. The recipient finds its notes by trial
-//! decapsulation with its [`DecapsulationKey`]. The KDF and AEAD that turn the
-//! [`SharedSecret`] into note-encryption keys are not specified yet.
+//! decapsulation with its [`DecapsulationKey`]. ADR 0010 does not specify the
+//! KDF or the AEAD. [`super::note`] is a provisional testnet format for that
+//! step, pending Finnian's decision.
 //!
 //! Decapsulation never fails. FIPS 203 uses implicit rejection: a ciphertext
 //! that was not made for this key gives a pseudorandom secret, not an error.
@@ -244,7 +245,15 @@ impl fmt::Debug for Ciphertext {
 }
 
 impl SharedSecret {
-    /// The secret bytes.
+    /// Wrap an existing shared secret. Takes ownership of the zeroizing
+    /// buffer so this type does not start from a second plain copy.
+    #[must_use]
+    pub fn from_bytes(bytes: Zeroizing<[u8; SHARED_SECRET_LEN]>) -> Self {
+        Self(bytes)
+    }
+
+    /// The secret bytes. Borrowed from the zeroizing buffer. Do not copy
+    /// them into a value that is not zeroized on drop.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; SHARED_SECRET_LEN] {
         &self.0

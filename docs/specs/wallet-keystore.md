@@ -85,3 +85,17 @@ None of these has a default in code beyond what is listed above.
    - `nk`: Poseidon2 `H(sk ‖ TAG_NK ‖ 0^7)` with Plonky3's published width-16 KoalaBear constants, `TAG_NK = 0x4E4B4559`. This is the prototype transfer AIR's nullifier key. There is no SHAKE256 `nk`.
    - incoming ML-KEM-768 seed: 64 bytes `d ‖ z` (`info` `incoming-ml-kem-768`). This is the wallet's only note receive key. It is not a view key, and it is not a second ML-KEM derivation.
    The prototype AIR still computes its in-circuit nullifier key as that same Poseidon2. A research test checks the two `nk` values are equal for one `sk`.
+
+## 7. Provisional note encryption
+
+**PROVISIONAL, pending Finnian's decision.** ADR 0010 names ML-KEM-768 for the per-output shared secret and does not specify the KDF, the AEAD, or the note format. `scs_crypto::pq::note` is a testnet stand-in, not a consensus rule.
+
+- KDF: `shake256_derive`. Domain `scs-coin/testnet/note-enc/v1`. Info `xchacha20-poly1305-key`.
+- AEAD: RustCrypto XChaCha20-Poly1305. A fresh 24-byte nonce. A 16-byte tag.
+- Plaintext version 1, 81 bytes: version, `u128` value, `rho`, `rcm`. The buffer stays in `Zeroizing`.
+- Wire version 1, 122 bytes: version, nonce, ciphertext, tag.
+- Associated data is the ML-KEM-768 ciphertext (the ciphertext type fixes the length), the 32-byte note commitment, a `u16le` length, the network id, and the wire version byte. A network id longer than 65535 bytes is an error, not a panic.
+- Scanning uses the testnet network id `scs-testnet-1` only. A second devnet id is not scanned.
+- The wallet recomputes the commitment from the opening and its receive key. A mismatch is skipped. A malformed output is skipped. A scan of several outputs returns each hit with that output's index.
+
+This branch does not add `docs/follow-ups.md`. That file is created by #35.

@@ -30,6 +30,7 @@ Versions below are the ones resolved in `Cargo.lock`. Each crate's own
 | `p3-koala-bear` | 0.8.0 | MIT OR Apache-2.0 | Plonky3's published width-16 KoalaBear Poseidon2, used for the provisional `nk` and note commitment. No SCS-commissioned audit. |
 | `p3-field` | 0.8.0 | MIT OR Apache-2.0 | Plonky3 field traits used by that permutation. No SCS-commissioned audit. |
 | `p3-symmetric` | 0.8.0 | MIT OR Apache-2.0 | Plonky3 permutation trait used to call that Poseidon2. No SCS-commissioned audit. |
+| `chacha20poly1305` | 0.11.0 | Apache-2.0 OR MIT | RustCrypto XChaCha20-Poly1305 for the provisional note AEAD. Same crate and review note as the wallet keystore below. No SCS-commissioned audit. |
 
 `fiat-crypto` 0.3.0 (MIT OR Apache-2.0 OR BSD-1-Clause) is a transitive dependency of `curve25519-dalek` 5. The expression is satisfied by MIT or Apache-2.0. It is the formally verified field-arithmetic backend option; this repository does not modify it.
 

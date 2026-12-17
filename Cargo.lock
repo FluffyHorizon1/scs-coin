@@ -1083,6 +1083,7 @@ name = "scs-crypto"
 version = "0.0.0"
 dependencies = [
  "blake2",
+ "chacha20poly1305",
  "curve25519-dalek",
  "digest",
  "ed25519-dalek",

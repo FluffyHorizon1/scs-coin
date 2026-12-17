@@ -14,10 +14,12 @@
 //!   XChaCha20-Poly1305), with a strict, versioned byte format.
 //! - [`fs`]: atomic, owner-only keystore files.
 //! - [`backup`]: export, verify, restore and passphrase change.
+//! - [`scan`]: trial decryption of a provisional note ciphertext under the
+//!   spend-seed ML-KEM receive key. A malformed output is skipped. The KDF,
+//!   AEAD and note format are provisional, pending Finnian's decision.
 //!
-//! What is not: addresses, note scanning, note encryption (ADR 0010 leaves
-//! its AEAD, KDF and note format open), transaction building, proving, and
-//! any network or RPC code.
+//! What is not: addresses, transaction building, proving, and any network
+//! or RPC code.
 //!
 //! # Secret handling
 //!
@@ -41,9 +43,11 @@ mod error;
 pub mod fs;
 pub mod keys;
 pub mod keystore;
+mod scan;
 pub mod seed;
 
 pub use error::WalletError;
 pub use keys::{verify_approval, Fingerprint, WalletKeys, COLD_APPROVAL_CONTEXT, SIGHASH_LEN};
 pub use keystore::{KdfParams, Keystore, Passphrase};
+pub use scan::ScanOutput;
 pub use seed::MasterSeed;
