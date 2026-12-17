@@ -555,13 +555,11 @@ fn a_competing_chain_restores_nullifiers_and_the_coinbase_queue() {
     assert_eq!(ledger.commitment_count(), 2, "A and C, not B");
 }
 
-/// QA's ignored `qa_chain_and_ledger_cannot_drift_apart_on_rollback` drives
-/// `Chain::rollback` and `LedgerState::undo_tip` as two objects with different
-/// limits (chain 4, ledger 2) and then asserts the heights still match.
-/// Those two calls can drift: the chain can drop 3 blocks while the ledger
-/// keeps only `max_reorg_depth` undo records. The node entry point refuses
-/// the split and moves neither side, which is the "neither moves" half of
-/// that invariant. **The shared limit is PROVISIONAL, pending B-N6.**
+/// QA's ignored `qa_chain_and_ledger_cannot_drift_apart_on_rollback` wanted
+/// to call `Chain::rollback` and `LedgerState::undo_tip` with different
+/// limits (chain 4, ledger 2). Those methods are crate-private, so that
+/// split is not in the public API. `rollback_together` refuses it and moves
+/// neither side. **The shared limit is PROVISIONAL, pending B-N6.**
 #[test]
 fn split_reorg_limits_move_neither_half() {
     let mut chain = chain(4);
