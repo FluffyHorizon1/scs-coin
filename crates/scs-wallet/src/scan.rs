@@ -87,7 +87,6 @@ impl WalletKeys {
             None => false,
         }
     }
-
 }
 
 #[cfg(test)]
