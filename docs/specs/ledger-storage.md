@@ -78,3 +78,27 @@ These are constructor parameters with no default.
 5. **Header commitment.** Whether block headers commit to the tree root, nullifier set or state digest, which would let nodes check each other's state and anchor the journal head.
 6. **Head anchoring.** Whether the node signs its journal head with its ML-DSA-65 identity key.
 7. **Coinbase maturity.** The constructor field defaults to 60. **That default is PROVISIONAL, pending Finnian's decision.** See [consensus parameters](consensus-parameters.md).
+
+## 5. Chain store (PQC M2)
+
+**PROVISIONAL.** Private testnet and local development only. `scs-node` keeps an append-only chain file beside this journal. It uses `std::fs`. It does not use `redb`, `sled`, or another embedded database.
+
+```text
+file   = header record*
+header = "SCSCHN\0" | u16 version=1 | u32 body_len | body | [32] header_link
+record = u32 len | u8 kind | [8] head_tag | payload | [32] link
+```
+
+Kind `1` is a block: the encoded block body, the ledger state digest after it, and the provisional cumulative work. Kind `2` is an undo of one block: the removed height, the state digest after the undo, and the work after it. The link is domain-separated SHA3-256 over the previous link, the same shape as the journal, with its own domain strings.
+
+Cumulative work adds `2^(256 - bit_length(target))` per block, and at least 1. **That sum is PROVISIONAL.** It is not a consensus work formula.
+
+A block is durable only when both files have it. The chain record is written first, then the journal. Disconnect moves the chain, the in-memory ledger, and the journal through `rollback_together_with_store`, then records the same undos in the chain file. Replaying a file applies the chain records to the header chain. The journal replays itself. The two tips must agree.
+
+| Situation | Result |
+| --- | --- |
+| File ends mid-record, or the tail is all zeros | Torn write. Cut off and replayed. |
+| A full record fails its link | `Corrupt`. The file is not truncated. |
+| Chain file has a block the journal does not | Uncommitted tail. Cut back to the journal tip. Pre-block. |
+| Journal tip and chain tip digests differ, and the extra records are not a suffix of the chain | Refused. The node does not start. |
+| Both files empty | Genesis is written. |

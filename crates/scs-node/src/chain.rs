@@ -185,6 +185,12 @@ impl Chain {
         self.context.tip_height()
     }
 
+    /// Header of genesis.
+    #[must_use]
+    pub fn genesis_header(&self) -> &BlockHeader {
+        &self.blocks[0].header
+    }
+
     /// Block id of genesis. It does not change when the tip moves.
     ///
     /// Two chains opened with the same [`ChainParams::genesis_timestamp`]

@@ -32,8 +32,9 @@
 //! Standard and burn transactions are still refused. A devnet block body may
 //! carry shielded transactions (PQC M2): their nullifiers, commitments, and
 //! anchors are applied with the header, and proofs are not checked.
-//! **That body is PROVISIONAL B-N19.** There is no persistence and no
-//! peer-to-peer network. This crate does not link RandomX.
+//! **That body is PROVISIONAL B-N19.** [`store`] keeps the chain next to the
+//! ledger journal. **That store is PROVISIONAL.** There is no peer-to-peer
+//! network. This crate does not link RandomX.
 //!
 //! Private testnet and local development only.
 
@@ -49,6 +50,7 @@ pub mod header;
 pub mod pow;
 pub mod rpc;
 pub mod shielded;
+pub mod store;
 pub mod supply;
 pub mod timestamp;
 pub mod tx;
@@ -64,7 +66,11 @@ pub use header::{
     BlockHeader, HeaderError, DEVNET_HEADER_VERSION, HEADER_LEN, NONCE_OFFSET, TX_ROOT_V2_DOMAIN,
 };
 pub use rpc::{DevnetServer, HeaderHasher};
-pub use shielded::{rollback_together, DevnetState, DevnetStateError, ProvisionalDevnetTree};
+pub use shielded::{
+    rollback_together, rollback_together_with_store, DevnetState, DevnetStateError,
+    ProvisionalDevnetTree,
+};
+pub use store::{ChainStoreError, DevnetDisk};
 
 pub use asert::{Anchor, Asert, AsertError, AsertParams};
 pub use context::{BlockTime, ChainContext, ContextError};
