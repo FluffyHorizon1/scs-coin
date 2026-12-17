@@ -83,4 +83,4 @@ None of these has a default in code beyond what is listed above.
 6. **Spend key mapping.** **PROVISIONAL, pending Finnian's decision on B-N7.** `scs_crypto::pq::spend` expands the 32-byte spend seed with SHAKE256, domain `scs-coin/testnet/spend-seed/v1`:
    - `sk` and `nk`: eight canonical KoalaBear limbs, rejection-sampled (`info` `sk` or `nk` plus a counter).
    - incoming ML-KEM-768 seed: 64 bytes `d ‖ z` (`info` `incoming-ml-kem-768`). This is the recipient's decapsulation seed, not a view key, and not the indexed receive key.
-   The prototype transfer AIR still computes its in-circuit nullifier key as Poseidon2 `H(sk ‖ TAG_NK)`. That is a different function. Which one a spend proof uses is still open.
+   The prototype transfer AIR constrains its nullifier key as Poseidon2 `H(sk ‖ TAG_NK ‖ 0^7)`, and the note commitment does not include this SHAKE `nk`. Do not pass this `nk` into that AIR as a witness. Choosing the AIR's derivation, or committing `pk` to both keys, is still B-N7. The indexed receive key and this incoming seed are also different ML-KEM keys. A scan with one does not see notes sealed to the other.

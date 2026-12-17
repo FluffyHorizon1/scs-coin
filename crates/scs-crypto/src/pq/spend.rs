@@ -13,16 +13,20 @@
 //! | Output | `info` | What it is |
 //! | --- | --- | --- |
 //! | `sk` | `sk` ‖ `u32_le(counter)` | Eight KoalaBear elements, rejection-sampled so each limb is canonical |
-//! | `nk` | `nk` ‖ `u32_le(counter)` | Nullifier derivation key, same sampling, a different info string |
+//! | `nk` | `nk` ‖ `u32_le(counter)` | SHAKE sample only. Not the AIR nullifier key. See below |
 //! | incoming | `incoming-ml-kem-768` | 64-byte ML-KEM-768 seed `d ‖ z` for trial decryption |
 //!
 //! The incoming seed is the recipient's decapsulation seed. It is not a view
 //! key. ADR 0010 has no view key, and this module does not add one.
 //!
-//! The prototype transfer AIR derives its in-circuit nullifier key as
-//! `H(sk ‖ TAG_NK)` with Poseidon2. That is a different function from the
-//! `nk` here. Which of the two a spend proof uses is still Finnian's. Both
-//! are derived so a later circuit can take either without a new seed.
+//! The prototype transfer AIR constrains its nullifier key as Poseidon2
+//! `H(sk ‖ TAG_NK ‖ 0^7)`. The note commitment commits to `pk = H(sk)`, not
+//! to the SHAKE `nk` this module samples. Those two values are not the same
+//! function of the seed. Do not pass this `nk` into that AIR as a witness:
+//! nothing in the circuit would bind it to the note, and a prover could pick
+//! another one. Replacing the AIR's `nk`, or committing `pk` to both keys,
+//! is B-N7 and is not decided here. This output exists so the seed map can
+//! be tested. It is not the circuit nullifier key.
 //!
 //! KoalaBear's modulus is `2^31 − 2^24 + 1`, the field Plonky3 publishes and
 //! the prototype AIR uses. Reducing into that range is an integer bound. It
@@ -72,7 +76,10 @@ impl SpendMaterial {
         &self.sk
     }
 
-    /// The nullifier derivation key, eight canonical KoalaBear limbs.
+    /// Eight canonical KoalaBear limbs sampled under the SHAKE `nk` label.
+    ///
+    /// This is not the transfer AIR's nullifier key. That key is
+    /// `Poseidon2(sk ‖ TAG_NK ‖ 0^7)` and is not computed here.
     #[must_use]
     pub fn nk(&self) -> &[u32; LIMBS] {
         &self.nk
@@ -134,6 +141,9 @@ pub fn encode_limbs(limbs: &[u32; LIMBS]) -> Zeroizing<[u8; DIGEST_LEN]> {
 
 /// Decode a canonical digest. `None` when any limb is `>=` the modulus,
 /// which is how a non-canonical alias (`limb + modulus`) is rejected.
+///
+/// The returned array is plain. Use it on public digests. Do not pass `sk`
+/// or `nk` bytes through it. Those stay in [`SpendMaterial`].
 #[must_use]
 pub fn decode_canonical(bytes: &[u8; DIGEST_LEN]) -> Option<[u32; LIMBS]> {
     let mut out = [0u32; LIMBS];
