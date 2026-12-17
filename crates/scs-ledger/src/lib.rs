@@ -43,7 +43,9 @@ mod types;
 use core::fmt;
 
 pub use anchors::AnchorRule;
-pub use reorg::{rollback_together, ChainRollback, JointRollback, ReorgProof};
+pub use reorg::{
+    rollback_together, rollback_together_with_store, ChainRollback, JointRollback, ReorgProof,
+};
 pub use state::{
     BlockDelta, LedgerParams, LedgerState, Spend, PROVISIONAL_COINBASE_MATURITY_BLOCKS,
 };
