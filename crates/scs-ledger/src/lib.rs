@@ -34,6 +34,7 @@
 mod anchors;
 mod codec;
 pub mod journal;
+mod reorg;
 pub mod state;
 pub mod store;
 pub mod tree;
@@ -42,6 +43,7 @@ mod types;
 use core::fmt;
 
 pub use anchors::AnchorRule;
+pub use reorg::{rollback_together, ChainRollback, JointRollback, ReorgProof};
 pub use state::{
     BlockDelta, LedgerParams, LedgerState, Spend, PROVISIONAL_COINBASE_MATURITY_BLOCKS,
 };

@@ -7,7 +7,10 @@
 
 use core::fmt;
 
-use scs_ledger::{BlockDelta, LedgerError, LedgerParams, LedgerState, TreeHasher};
+use scs_ledger::{
+    BlockDelta, ChainRollback, JointRollback, LedgerError, LedgerParams, LedgerState, ReorgProof,
+    TreeHasher,
+};
 
 /// SHA3 stand-in for the devnet process.
 ///
@@ -168,12 +171,27 @@ impl<H: TreeHasher + Clone> DevnetState<H> {
     }
 }
 
+impl ChainRollback for Chain {
+    type Error = ChainError;
+
+    fn reorg_depth(&self) -> u64 {
+        Chain::reorg_depth(self)
+    }
+
+    fn rollback(&mut self, depth: u64, proof: &ReorgProof) -> Result<(), ChainError> {
+        let _capability = proof;
+        Chain::rollback(self, depth)
+    }
+}
+
 /// Roll `chain` and `ledger` back together.
 ///
-/// The depth limit is the chain's. It must equal the ledger's. **That limit
-/// is PROVISIONAL, pending Finnian's decision on B-N6.** When the two limits
-/// differ, or either side cannot move `depth` blocks, both are left as they
-/// were.
+/// This is the public reorg entry for a [`Chain`]. The chain's own rollback
+/// and the ledger's tip undo are crate-private, so a caller outside those
+/// crates cannot move one side alone. The depth limit is the chain's. It
+/// must equal the ledger's. **That limit is PROVISIONAL, pending Finnian's
+/// decision on B-N6.** When the two limits differ, or either side cannot
+/// move `depth` blocks, both are left as they were.
 ///
 /// # Errors
 ///
@@ -184,36 +202,14 @@ pub fn rollback_together<H: TreeHasher + Clone>(
     ledger: &mut LedgerState<H>,
     depth: u64,
 ) -> Result<(), DevnetStateError> {
-    if chain.reorg_depth() != ledger.max_reorg_depth() {
-        return Err(DevnetStateError::SplitLimit {
-            chain: chain.reorg_depth(),
-            ledger: ledger.max_reorg_depth(),
-        });
-    }
-    if depth == 0 {
-        return Ok(());
-    }
-    let max = chain.reorg_depth();
-    if depth > max {
-        return Err(DevnetStateError::TooDeep { depth, max });
-    }
-    if depth > ledger.undo_depth() {
-        return Err(DevnetStateError::Ledger(LedgerError::NothingToUndo));
-    }
-    let saved_chain = chain.clone();
-    let saved_ledger = ledger.clone();
-    if let Err(err) = chain.rollback(depth) {
-        *chain = saved_chain;
-        return Err(DevnetStateError::Chain(err));
-    }
-    for _ in 0..depth {
-        if let Err(err) = ledger.undo_tip() {
-            *chain = saved_chain;
-            *ledger = saved_ledger;
-            return Err(DevnetStateError::Ledger(err));
+    scs_ledger::rollback_together(chain, ledger, depth).map_err(|err| match err {
+        JointRollback::Chain(err) => DevnetStateError::Chain(err),
+        JointRollback::Ledger(err) => DevnetStateError::Ledger(err),
+        JointRollback::TooDeep { depth, max } => DevnetStateError::TooDeep { depth, max },
+        JointRollback::SplitLimit { chain, ledger } => {
+            DevnetStateError::SplitLimit { chain, ledger }
         }
-    }
-    Ok(())
+    })
 }
 
 /// Why a shielded devnet step did not finish.
