@@ -26,7 +26,7 @@ use scs_emission::{Atomic, EmissionError, Schedule};
 use crate::context::{BlockTime, ChainContext, ContextError};
 use crate::header::{block_id, tx_root_v2, BlockHeader, HeaderError, DEVNET_HEADER_VERSION};
 use crate::pow::{meets_target, HeaderHasher, HASH_ORDER};
-use crate::supply::{BlockSupply, SupplyError, SupplyLedger};
+use crate::supply::{BlockSupply, CoinbaseFeeRule, SupplyError, SupplyLedger};
 use crate::tx::{CoinbaseOutput, CoinbaseTx, Extra, TxError};
 use crate::uint256::U256;
 
@@ -449,10 +449,8 @@ pub fn genesis_block_id(timestamp: u64) -> Result<[u8; 32], ChainError> {
 /// key's public label, not the key schedule.
 #[derive(Clone, Copy)]
 pub struct DevnetParamsId<'a> {
-    /// Unix seconds of genesis.
-    pub genesis_timestamp: u64,
-    /// Genesis target, big-endian.
-    pub genesis_target: [u8; 32],
+    /// Block id of genesis. Binds the genesis header.
+    pub genesis_id: [u8; 32],
     /// Shared reorg limit. **PROVISIONAL B-N6.**
     pub reorg_depth: u64,
     /// Note-tree depth. **PROVISIONAL B-N6.**
@@ -461,7 +459,9 @@ pub struct DevnetParamsId<'a> {
     pub coinbase_maturity: u64,
     /// Anchor age limit, when one is set.
     pub anchor_max_age: Option<u64>,
-    /// Public label of the proof-of-work key.
+    /// How the public coinbase relates to fees. **PROVISIONAL.**
+    pub fee_rule: CoinbaseFeeRule,
+    /// Public label of the proof-of-work key, such as `scs-testnet-v1`.
     pub pow_key_id: &'a [u8],
 }
 
@@ -469,17 +469,17 @@ const PARAMS_DOMAIN: &[u8] = b"scs-coin/testnet/devnet-params/v1";
 
 /// Domain-separated digest of the devnet parameters a handshake must share.
 ///
-/// `genesis_id` binds the genesis header. This binds the compare rule, the
-/// reorg limit, the tree, maturity, anchor age, and the proof-of-work key
-/// label. Two nodes with different values must not treat each other as the
-/// same chain. **PROVISIONAL.**
+/// The digest binds the genesis block id, the compare rule (**B-N5**),
+/// coinbase maturity, the reorg limit and tree depth (**B-N6**), anchor age,
+/// the coinbase fee rule, and the proof-of-work key label. The peer handshake
+/// compares it, so two nodes that disagree on a provisional parameter do not
+/// stay connected. **PROVISIONAL.**
 #[must_use]
 pub fn devnet_params_digest(params: &DevnetParamsId<'_>) -> [u8; 32] {
     let mut message = Vec::new();
     message.extend_from_slice(HASH_ORDER.as_bytes());
     message.push(0);
-    message.extend_from_slice(&params.genesis_timestamp.to_le_bytes());
-    message.extend_from_slice(&params.genesis_target);
+    message.extend_from_slice(&params.genesis_id);
     message.extend_from_slice(&params.reorg_depth.to_le_bytes());
     message.push(params.tree_depth);
     message.extend_from_slice(&params.coinbase_maturity.to_le_bytes());
@@ -490,6 +490,10 @@ pub fn devnet_params_digest(params: &DevnetParamsId<'_>) -> [u8; 32] {
             message.extend_from_slice(&age.to_le_bytes());
         }
     }
+    message.push(match params.fee_rule {
+        CoinbaseFeeRule::SubsidyPlusFees => 1,
+        CoinbaseFeeRule::SubsidyOnly => 2,
+    });
     let key_len = u16::try_from(params.pow_key_id.len()).unwrap_or(u16::MAX);
     message.extend_from_slice(&key_len.to_le_bytes());
     message.extend_from_slice(params.pow_key_id);
@@ -655,14 +659,14 @@ mod tests {
 
     #[test]
     fn params_digest_changes_when_the_reorg_depth_changes() {
-        let target = ChainParams::devnet_only(1_700_000_000).genesis_target();
+        let genesis_id = genesis_block_id(1_700_000_000).expect("genesis");
         let base = DevnetParamsId {
-            genesis_timestamp: 1_700_000_000,
-            genesis_target: target.to_be_bytes(),
+            genesis_id,
             reorg_depth: 0,
             tree_depth: 32,
             coinbase_maturity: 60,
             anchor_max_age: None,
+            fee_rule: CoinbaseFeeRule::SubsidyPlusFees,
             pow_key_id: b"scs-testnet-v1",
         };
         let other = DevnetParamsId {
@@ -670,6 +674,21 @@ mod tests {
             ..base
         };
         assert_ne!(devnet_params_digest(&base), devnet_params_digest(&other));
+        let matured = DevnetParamsId {
+            coinbase_maturity: 61,
+            ..base
+        };
+        let fees = DevnetParamsId {
+            fee_rule: CoinbaseFeeRule::SubsidyOnly,
+            ..base
+        };
+        let aged = DevnetParamsId {
+            anchor_max_age: Some(10),
+            ..base
+        };
+        assert_ne!(devnet_params_digest(&base), devnet_params_digest(&matured));
+        assert_ne!(devnet_params_digest(&base), devnet_params_digest(&fees));
+        assert_ne!(devnet_params_digest(&base), devnet_params_digest(&aged));
     }
 
     struct FixedHash([u8; 32]);
