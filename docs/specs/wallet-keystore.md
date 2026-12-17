@@ -90,6 +90,7 @@ None of these has a default in code beyond what is listed above.
 - AEAD: RustCrypto XChaCha20-Poly1305. A fresh 24-byte nonce. A 16-byte tag.
 - Plaintext version 1, 81 bytes: version, `u128` value, `rho`, `rcm`. The buffer stays in `Zeroizing`.
 - Wire version 1, 122 bytes: version, nonce, ciphertext, tag.
-- Wallet scanning uses the ML-KEM ciphertext as associated data.
+- Associated data, from `note::output_aad`: `u32le(len) ‖ ML-KEM ciphertext ‖ cm (32) ‖ u32le(len) ‖ network id ‖ u32le(output index) ‖ wire version`. A ciphertext sealed for one output does not open against another commitment, index, or network id.
+- Scanning returns nothing for a foreign key, a bad tag, a rebound ciphertext, or a wire or plaintext that is not version 1. It does not abort the scan. It does not recompute `cm` from the opening. That needs Poseidon2-KoalaBear, which these crates do not have. Do not credit a balance from the opening alone.
 
 This branch does not add `docs/follow-ups.md`. That file is created by #35.

@@ -179,11 +179,38 @@ pub fn note_aead_key(shared_secret: &SharedSecret) -> Zeroizing<[u8; 32]> {
     key
 }
 
+/// Associated data for one pool output.
+///
+/// Length-prefixed, so the fields cannot slide into each other:
+/// `u32le(kem_len) ‖ kem ‖ cm ‖ u32le(network_len) ‖ network_id ‖
+/// u32le(output_index) ‖ wire_version`.
+///
+/// The wire version byte on the ciphertext is outside the encrypted body.
+/// Putting it here means a version swap fails the tag. Binding `cm` means
+/// the same ciphertext does not open under a different output commitment.
+/// This does not check that the plaintext is an opening of `cm`. That check
+/// is Poseidon2 over KoalaBear, which this crate does not implement.
+#[must_use]
+pub fn output_aad(kem: &[u8], cm: &[u8; 32], network_id: &[u8], output_index: u32) -> Vec<u8> {
+    let kem_len = u32::try_from(kem.len()).expect("ML-KEM ciphertext length fits in u32");
+    let network_len = u32::try_from(network_id.len()).expect("network id length fits in u32");
+    let mut aad = Vec::with_capacity(4 + kem.len() + 32 + 4 + network_id.len() + 4 + 1);
+    aad.extend_from_slice(&kem_len.to_le_bytes());
+    aad.extend_from_slice(kem);
+    aad.extend_from_slice(cm);
+    aad.extend_from_slice(&network_len.to_le_bytes());
+    aad.extend_from_slice(network_id);
+    aad.extend_from_slice(&output_index.to_le_bytes());
+    aad.push(VERSION);
+    aad
+}
+
 /// Encrypt `opening` under `shared_secret`.
 ///
-/// `aad` is authenticated and not encrypted. The wallet passes the ML-KEM
-/// ciphertext, so a note cannot be moved onto a different encapsulation.
-/// The nonce is fresh from the operating-system CSPRNG.
+/// `aad` is authenticated and not encrypted. The wallet passes
+/// [`output_aad`], so a note cannot be moved onto a different encapsulation,
+/// commitment, network, or output index. The nonce is fresh from the
+/// operating-system CSPRNG.
 ///
 /// # Errors
 ///
@@ -440,6 +467,21 @@ mod tests {
             trial_open(&other, &kem, &ct, aad),
             Err(NoteError::Rejected)
         ));
+    }
+
+    #[test]
+    fn output_aad_binds_the_commitment() {
+        let ss = secret(7);
+        let cm = [0xABu8; 32];
+        let kem = [0x11u8; 16];
+        let aad = output_aad(&kem, &cm, b"scs-testnet-1", 3);
+        assert_eq!(*aad.last().expect("version"), VERSION);
+        let ct = seal(&ss, &opening(8), &aad).expect("seal");
+        assert!(open(&ss, &ct, &aad).is_ok());
+        let other = output_aad(&kem, &[0xCD; 32], b"scs-testnet-1", 3);
+        assert!(matches!(open(&ss, &ct, &other), Err(NoteError::Rejected)));
+        let moved = output_aad(&kem, &cm, b"scs-testnet-1", 4);
+        assert!(matches!(open(&ss, &ct, &moved), Err(NoteError::Rejected)));
     }
 
     #[test]

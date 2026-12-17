@@ -13,8 +13,9 @@
 //! - [`fs`]: atomic, owner-only keystore files.
 //! - [`backup`]: export, verify, restore and passphrase change.
 //! - [`scan`]: trial decryption of a provisional note ciphertext under the
-//!   ML-KEM-768 receive key. The KDF, AEAD and note format are provisional,
-//!   pending Finnian's decision (ADR 0010 does not specify them).
+//!   ML-KEM-768 receive key. The ciphertext is bound to that output's
+//!   commitment, network id and index. The KDF, AEAD and note format are
+//!   provisional, pending Finnian's decision (ADR 0010 does not specify them).
 //!
 //! What is not: addresses, transaction building, proving, and any network
 //! or RPC code.
