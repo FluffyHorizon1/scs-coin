@@ -1489,14 +1489,14 @@ impl SyncEngine {
 
 /// A hasher or disk failure can be retried. A consensus refusal cannot.
 fn transient_connect(err: &SyncError) -> bool {
-    match err {
+    matches!(
+        err,
         SyncError::Hash(_)
-        | SyncError::Chain(ChainError::Hash(_))
-        | SyncError::State(DevnetStateError::Chain(ChainError::Hash(_)))
-        | SyncError::Store(ChainStoreError::Io(_) | ChainStoreError::Closed)
-        | SyncError::Store(ChainStoreError::Chain(ChainError::Hash(_))) => true,
-        _ => false,
-    }
+            | SyncError::Chain(ChainError::Hash(_))
+            | SyncError::State(DevnetStateError::Chain(ChainError::Hash(_)))
+            | SyncError::Store(ChainStoreError::Io(_) | ChainStoreError::Closed)
+            | SyncError::Store(ChainStoreError::Chain(ChainError::Hash(_)))
+    )
 }
 
 #[cfg(test)]
