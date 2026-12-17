@@ -46,7 +46,8 @@ fn fixed() -> &'static Fixed {
         .expect("commitment");
         let ek = wallet.receive_key(0).encapsulation_key().clone();
         let (kem, shared) = ek.encapsulate();
-        let aad = note::note_aad(&kem, &cm, TESTNET_NETWORK_ID.as_bytes(), note::VERSION);
+        let aad = note::note_aad(&kem, &cm, TESTNET_NETWORK_ID.as_bytes(), note::VERSION)
+            .expect("network id");
         let opening = NoteOpening::new(VALUE, &rho, &rcm);
         let ct =
             note::seal_with_nonce(&shared, &opening, &aad, &[9u8; note::NONCE_LEN]).expect("seal");
