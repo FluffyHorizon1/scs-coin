@@ -4,7 +4,7 @@
 //! the per-output shared secret and leaves the KDF, the AEAD and the note
 //! format unspecified. This module is a testnet stand-in so a wallet can
 //! trial-decrypt. It is not a consensus rule. The domain string, the info
-//! string and the byte layout are recorded in `docs/follow-ups.md`.
+//! string and the byte layout are recorded in `docs/specs/wallet-keystore.md`.
 //!
 //! **Testnet only. Not audited.**
 //!
