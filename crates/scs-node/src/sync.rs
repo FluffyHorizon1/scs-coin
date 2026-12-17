@@ -30,6 +30,7 @@
 //! Private testnet and local development only.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use scs_ledger::TreeHasher;
 
@@ -315,11 +316,11 @@ impl<H: TreeHasher + Clone> TipChain for DevnetState<H> {
 
 impl<H: TreeHasher + Clone> TipChain for DevnetDisk<H> {
     fn tip_id(&self) -> [u8; 32] {
-        self.chain().tip_id()
+        self.chain().expect("chain store is open").tip_id()
     }
 
     fn tip_height(&self) -> u64 {
-        self.chain().tip_height()
+        self.chain().expect("chain store is open").tip_height()
     }
 
     fn rollback_depth(&mut self, depth: u64) -> Result<(), SyncError> {
@@ -700,6 +701,8 @@ pub struct SyncEngine {
     tree: HeaderTree,
     orphans: OrphanPool,
     bodies: HashMap<[u8; 32], BlockBody>,
+    /// Encoded bodies. `GetData` clones the `Arc`, not the bytes.
+    encoded: HashMap<[u8; 32], Arc<Vec<u8>>>,
     phase: SyncPhase,
     reorg_refused: bool,
     /// **PROVISIONAL B-N6.** Copied from the chain. Not a consensus constant.
@@ -745,6 +748,7 @@ impl SyncEngine {
             active: id,
             orphans: OrphanPool::default(),
             bodies: HashMap::new(),
+            encoded: HashMap::new(),
             phase: SyncPhase::Idle,
             reorg_refused: false,
             max_reorg: chain.reorg_depth(),
@@ -821,6 +825,20 @@ impl SyncEngine {
             self.announced = self.announced.max(height);
         }
         self.refresh(false);
+    }
+
+    /// Replace the announced height with the highest credible height still
+    /// connected. A peer that leaves must not leave `HeadersSync` pinned.
+    pub fn set_live_heights(&mut self, heights: &[u64]) {
+        let cap = self.best_height().saturating_add(HEIGHT_HORIZON);
+        self.announced = heights
+            .iter()
+            .copied()
+            .filter(|height| *height <= cap)
+            .max()
+            .unwrap_or(self.best_height());
+        let missing = self.phase == SyncPhase::BlocksSync;
+        self.refresh(missing);
     }
 
     /// `height` when it is close enough to our best header to affect phase.
@@ -1136,7 +1154,7 @@ impl SyncEngine {
         let body = self.propose(chain.tip_id(), now, txs)?;
         self.accept_header(&body.header().encode(), hasher, now)?;
         let id = chain.connect_body(&body, hasher, now)?;
-        self.bodies.insert(id, body);
+        self.store_body(id, body);
         self.active = chain.tip_id();
         self.prune();
         self.refresh(!self.missing_bodies(&chain.tip_id()).is_empty());
@@ -1171,8 +1189,14 @@ impl SyncEngine {
                 Ingest::Fault
             };
         }
-        self.bodies.insert(id, body);
+        self.store_body(id, body);
         Ingest::Stored
+    }
+
+    fn store_body(&mut self, id: [u8; 32], body: BlockBody) {
+        let bytes = Arc::new(body.encode());
+        self.bodies.insert(id, body);
+        self.encoded.insert(id, bytes);
     }
 
     /// Remember a body whose header is already in the tree.
@@ -1245,8 +1269,8 @@ impl SyncEngine {
 
     /// Encoded body, when this node has stored it.
     #[must_use]
-    pub fn body_bytes(&self, id: &[u8; 32]) -> Option<Vec<u8>> {
-        self.bodies.get(id).map(BlockBody::encode)
+    pub fn body_bytes(&self, id: &[u8; 32]) -> Option<Arc<Vec<u8>>> {
+        self.encoded.get(id).cloned()
     }
 
     /// Best-chain block ids after `active` that this node still needs, in
@@ -1386,6 +1410,7 @@ impl SyncEngine {
         self.tree.children.remove(&id);
         self.tree.invalid.remove(&id);
         self.bodies.remove(&id);
+        self.encoded.remove(&id);
         for children in self.tree.children.values_mut() {
             children.retain(|child| *child != id);
         }
@@ -1416,25 +1441,29 @@ impl SyncEngine {
         let depth = u64::try_from(old.len()).map_err(|_| SyncError::Height)?;
         chain.rollback_depth(depth)?;
         let mut applied = 0u64;
-        let mut failed = None;
+        let mut failed: Option<([u8; 32], SyncError)> = None;
         for id in blocks {
             let body = self.bodies.get(id).cloned().ok_or(SyncError::MissingBody)?;
             match chain.connect_body(&body, hasher, now) {
                 Ok(_) => applied += 1,
-                Err(_) => {
-                    failed = Some(*id);
+                Err(err) => {
+                    failed = Some((*id, err));
                     break;
                 }
             }
         }
-        if let Some(bad) = failed {
+        if let Some((bad, err)) = failed {
             if applied > 0 {
                 chain.rollback_depth(applied)?;
             }
             for body in &old {
                 chain.connect_body(body, hasher, now)?;
             }
-            self.tree.mark_invalid(bad);
+            // A hasher or disk failure is not a consensus refusal. The header
+            // stays usable so a later attempt can connect it.
+            if !transient_connect(&err) {
+                self.tree.mark_invalid(bad);
+            }
             return Ok(());
         }
         Ok(())
@@ -1474,6 +1503,18 @@ impl SyncEngine {
         } else {
             SyncPhase::Idle
         };
+    }
+}
+
+/// A hasher or disk failure can be retried. A consensus refusal cannot.
+fn transient_connect(err: &SyncError) -> bool {
+    match err {
+        SyncError::Hash(_)
+        | SyncError::Chain(ChainError::Hash(_))
+        | SyncError::State(DevnetStateError::Chain(ChainError::Hash(_)))
+        | SyncError::Store(ChainStoreError::Io(_) | ChainStoreError::Closed)
+        | SyncError::Store(ChainStoreError::Chain(ChainError::Hash(_))) => true,
+        _ => false,
     }
 }
 
@@ -1725,8 +1766,8 @@ mod tests {
             &mut hasher,
         )
         .expect("disk");
-        let mut engine = SyncEngine::open(disk.chain()).expect("engine");
-        let anchor = disk.ledger().root();
+        let mut engine = SyncEngine::open(disk.chain().expect("open")).expect("engine");
+        let anchor = disk.ledger().expect("open").root();
         let tx = ShieldedTx::new(
             vec![Spend {
                 nullifier: Nullifier::from_bytes([9; 32]),
@@ -1885,6 +1926,55 @@ mod tests {
         assert!(engine.credible_height(u64::MAX).is_none());
     }
 
+    #[test]
+    fn a_departed_peer_does_not_leave_headers_sync_pinned() {
+        let (mut engine, _) = open_state(8);
+        engine.note_peer_height(engine.best_height() + 99_999);
+        assert_eq!(engine.phase(), SyncPhase::HeadersSync);
+        engine.set_live_heights(&[]);
+        assert_ne!(engine.phase(), SyncPhase::HeadersSync);
+    }
+
+    struct FailOnce {
+        left: u32,
+    }
+
+    impl HeaderHasher for FailOnce {
+        fn hash_header(&mut self, _header: &[u8]) -> Result<[u8; 32], String> {
+            if self.left > 0 {
+                self.left -= 1;
+                return Err("hasher busy".to_string());
+            }
+            Ok([0u8; 32])
+        }
+    }
+
+    #[test]
+    fn a_transient_hasher_error_does_not_burn_the_header() {
+        let (mut engine, mut state) = open_state(8);
+        let mut good = ZeroHash;
+        let body = engine
+            .propose(state.chain().tip_id(), NOW, &[])
+            .expect("propose");
+        engine
+            .accept_header(&body.header().encode(), &mut good, NOW)
+            .expect("header");
+        engine.insert_body(body.clone()).expect("body");
+        let id = body.header().id();
+        let mut flaky = FailOnce { left: 1 };
+        engine
+            .drive(&mut state, &mut flaky, NOW)
+            .expect("retry later");
+        assert!(
+            !engine.tree.invalid.contains(&id),
+            "a hasher failure is not a consensus refusal"
+        );
+        assert_ne!(state.chain().tip_id(), id);
+        engine.drive(&mut state, &mut flaky, NOW).expect("connect");
+        assert_eq!(state.chain().tip_id(), id);
+        assert_eq!(flaky.left, 0);
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct Snap {
         id: [u8; 32],
@@ -1897,12 +1987,12 @@ mod tests {
 
     fn snapshot(disk: &DevnetDisk<ProvisionalDevnetTree>) -> Snap {
         Snap {
-            id: disk.chain().tip_id(),
-            height: disk.chain().tip_height(),
-            work: disk.cumulative_work(),
-            root: *disk.ledger().root().as_bytes(),
-            digest: disk.ledger().state_digest(),
-            nullifiers: disk.ledger().spent_nullifiers(),
+            id: disk.chain().expect("open").tip_id(),
+            height: disk.chain().expect("open").tip_height(),
+            work: disk.cumulative_work().expect("open"),
+            root: *disk.ledger().expect("open").root().as_bytes(),
+            digest: disk.ledger().expect("open").state_digest(),
+            nullifiers: disk.ledger().expect("open").spent_nullifiers(),
         }
     }
 

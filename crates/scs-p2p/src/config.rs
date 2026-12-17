@@ -19,6 +19,8 @@ pub enum P2pError {
     Bind(String),
     /// The runtime could not start.
     Runtime(String),
+    /// `ping_interval` is not shorter than `read_idle`.
+    PingIdle,
 }
 
 impl std::fmt::Display for P2pError {
@@ -27,6 +29,9 @@ impl std::fmt::Display for P2pError {
             Self::Address(addr) => write!(f, "refusing devnet address {addr}"),
             Self::Bind(err) => write!(f, "could not bind the devnet listener: {err}"),
             Self::Runtime(err) => write!(f, "could not start the peer runtime: {err}"),
+            Self::PingIdle => {
+                f.write_str("ping_interval must be shorter than read_idle so a quiet peer is pinged before it is dropped")
+            }
         }
     }
 }
@@ -95,7 +100,9 @@ impl P2pConfig {
             handshake_timeout: Duration::from_secs(10),
             read_idle: Duration::from_secs(30),
             write_timeout: Duration::from_secs(10),
-            ping_interval: Duration::from_secs(60),
+            // Shorter than read_idle. A quiet honest peer must be pinged
+            // before the idle deadline, or the two sides drop each other.
+            ping_interval: Duration::from_secs(10),
             reconnect_base: Duration::from_secs(1),
             genesis_id,
             best_height: 0,
@@ -119,6 +126,9 @@ impl P2pConfig {
         }
         if self.network_id() != TESTNET_NETWORK_ID {
             return Err(P2pError::Address(self.network_id().to_string()));
+        }
+        if self.ping_interval >= self.read_idle {
+            return Err(P2pError::PingIdle);
         }
         Ok(())
     }

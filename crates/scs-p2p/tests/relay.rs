@@ -172,11 +172,15 @@ fn invalid_pow_is_not_relayed_and_a_second_copy_is_not_hashed() {
     )
     .expect("sync");
     let bytes = next_block(&victim);
-    let _ = SyncDrive::on_message(&victim, 1, scs_p2p::msg::Message::Block(bytes.clone()));
+    let _ = SyncDrive::on_message(
+        &victim,
+        1,
+        scs_p2p::msg::Message::Block(Arc::new(bytes.clone())),
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(victim.height(), 0);
     assert!(victim.take_relay().is_empty());
-    let _ = SyncDrive::on_message(&victim, 2, scs_p2p::msg::Message::Block(bytes));
+    let _ = SyncDrive::on_message(&victim, 2, scs_p2p::msg::Message::Block(Arc::new(bytes)));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(victim.height(), 0);
 }
@@ -298,7 +302,11 @@ fn a_mismatched_body_does_not_poison_the_rejected_cache() {
     )
     .expect("tx");
     let evil = BlockBody::new(*honest.header(), honest.coinbase().clone(), vec![evil_tx]);
-    let _ = SyncDrive::on_message(&node, 1, scs_p2p::msg::Message::Block(evil.encode()));
+    let _ = SyncDrive::on_message(
+        &node,
+        1,
+        scs_p2p::msg::Message::Block(Arc::new(evil.encode())),
+    );
     assert_eq!(node.height(), 0);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(SyncDrive::take_fault(&node, 1));
@@ -369,7 +377,7 @@ fn a_submitted_block_is_still_there_after_the_store_reopens() {
         &mut again,
     )
     .expect("reopen");
-    assert_eq!(disk.chain().tip_id(), id);
-    assert_eq!(disk.chain().tip_height(), 1);
+    assert_eq!(disk.chain().expect("open").tip_id(), id);
+    assert_eq!(disk.chain().expect("open").tip_height(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }

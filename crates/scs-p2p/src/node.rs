@@ -5,7 +5,7 @@
 //! Private testnet only. There is no `Addr` relay (**B-N17**).
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -236,7 +236,7 @@ impl Node {
             note(&self.table, address.to_string(), "frame");
             return;
         }
-        let message = Message::Block(bytes);
+        let message = Message::Block(Arc::new(bytes));
         let table = self.table.lock().expect("peer table");
         if let Some(peer) = table.peers.values().find(|peer| peer.address == address) {
             let _ = enqueue(&peer.sender, &peer.queued_bytes, &message);
@@ -305,7 +305,20 @@ fn fresh_nonce() -> u64 {
 }
 
 fn note(table: &Arc<Mutex<Table>>, address: String, reason: &str) {
-    eprintln!("p2p disconnect {address}: {reason}");
+    // The disconnect list stays complete. The log line is at most one a second.
+    static LAST_LOG_MS: AtomicU64 = AtomicU64::new(0);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let previous = LAST_LOG_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(previous) >= 1_000
+        && LAST_LOG_MS
+            .compare_exchange(previous, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
+        eprintln!("p2p disconnect {address}: {reason}");
+    }
     let mut table = table.lock().expect("peer table");
     if table.disconnects.len() == DISCONNECT_LOG {
         table.disconnects.pop_front();
@@ -533,15 +546,33 @@ async fn run_peer(
         id
     };
     if let Some(drive) = &shared.drive {
-        for reply in drive.on_peer_ready(id, their.best_height, their.best_work) {
-            if enqueue(&tx, &queued, &reply).is_err() {
-                note(&shared.table, remote.to_string(), "outbound queue");
-                shared.table.lock().expect("peer table").peers.remove(&id);
-                drive.on_peer_gone(id);
-                release(&mut inbound_held, &mut outbound_held);
-                return;
+        let drive = Arc::clone(drive);
+        let tx_ready = tx.clone();
+        let queued_ready = Arc::clone(&queued);
+        let table = Arc::clone(&shared.table);
+        let remote_label = remote.to_string();
+        let height = their.best_height;
+        let work = their.best_work;
+        // The read loop starts without waiting. A slow sync must not hold
+        // this task, or an honest ping sits unanswered for the whole hash.
+        tokio::spawn(async move {
+            let replies =
+                match tokio::task::spawn_blocking(move || drive.on_peer_ready(id, height, work))
+                    .await
+                {
+                    Ok(replies) => replies,
+                    Err(_) => {
+                        note(&table, remote_label, "sync task");
+                        return;
+                    }
+                };
+            for reply in replies {
+                if enqueue(&tx_ready, &queued_ready, &reply).is_err() {
+                    note(&table, remote_label, "outbound queue");
+                    return;
+                }
             }
-        }
+        });
     }
     let mut last_rx = Instant::now();
     let mut since_ping = Instant::now();
@@ -607,11 +638,21 @@ async fn run_peer(
                             other => {
                                 if let Some(drive) = &shared.drive {
                                     let drive = Arc::clone(drive);
-                                    let replies = tokio::task::spawn_blocking(move || {
+                                    let replies = match tokio::task::spawn_blocking(move || {
                                         drive.on_message(id, other)
                                     })
                                     .await
-                                    .unwrap_or_default();
+                                    {
+                                        Ok(replies) => replies,
+                                        Err(_) => {
+                                            note(
+                                                &shared.table,
+                                                remote.to_string(),
+                                                "sync task",
+                                            );
+                                            break;
+                                        }
+                                    };
                                     let drive = shared.drive.as_ref().expect("drive");
                                     if drive.take_fault(id) {
                                         if let Some(slot) = shared
@@ -627,11 +668,17 @@ async fn run_peer(
                                         break;
                                     }
                                     let drive = Arc::clone(drive);
-                                    let relayed = tokio::task::spawn_blocking(move || {
+                                    let relayed = match tokio::task::spawn_blocking(move || {
                                         drive.take_relay()
                                     })
                                     .await
-                                    .unwrap_or_default();
+                                    {
+                                        Ok(relayed) => relayed,
+                                        Err(_) => {
+                                            note(&shared.table, remote.to_string(), "sync task");
+                                            break;
+                                        }
+                                    };
                                     send_relay(&shared, relayed);
                                     let mut queued_full = false;
                                     for reply in replies {
@@ -673,7 +720,13 @@ async fn run_peer(
     }
     shared.table.lock().expect("peer table").peers.remove(&id);
     if let Some(drive) = &shared.drive {
-        drive.on_peer_gone(id);
+        let drive = Arc::clone(drive);
+        if tokio::task::spawn_blocking(move || drive.on_peer_gone(id))
+            .await
+            .is_err()
+        {
+            note(&shared.table, remote.to_string(), "sync task");
+        }
     }
     release(&mut inbound_held, &mut outbound_held);
 }
@@ -691,9 +744,13 @@ async fn sync_loop(shared: Shared) {
             break;
         };
         let drive = Arc::clone(drive);
-        let batch = tokio::task::spawn_blocking(move || drive.poll(Instant::now()))
-            .await
-            .unwrap_or_default();
+        let batch = match tokio::task::spawn_blocking(move || drive.poll(Instant::now())).await {
+            Ok(batch) => batch,
+            Err(_) => {
+                note(&shared.table, "sync".to_string(), "sync task");
+                continue;
+            }
+        };
         send_relay(&shared, batch);
     }
 }
@@ -811,6 +868,8 @@ struct Bucket {
     bytes: usize,
     messages: u32,
     at: Instant,
+    /// Milliseconds not yet turned into a message token.
+    msg_spare_ms: u128,
 }
 
 impl Bucket {
@@ -819,26 +878,29 @@ impl Bucket {
             bytes: RATE_BYTES,
             messages: RATE_MESSAGES,
             at: Instant::now(),
+            msg_spare_ms: 0,
         }
     }
 
     fn allow(&mut self, payload: usize) -> bool {
-        let elapsed = usize::try_from(self.at.elapsed().as_millis()).unwrap_or(usize::MAX);
+        let elapsed = u128::try_from(self.at.elapsed().as_millis()).unwrap_or(u128::MAX);
         if elapsed > 0 {
+            let elapsed_us = usize::try_from(elapsed).unwrap_or(usize::MAX);
             self.bytes = self
                 .bytes
-                .saturating_add(RATE_BYTES.saturating_mul(elapsed) / 1000)
+                .saturating_add(RATE_BYTES.saturating_mul(elapsed_us) / 1000)
                 .min(RATE_BYTES);
-            let added = u32::try_from(
-                usize::try_from(RATE_MESSAGES)
-                    .unwrap_or(usize::MAX)
-                    .saturating_mul(elapsed)
-                    / 1000,
-            )
-            .unwrap_or(RATE_MESSAGES);
+            // Keep the milliseconds that were not enough for a whole message
+            // token. `at` still moves by the whole elapsed millisecond count,
+            // so the sub-millisecond part of `Instant` is kept too.
+            self.msg_spare_ms = self.msg_spare_ms.saturating_add(elapsed);
+            let added =
+                u32::try_from(self.msg_spare_ms.saturating_mul(u128::from(RATE_MESSAGES)) / 1000)
+                    .unwrap_or(RATE_MESSAGES);
+            let credited = u128::from(added).saturating_mul(1000) / u128::from(RATE_MESSAGES);
+            self.msg_spare_ms = self.msg_spare_ms.saturating_sub(credited);
             self.messages = self.messages.saturating_add(added).min(RATE_MESSAGES);
-            // Keep the sub-millisecond remainder instead of dropping it.
-            self.at += Duration::from_millis(elapsed as u64);
+            self.at += Duration::from_millis(u64::try_from(elapsed).unwrap_or(u64::MAX));
         }
         if self.messages == 0 || self.bytes < payload {
             return false;
@@ -846,5 +908,41 @@ impl Bucket {
         self.messages -= 1;
         self.bytes -= payload;
         true
+    }
+
+    #[cfg(test)]
+    fn rewind(&mut self, ms: u64) {
+        self.at = Instant::now() - Duration::from_millis(ms);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Bucket;
+
+    #[test]
+    fn uneven_message_gaps_keep_the_fractional_tokens() {
+        let mut bucket = Bucket::new();
+        // Spend the opening burst so only the refill is under test.
+        let mut spent = 0;
+        while bucket.allow(1) {
+            spent += 1;
+        }
+        assert!(spent > 0);
+        // 50 messages a second, alternating 10ms and 30ms. Flooring each
+        // gap on its own credits one token per 40ms (25 in a second).
+        // Keeping the spare milliseconds credits both.
+        let mut accepted = 0;
+        for step in 0..50 {
+            let gap = if step % 2 == 0 { 10 } else { 30 };
+            bucket.rewind(gap);
+            if bucket.allow(1) {
+                accepted += 1;
+            }
+        }
+        assert!(
+            accepted > 40,
+            "accepted {accepted} of 50; fractional tokens were dropped"
+        );
     }
 }
