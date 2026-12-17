@@ -20,6 +20,19 @@ use scs_emission::schedule::{EmissionError, Schedule};
 
 const SCHED: Schedule = Schedule;
 
+/// `PROPTEST_CASES`, when it is a positive `u32`. Otherwise 512.
+fn proptest_config() -> ProptestConfig {
+    let cases = std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|cases| *cases > 0)
+        .unwrap_or(512);
+    ProptestConfig {
+        cases,
+        ..ProptestConfig::default()
+    }
+}
+
 /// Heights that cover the early eras, the tail, and the far tail.
 fn height() -> impl Strategy<Value = u64> {
     prop_oneof![
@@ -69,7 +82,7 @@ fn model_cumulative(height: u64) -> Option<u128> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(proptest_config())]
 
     /// The subsidy matches an independent model, is never below the tail for
     /// a PoW block, and never exceeds the first-era reward.
@@ -276,7 +289,7 @@ fn spec_milestones_agree_with_the_code() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(proptest_config())]
 
     /// `format_coins` parses back to the same value and always has exactly 15
     /// fractional digits.
@@ -380,7 +393,7 @@ fn parse_record(bytes: &[u8]) -> Option<(u64, u128, u128, [u8; 32])> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(proptest_config())]
 
     /// The record is 98 bytes, parses back to the same fields, and the magic
     /// helper accepts it.
@@ -441,7 +454,7 @@ proptest! {
 // ---- ratio_millis_percent ---------------------------------------------------
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(proptest_config())]
 
     /// For amounts up to 10^30 atomic units (a billion times the 18M target)
     /// the ratio equals exact half-up integer division, never exceeds

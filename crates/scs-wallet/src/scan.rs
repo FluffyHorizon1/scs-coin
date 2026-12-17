@@ -84,7 +84,8 @@ fn open_output(
         commitment,
         TESTNET_NETWORK_ID.as_bytes(),
         note::VERSION,
-    );
+    )
+    .ok()?;
     let opening = note::trial_open(key, kem, note, &aad).ok()?;
     if opening_matches(pk, &opening, commitment) {
         Some(opening)
@@ -147,7 +148,7 @@ mod tests {
         let ek = wallet.receive_key(0).encapsulation_key().clone();
         let (kem, shared) = ek.encapsulate();
         let opening = NoteOpening::new(value, &[3; 32], &[4; 32]);
-        let aad = note::note_aad(&kem, commitment, network, version);
+        let aad = note::note_aad(&kem, commitment, network, version).expect("network id");
         let ct = note::seal(&shared, &opening, &aad).expect("seal");
         (kem.as_bytes().to_vec(), ct.as_bytes().to_vec())
     }

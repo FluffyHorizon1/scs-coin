@@ -43,6 +43,12 @@ jobs:
           toolchain: "1.100.1"
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: C++ toolchain for RandomX
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++
+          cmake --version
+          g++ --version
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
@@ -57,13 +63,20 @@ jobs:
         with:
           toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: C++ toolchain for RandomX
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++
+          cmake --version
+          g++ --version
       - run: cargo test --workspace
 
   # QA's property tests (qa/proptest-emission-crypto):
   #   cargo test -p scs-crypto --test properties
   #   cargo test -p scs-emission --test properties
-  # The in-source configs are 512 cases, and 64 for Ed25519. CI caps the
-  # case count so the job stays bounded. There is no cargo-fuzz target.
+  # properties.rs reads PROPTEST_CASES when it is a positive u32. Unset,
+  # each block uses 512 cases. This job sets 64. Fuzz targets stay in
+  # their own workflow.
   properties:
     name: property tests
     runs-on: ubuntu-24.04
@@ -84,12 +97,12 @@ jobs:
           cargo test -p scs-crypto --test properties -- --test-threads=1
           cargo test -p scs-emission --test properties -- --test-threads=1
 
-  # The #49 devnet smoke. In-process, fixed hash, no RandomX cache.
-  # scripts/devnet.sh builds that cache and is the manual smoke, not this job.
+  # The scs-devnet binary. scripts/devnet.sh builds a RandomX light cache,
+  # binds 127.0.0.1:0, submits one header, and removes its temp files.
   devnet-smoke:
     name: devnet smoke
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -98,10 +111,33 @@ jobs:
         with:
           toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Fast devnet end-to-end and adversarial tests
+      - name: C++ toolchain for RandomX
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++
+          cmake --version
+          g++ --version
+      - name: Devnet binary smoke
         env:
           CARGO_BUILD_JOBS: "2"
-        run: cargo test -p scs-node --test devnet_e2e --test devnet_adversarial -- --test-threads=1
+        run: timeout 900 bash scripts/devnet.sh
+
+  bakeoff:
+    name: transfer bake-off
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Transfer AIR tests
+        env:
+          CARGO_BUILD_JOBS: "2"
+        run: cargo test --release --manifest-path research/pq-bakeoff/Cargo.toml -p bakeoff-transfer
 
   deny:
     name: cargo-deny

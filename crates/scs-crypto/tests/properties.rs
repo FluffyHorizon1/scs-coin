@@ -2,8 +2,8 @@
 //!
 //! Covered: `Amount` arithmetic and display, limb split/recombine, the
 //! `u128` and limb balance equations, domain-separated hashing, and Ed25519
-//! key/signature encodings. CLSAG, Bulletproofs+ and the adaptor signature
-//! are placeholders and are deliberately not covered here.
+//! key/signature encodings. The adaptor-signature helpers stay out of this
+//! file. CLSAG and Bulletproofs+ are not part of this crate.
 
 use proptest::prelude::*;
 use scs_crypto::{
@@ -30,8 +30,21 @@ fn amounts(max_len: usize) -> impl Strategy<Value = Vec<Amount>> {
     proptest::collection::vec(amount(), 0..=max_len)
 }
 
+/// `PROPTEST_CASES`, when it is a positive `u32`. Otherwise 512.
+fn proptest_config() -> ProptestConfig {
+    let cases = std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|cases| *cases > 0)
+        .unwrap_or(512);
+    ProptestConfig {
+        cases,
+        ..ProptestConfig::default()
+    }
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(proptest_config())]
 
     #[test]
     fn amount_checked_ops_match_u128(a in any::<u128>(), b in any::<u128>(), k in any::<u128>()) {
@@ -177,8 +190,7 @@ proptest! {
 }
 
 proptest! {
-    // Ed25519 operations are slower than integer maths: fewer cases.
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(proptest_config())]
 
     /// Sign and verify round-trip, and verification fails for a different
     /// message, a different key, and a signature with any flipped bit.
