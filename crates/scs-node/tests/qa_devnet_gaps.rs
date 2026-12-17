@@ -26,6 +26,7 @@ use scs_ledger::journal::Tail;
 use scs_ledger::{
     BlockDelta, ChainRollback, LedgerError, LedgerState, LedgerStore, ReorgProof, Root, Spend,
 };
+use scs_node::shielded::rollback_together_with_store;
 use scs_node::timestamp::median_time_past;
 use scs_node::{
     rollback_together, BlockSupply, Chain, ChainError, ChainParams, CoinbaseFeeRule, ContextError,
@@ -86,37 +87,47 @@ fn rollback_both(chain: &mut Chain, ledger: &mut LedgerState<TestHash>, depth: u
     rollback_together(chain, ledger, depth).expect("joint rollback");
 }
 
-/// A \`ChainRollback\` that keeps the \`ReorgProof\` it is handed. #49 916c7c5
-/// derives \`Clone, Copy\` on \`ReorgProof\`, so the capability escapes
-/// \`rollback_together\`. See \`qa_gap_reorg_proof_escapes_rollback_together\`.
+/// A minimal `ChainRollback` for the journal-only tests: it tracks a height
+/// and consumes the `ReorgProof` it is handed. From #49 a951b79 the proof is
+/// not `Clone` or `Copy` and `LedgerStore::undo_tip` is crate-private, so
+/// the only way to move a `LedgerStore` back is
+/// `scs_ledger::rollback_together_with_store` with a chain like this one.
 #[derive(Clone)]
-struct ProofKeeper {
-    depth: u64,
-    kept: std::rc::Rc<std::cell::Cell<Option<ReorgProof>>>,
+struct Tip {
+    limit: u64,
+    height: u64,
 }
 
-impl ChainRollback for ProofKeeper {
-    type Error = ();
+impl ChainRollback for Tip {
+    type Error = &'static str;
     fn reorg_depth(&self) -> u64 {
-        self.depth
+        self.limit
     }
-    fn rollback(&mut self, _depth: u64, proof: &ReorgProof) -> Result<(), ()> {
-        self.kept.set(Some(*proof));
+    fn rollback(&mut self, depth: u64, proof: ReorgProof) -> Result<(), Self::Error> {
+        let _consumed = proof;
+        self.height = self.height.checked_sub(depth).ok_or("past genesis")?;
         Ok(())
     }
 }
 
-fn leaked_proof() -> ReorgProof {
-    let kept = std::rc::Rc::new(std::cell::Cell::new(None));
-    let mut keeper = ProofKeeper {
-        depth: 1,
-        kept: kept.clone(),
-    };
-    let mut scratch = LedgerState::new(TestHash, params(2, 1, None)).unwrap();
-    scratch.apply(empty(0)).unwrap();
-    scratch.apply(empty(1)).unwrap();
-    scs_ledger::rollback_together(&mut keeper, &mut scratch, 1).expect("joint rollback");
-    kept.get().expect("proof kept")
+/// A `Tip` that matches `store`: same limit, same next height.
+fn tip_for(store: &LedgerStore<TestHash>) -> Tip {
+    Tip {
+        limit: store.state().max_reorg_depth(),
+        height: store.state().next_height(),
+    }
+}
+
+/// Roll `store` back by `depth` through the public joint entry.
+fn store_rollback(store: &mut LedgerStore<TestHash>, depth: u64) -> [u8; 32] {
+    let mut tip = tip_for(store);
+    scs_ledger::rollback_together_with_store(&mut tip, store, depth).expect("joint rollback");
+    assert_eq!(
+        tip.height,
+        store.state().next_height(),
+        "chain and journal split"
+    );
+    store.state().state_digest()
 }
 
 fn unix_now() -> u64 {
@@ -305,8 +316,8 @@ fn qa_default_maturity_sixty_through_the_devnet_harness() {
 /// Invariant for #49 M1: a node's chain and ledger never end at different
 /// heights after a rollback. Either both move by the requested depth or
 /// neither moves. Goes through the public reorg entry only
-/// (\`scs_node::rollback_together\` and \`DevnetState\`); \`Chain::rollback\`
-/// and \`LedgerState::undo_tip\` are crate-private from #49 916c7c5. The depth
+/// (`scs_node::rollback_together` and `DevnetState`); `Chain::rollback`
+/// and `LedgerState::undo_tip` are crate-private from #49 916c7c5. The depth
 /// is PROVISIONAL (B-N6).
 #[test]
 fn qa_chain_and_ledger_cannot_drift_apart_on_rollback() {
@@ -379,25 +390,6 @@ fn qa_chain_and_ledger_cannot_drift_apart_on_rollback() {
     let tip = (state.chain().tip_id(), state.ledger().state_digest());
     assert!(state.rollback(1).is_err());
     assert_eq!((state.chain().tip_id(), state.ledger().state_digest()), tip);
-}
-
-/// Finding on #49 916c7c5 (passes today, records the gap): \`ReorgProof\` is
-/// \`Clone + Copy\`, so a \`ChainRollback\` implementation outside \`scs-ledger\`
-/// can keep the proof it is handed and later call
-/// \`LedgerStore::undo_tip(&proof)\` alone, moving the journal-backed ledger
-/// without any chain. When the derive is dropped this test stops compiling;
-/// replace it with a compile-fail check.
-#[test]
-fn qa_gap_reorg_proof_escapes_rollback_together() {
-    let dir = TempDir::new("qa-proof-escape");
-    let path = dir.file("ledger.journal");
-    let (mut store, _) = LedgerStore::open(&path, TestHash, params(2, 4, None)).expect("open");
-    for h in 0..=2u64 {
-        store.commit_block(empty(h)).unwrap();
-    }
-    let proof = leaked_proof();
-    store.undo_tip(&proof).expect("store moved alone");
-    assert_eq!(store.state().next_height(), 2);
 }
 
 /// Case 3b. A ledger rollback past max_reorg_depth is refused and leaves the
@@ -736,7 +728,7 @@ fn sealed_output(
         &decode_canonical(&rcm_bytes).expect("rcm"),
     )
     .expect("commitment");
-    let aad = note::note_aad(&kem, &commitment, network, version);
+    let aad = note::note_aad(&kem, &commitment, network, version).expect("network id");
     let ciphertext = note::seal(&shared, &opening, &aad).expect("seal");
     (
         Output {
@@ -830,6 +822,148 @@ fn qa_mined_note_is_found_by_scanning_and_transplants_are_skipped() {
 }
 
 // ---------------------------------------------------------------------------
+// Case 10b: the journal-backed joint rollback (#49 a951b79).
+// ---------------------------------------------------------------------------
+
+fn submit_store(chain: &mut Chain, store: &mut LedgerStore<TestHash>, delta: BlockDelta, now: u64) {
+    store.state().check(&delta).expect("check");
+    let built = chain.template(now).expect("template");
+    assert_eq!(built.header().height, delta.height);
+    chain
+        .accept_solved(&built.header_bytes(), &mut ZeroHash, now)
+        .expect("header");
+    store.commit_block(delta).expect("commit after check");
+}
+
+/// `scs_node::shielded::rollback_together_with_store` with the real devnet
+/// `Chain` and an on-disk `LedgerStore`: every refusal leaves the chain tip,
+/// the ledger digest and the journal file exactly as they were (including a
+/// chain refusal after the depth checks passed, which exercises the restore
+/// path), and a successful rollback moves all three and survives a reopen.
+/// Depth limits are PROVISIONAL (B-N6).
+#[test]
+fn qa_store_rollback_with_the_devnet_chain_moves_all_three_or_none() {
+    let dir = TempDir::new("qa-store-joint");
+    let path = dir.file("ledger.journal");
+    let p = params(2, 3, None);
+    let (mut store, _) = LedgerStore::open(&path, TestHash, p).expect("open");
+    let mut chain = Chain::open(ChainParams::devnet_only(GENESIS).with_reorg_depth(3)).unwrap();
+    store.commit_block(empty(0)).unwrap();
+    for h in 1..=4u64 {
+        let delta = BlockDelta {
+            height: h,
+            spends: vec![],
+            commitments: vec![cm(u8::try_from(h).unwrap())],
+            coinbase: vec![],
+        };
+        submit_store(&mut chain, &mut store, delta, GENESIS + 30 * h);
+    }
+    let file_len = |path: &std::path::Path| std::fs::metadata(path).unwrap().len();
+    let snapshot = |chain: &Chain, store: &LedgerStore<TestHash>| {
+        (
+            chain.tip_id(),
+            chain.tip_height(),
+            store.state().state_digest(),
+            store.state().next_height(),
+            file_len(&path),
+        )
+    };
+    let before = snapshot(&chain, &store);
+    assert_eq!((before.1, before.3), (4, 5));
+
+    // Above the shared limit.
+    assert_eq!(
+        rollback_together_with_store(&mut chain, &mut store, 4),
+        Err(DevnetStateError::TooDeep { depth: 4, max: 3 })
+    );
+    assert_eq!(snapshot(&chain, &store), before, "TooDeep moved something");
+
+    // Split limits.
+    let mut short = Chain::open(ChainParams::devnet_only(GENESIS).with_reorg_depth(2)).unwrap();
+    assert_eq!(
+        rollback_together_with_store(&mut short, &mut store, 1),
+        Err(DevnetStateError::SplitLimit {
+            chain: 2,
+            ledger: 3
+        })
+    );
+    assert_eq!(
+        snapshot(&chain, &store),
+        before,
+        "SplitLimit moved something"
+    );
+
+    // The chain refuses after the depth checks pass: a chain with only one
+    // block above genesis against a journal that can undo three. The ledger
+    // and the journal must not move.
+    let mut young = Chain::open(ChainParams::devnet_only(GENESIS).with_reorg_depth(3)).unwrap();
+    let built = young.template(GENESIS + 30).unwrap();
+    young
+        .accept_solved(&built.header_bytes(), &mut ZeroHash, GENESIS + 30)
+        .unwrap();
+    let young_tip = (young.tip_id(), young.tip_height());
+    assert_eq!(
+        rollback_together_with_store(&mut young, &mut store, 2),
+        Err(DevnetStateError::Chain(ChainError::NothingToUndo))
+    );
+    assert_eq!((young.tip_id(), young.tip_height()), young_tip);
+    assert_eq!(
+        snapshot(&chain, &store),
+        before,
+        "chain refusal moved the journal"
+    );
+
+    // Success: all three move by two.
+    rollback_together_with_store(&mut chain, &mut store, 2).expect("joint rollback");
+    assert_eq!(chain.tip_height(), 2);
+    assert_eq!(store.state().next_height(), 3);
+    assert_eq!(store.state().commitment_count(), 2);
+    assert!(file_len(&path) > before.4, "the undo is journalled");
+    let digest = store.state().state_digest();
+    drop(store);
+    let (store, report) = LedgerStore::open(&path, TestHash, p).expect("reopen");
+    assert_eq!(report.undos, 2);
+    assert_eq!(report.tail, Tail::Clean);
+    assert_eq!(store.state().state_digest(), digest);
+    assert_eq!(store.state().next_height(), chain.tip_height() + 1);
+}
+
+/// Finding on #49 a951b79 (passes today, records the gap, L3):
+/// `rollback_together_with_store` is atomic against an error, not against a
+/// crash. A depth-2 rollback writes and syncs two separate undo records, so
+/// a crash between them leaves a journal that reopens one block back: neither
+/// the pre-reorg state nor the post-reorg state. A single multi-block undo
+/// record, or a begin/commit pair that replay honours, would close this.
+#[test]
+fn qa_gap_store_rollback_is_not_crash_atomic() {
+    let dir = TempDir::new("qa-store-crash");
+    let path = dir.file("ledger.journal");
+    let p = params(2, 4, None);
+    let (mut store, _) = LedgerStore::open(&path, TestHash, p).expect("open");
+    for h in 0..=4u64 {
+        store.commit_block(empty(h)).unwrap();
+    }
+    let len0 = std::fs::metadata(&path).unwrap().len();
+    let next0 = store.state().next_height();
+    store_rollback(&mut store, 2);
+    drop(store);
+    let bytes = std::fs::read(&path).unwrap();
+    let len2 = bytes.len() as u64;
+    assert_eq!((len2 - len0) % 2, 0, "two equal undo records");
+    let mid = len0 + (len2 - len0) / 2;
+
+    let cut_path = dir.file("cut.journal");
+    std::fs::write(&cut_path, &bytes[..usize::try_from(mid).unwrap()]).unwrap();
+    let (store, report) = LedgerStore::open(&cut_path, TestHash, p).expect("reopen");
+    assert_eq!(report.tail, Tail::Clean, "the cut is on a record boundary");
+    assert_eq!(report.undos, 1);
+    let next = store.state().next_height();
+    assert_ne!(next, next0, "not the pre-reorg state");
+    assert_ne!(next, next0 - 2, "not the post-reorg state");
+    assert_eq!(next, next0 - 1, "a half-applied reorg");
+}
+
+// ---------------------------------------------------------------------------
 // Case 10: crash in the middle of a reorg.
 // ---------------------------------------------------------------------------
 
@@ -841,7 +975,7 @@ enum Op {
 
 fn run_op(store: &mut LedgerStore<TestHash>, op: &Op) -> [u8; 32] {
     match op {
-        Op::Undo => store.undo_tip(&leaked_proof()).expect("undo"),
+        Op::Undo => store_rollback(store, 1),
         Op::Commit(delta) => store.commit_block(delta.clone()).expect("commit"),
     }
 }
@@ -853,10 +987,9 @@ fn run_op(store: &mut LedgerStore<TestHash>, op: &Op) -> [u8; 32] {
 /// from there reaches the same final state as the uninterrupted run.
 ///
 /// The devnet chain itself is in memory and rebuilt from genesis on restart,
-/// so only the ledger half can be checked here (#49 M1). From #49 916c7c5
-/// \`LedgerStore::undo_tip\` needs a \`ReorgProof\` and there is no public
-/// joint reorg over a \`LedgerStore\`; this test borrows \`leaked_proof\`
-/// (see \`qa_gap_reorg_proof_escapes_rollback_together\`).
+/// so only the ledger half can be checked here (#49 M1). Each undo goes
+/// through `scs_ledger::rollback_together_with_store` (#49 a951b79) with a
+/// depth of 1, so every record boundary is a joint checkpoint.
 #[test]
 fn qa_crash_mid_reorg_recovers_to_a_consistent_checkpoint() {
     let dir = TempDir::new("qa-midreorg");
