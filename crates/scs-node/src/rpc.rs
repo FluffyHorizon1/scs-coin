@@ -70,6 +70,7 @@ impl HeaderHasher for RandomXHeaderHasher {
 }
 
 /// A running devnet RPC thread.
+#[derive(Debug)]
 pub struct DevnetServer {
     addr: SocketAddr,
     shutdown: Arc<AtomicBool>,

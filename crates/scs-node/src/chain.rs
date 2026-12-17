@@ -20,7 +20,7 @@ use scs_miner::job::{Job, TargetRule};
 
 use crate::context::{BlockTime, ChainContext, ContextError};
 use crate::header::{
-    block_id, tx_root, BlockHeader, HeaderError, DEVNET_HEADER_VERSION, HEADER_LEN, NONCE_OFFSET,
+    block_id, tx_root, BlockHeader, HeaderError, DEVNET_HEADER_VERSION, NONCE_OFFSET,
 };
 use crate::supply::{SupplyError, SupplyLedger};
 use crate::tx::{CoinbaseOutput, CoinbaseTx, Extra, TxError};
@@ -132,7 +132,10 @@ impl BlockTemplate {
     }
 }
 
+#[derive(Debug)]
 struct StoredBlock {
+    /// Kept so a later rollback can restore the header. Nothing reads it yet.
+    #[allow(dead_code)]
     header: BlockHeader,
     id: [u8; 32],
 }
@@ -433,6 +436,7 @@ impl From<TxError> for ChainError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::header::HEADER_LEN;
     use scs_emission::network::TESTNET_TRIVIAL_TARGET_HEX;
     use scs_emission::params::PREMINE;
     use scs_miner::job::{target_with_bits, Job};
