@@ -17,7 +17,10 @@ use scs_ledger::{
     BlockDelta, LedgerError, LedgerState, LedgerStore, Nullifier, Root, Spend, StoreError,
     TreeHasher, PROVISIONAL_COINBASE_MATURITY_BLOCKS,
 };
-use scs_node::{BlockSupply, Chain, ChainParams, CoinbaseFeeRule, HeaderHasher, SupplyLedger};
+use scs_node::{
+    rollback_together, BlockSupply, Chain, ChainParams, CoinbaseFeeRule, DevnetStateError,
+    HeaderHasher, SupplyLedger,
+};
 
 use common::{cm, nf, params, TempDir, TestHash};
 
@@ -478,19 +481,39 @@ fn a_competing_chain_restores_nullifiers_and_the_coinbase_queue() {
     let old_tip = chain.tip_id();
     let old_root = ledger.root();
 
+    let before_refuse = (
+        chain.tip_id(),
+        chain.tip_height(),
+        chain.issued(),
+        ledger.state_digest(),
+        ledger.next_height(),
+    );
     assert_eq!(
-        chain.rollback(REORG + 1),
-        Err(scs_node::ChainError::ReorgTooDeep {
+        rollback_together(&mut chain, &mut ledger, REORG + 1),
+        Err(DevnetStateError::TooDeep {
             depth: REORG + 1,
             max: REORG,
         })
     );
+    assert_eq!(
+        (
+            chain.tip_id(),
+            chain.tip_height(),
+            chain.issued(),
+            ledger.state_digest(),
+            ledger.next_height(),
+        ),
+        before_refuse,
+        "a refused rollback leaves the chain and the ledger together"
+    );
     assert_eq!(chain.tip_id(), old_tip);
 
-    chain.rollback(REORG).expect("back to the fork");
-    for _ in 0..REORG {
-        ledger.undo_tip().expect("ledger follows the chain");
-    }
+    rollback_together(&mut chain, &mut ledger, REORG).expect("back to the fork");
+    assert_eq!(
+        ledger.next_height(),
+        chain.tip_height() + 1,
+        "chain and ledger stay in lockstep"
+    );
     assert_eq!(chain.tip_height(), at_fork.1);
     assert_eq!(chain.tip_id(), at_fork.0);
     assert_eq!(chain.issued(), at_fork.2);
@@ -530,6 +553,55 @@ fn a_competing_chain_restores_nullifiers_and_the_coinbase_queue() {
         "B was on the chain that was dropped"
     );
     assert_eq!(ledger.commitment_count(), 2, "A and C, not B");
+}
+
+/// QA's ignored `qa_chain_and_ledger_cannot_drift_apart_on_rollback` wanted
+/// to call `Chain::rollback` and `LedgerState::undo_tip` with different
+/// limits (chain 4, ledger 2). Those methods are crate-private, so that
+/// split is not in the public API. `rollback_together` refuses it and moves
+/// neither side. **The shared limit is PROVISIONAL, pending B-N6.**
+#[test]
+fn split_reorg_limits_move_neither_half() {
+    let mut chain = chain(4);
+    let mut ledger = ledger(2, 2, None);
+    ledger.apply(empty(0)).expect("genesis");
+    for height in 1..=3u64 {
+        submit(
+            &mut chain,
+            &mut ledger,
+            empty(height),
+            GENESIS + 30 * height,
+        )
+        .expect("block");
+    }
+    assert_eq!(chain.tip_height(), 3);
+    assert_eq!(ledger.next_height(), 4);
+    assert_eq!(ledger.undo_depth(), 2);
+    let before = (
+        chain.tip_id(),
+        chain.tip_height(),
+        chain.issued(),
+        ledger.state_digest(),
+        ledger.next_height(),
+    );
+    assert_eq!(
+        rollback_together(&mut chain, &mut ledger, 3),
+        Err(DevnetStateError::SplitLimit {
+            chain: 4,
+            ledger: 2
+        })
+    );
+    assert_eq!(
+        (
+            chain.tip_id(),
+            chain.tip_height(),
+            chain.issued(),
+            ledger.state_digest(),
+            ledger.next_height(),
+        ),
+        before
+    );
+    assert_eq!(ledger.next_height(), chain.tip_height() + 1);
 }
 
 fn supply_block(rule: CoinbaseFeeRule, height: u64, fees: u128) -> BlockSupply {

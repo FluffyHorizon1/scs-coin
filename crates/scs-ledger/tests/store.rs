@@ -72,28 +72,6 @@ fn rejected_block_is_not_written() {
 }
 
 #[test]
-fn undo_records_replay() {
-    let dir = TempDir::new("undo");
-    let path = dir.file("ledger.journal");
-    let digest = {
-        let (mut s, _) = open(&path);
-        let d = build(&mut s, 5);
-        assert_eq!(s.undo_tip().expect("undo"), d[4]);
-        assert_eq!(s.undo_tip().expect("undo"), d[3]);
-        // The new branch spends a nullifier the undone block 4 had freed.
-        let anchor = s.state().root();
-        s.commit_block(delta(4, &[8], &[555], &[anchor]))
-            .expect("branch");
-        s.state().state_digest()
-    };
-    let (s, report) = open(&path);
-    assert_eq!(report.blocks, 7);
-    assert_eq!(report.undos, 2);
-    assert_eq!(s.state().state_digest(), digest);
-    assert_eq!(s.state().next_height(), 5);
-}
-
-#[test]
 fn torn_final_record_is_cut_off_and_reported() {
     let dir = TempDir::new("torn");
     let path = dir.file("ledger.journal");

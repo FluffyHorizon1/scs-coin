@@ -13,10 +13,14 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use scs_ledger::{AnchorRule, BlockDelta, LedgerParams, PROVISIONAL_COINBASE_MATURITY_BLOCKS};
 use scs_miner::pow::{Hasher, HasherOptions, Mode, PowError, TESTNET_KEY};
 use scs_node::config::{DevnetConfig, DEFAULT_LISTEN};
 use scs_node::rpc::{DevnetServer, HeaderHasher};
-use scs_node::{Chain, ChainParams, HASH_ORDER};
+use scs_node::{DevnetState, ProvisionalDevnetTree, HASH_ORDER};
+
+/// Prototype circuit depth. **PROVISIONAL, pending Finnian's decision on B-N6.**
+const PROVISIONAL_TREE_DEPTH: u8 = 32;
 
 struct RandomXHeaderHasher {
     inner: Hasher,
@@ -142,11 +146,33 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
         .genesis_timestamp
         .or_else(|| file.as_ref().and_then(DevnetConfig::genesis_timestamp))
         .map_or_else(unix_now, Ok)?;
-    let chain = Chain::open(ChainParams::devnet_only(genesis_timestamp))
+    // Reorg depth 0 matches ChainParams::devnet_only: nothing rolls back until
+    // a depth is named. The same number is the ledger's limit.
+    // **PROVISIONAL, pending Finnian's decision on B-N6.**
+    let mut state = DevnetState::open(
+        genesis_timestamp,
+        ProvisionalDevnetTree,
+        LedgerParams {
+            tree_depth: PROVISIONAL_TREE_DEPTH,
+            anchors: AnchorRule { max_age: None },
+            max_reorg_depth: 0,
+            coinbase_maturity: PROVISIONAL_COINBASE_MATURITY_BLOCKS,
+        },
+        0,
+    )
+    .map_err(|err| RunError::Run(err.to_string()))?;
+    state
+        .apply_genesis(BlockDelta {
+            height: 0,
+            spends: Vec::new(),
+            commitments: Vec::new(),
+            coinbase: Vec::new(),
+        })
         .map_err(|err| RunError::Run(err.to_string()))?;
-    let height = chain.tip_height();
+    let height = state.chain().tip_height();
+    let ledger_next = state.ledger().next_height();
     eprintln!("building the RandomX light-mode cache (256 MiB)");
-    let server = DevnetServer::start(listen, chain, || {
+    let server = DevnetServer::start_with_ledger(listen, state, || {
         RandomXHeaderHasher::open().map_err(|err| err.to_string())
     })
     .map_err(|err| RunError::Run(err.to_string()))?;
@@ -154,6 +180,9 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
     println!("network scs-testnet-1");
     println!("hash_compare {hash_compare} (devnet-only; B-N5 is open)");
     println!("tip height {height}");
+    println!(
+        "ledger next {ledger_next} (tree depth {PROVISIONAL_TREE_DEPTH}, reorg depth 0; B-N6 is open)"
+    );
     println!("GET /template   POST /submit   GET /tip");
     loop {
         thread::park();

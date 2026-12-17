@@ -3,7 +3,42 @@
 mod common;
 
 use common::{cm, delta, nf, params, TestHash};
-use scs_ledger::{AnchorRule, LedgerError, LedgerParams, LedgerState, Root, Spend, TreeHasher};
+use scs_ledger::{
+    rollback_together, AnchorRule, ChainRollback, JointRollback, LedgerError, LedgerParams,
+    LedgerState, ReorgProof, Root, Spend, TreeHasher,
+};
+
+/// One step of [`rollback_together`] with a chain whose limit matches the ledger.
+fn undo_one(ledger: &mut LedgerState<TestHash>) -> Result<[u8; 32], LedgerError> {
+    #[derive(Clone)]
+    struct SameLimit {
+        limit: u64,
+    }
+
+    impl ChainRollback for SameLimit {
+        type Error = &'static str;
+
+        fn reorg_depth(&self) -> u64 {
+            self.limit
+        }
+
+        fn rollback(&mut self, depth: u64, _proof: &ReorgProof) -> Result<(), Self::Error> {
+            if depth > self.limit {
+                return Err("past the chain limit");
+            }
+            Ok(())
+        }
+    }
+
+    let mut chain = SameLimit {
+        limit: ledger.max_reorg_depth(),
+    };
+    match rollback_together(&mut chain, ledger, 1) {
+        Ok(()) => Ok(ledger.state_digest()),
+        Err(JointRollback::Ledger(err)) => Err(err),
+        Err(err) => panic!("joint reorg left the ledger: {err}"),
+    }
+}
 
 fn ledger(max_age: Option<u64>, reorg: u64) -> LedgerState<TestHash> {
     LedgerState::new(TestHash, params(max_age, reorg)).expect("params")
@@ -185,7 +220,7 @@ fn undo_restores_exact_state_and_frees_nullifiers() {
         .collect();
     for h in (1..=5u64).rev() {
         assert!(l.is_spent(&nf(h * 10)));
-        let d = l.undo_tip().expect("undo");
+        let d = undo_one(&mut l).expect("undo");
         assert_eq!(d, digests[(h - 1) as usize]);
         assert!(!l.is_spent(&nf(h * 10)));
         assert_eq!(l.next_height(), h);
@@ -204,9 +239,9 @@ fn undo_is_bounded_by_reorg_depth() {
         l.apply(delta(h, &[h], &[h], &[a0])).expect("apply");
     }
     assert_eq!(l.undo_depth(), 2);
-    l.undo_tip().expect("1");
-    l.undo_tip().expect("2");
-    assert_eq!(l.undo_tip().unwrap_err(), LedgerError::NothingToUndo);
+    undo_one(&mut l).expect("1");
+    undo_one(&mut l).expect("2");
+    assert_eq!(undo_one(&mut l).unwrap_err(), LedgerError::NothingToUndo);
     assert_eq!(l.next_height(), 3);
 }
 
@@ -217,7 +252,7 @@ fn undo_then_reapply_gives_same_digest_and_anchor_index_recovers() {
     let d = delta(1, &[1], &[7, 8], &[a0]);
     let after = l.apply(d.clone()).expect("apply");
     let a1 = l.root();
-    l.undo_tip().expect("undo");
+    undo_one(&mut l).expect("undo");
     // a1 was only the root after block 1, which is gone.
     assert_eq!(
         l.check(&delta(1, &[2], &[], &[a1])).unwrap_err(),
@@ -420,7 +455,7 @@ fn rollback_restores_the_coinbase_queue_and_unspends() {
     l.apply(delta(2, &[], &[], &[])).expect("2");
     let mid = l.state_digest();
     assert_eq!(l.commitment_count(), 0, "still queued before h+3");
-    l.undo_tip().expect("undo a block inside the window");
+    undo_one(&mut l).expect("undo a block inside the window");
     assert_eq!(l.next_height(), 2);
     assert_eq!(l.commitment_count(), 0);
     l.apply(delta(2, &[], &[], &[])).expect("reapply");
@@ -433,17 +468,17 @@ fn rollback_restores_the_coinbase_queue_and_unspends() {
         .expect("spend at h+4");
     assert!(l.is_spent(&nf(4)));
     assert!(l.is_spent(&nf(5)));
-    l.undo_tip().expect("reorg the spend");
+    undo_one(&mut l).expect("reorg the spend");
     assert!(!l.is_spent(&nf(4)));
     assert!(!l.is_spent(&nf(5)));
     assert_eq!(l.commitment_count(), 1);
-    l.undo_tip().expect("reorg the insertion block");
+    undo_one(&mut l).expect("reorg the insertion block");
     assert_eq!(l.commitment_count(), 0);
     assert_eq!(l.state_digest(), mid);
-    l.undo_tip().expect("undo 2");
-    l.undo_tip().expect("undo 1");
+    undo_one(&mut l).expect("undo 2");
+    undo_one(&mut l).expect("undo 1");
     assert_eq!(l.state_digest(), after_create);
-    l.undo_tip().expect("undo the creating block");
+    undo_one(&mut l).expect("undo the creating block");
     assert_eq!(l.next_height(), 0);
     assert_eq!(l.commitment_count(), 0);
     l.apply(scs_ledger::BlockDelta {
@@ -533,7 +568,7 @@ fn randomized_against_a_simple_model() {
         match next() % 5 {
             0 if !model.is_empty() => {
                 let (_, before) = model.pop().expect("non-empty");
-                assert_eq!(l.undo_tip().expect("undo"), before);
+                assert_eq!(undo_one(&mut l).expect("undo"), before);
             }
             1 if !model.is_empty() => {
                 // Replay a spent nullifier: must fail and change nothing.

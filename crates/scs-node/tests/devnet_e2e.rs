@@ -5,9 +5,11 @@
 //! testnet target, so the template's own header meets it. RandomX stays in
 //! `scs-devnet`. This crate does not link it.
 //!
-//! Coinbase maturity here is 2. The default remains
+//! Coinbase maturity in the fast test is 2. A second test uses the default
 //! [`scs_ledger::PROVISIONAL_COINBASE_MATURITY_BLOCKS`] (60). **60 is
-//! PROVISIONAL, pending Finnian's decision.**
+//! PROVISIONAL, pending Finnian's decision.** Rollback of that test uses one
+//! shared depth for the chain and the ledger. **That depth is PROVISIONAL,
+//! pending Finnian's decision on B-N6.**
 
 mod common;
 
@@ -25,7 +27,7 @@ use scs_ledger::{
     PROVISIONAL_COINBASE_MATURITY_BLOCKS,
 };
 use scs_node::rpc::HeaderHasher;
-use scs_node::{Chain, ChainParams, DevnetServer};
+use scs_node::{Chain, ChainParams, DevnetServer, DevnetState, DevnetStateError};
 use scs_wallet::seed::MasterSeed;
 use scs_wallet::WalletKeys;
 use zeroize::Zeroizing;
@@ -114,7 +116,7 @@ fn mined_coinbase_matures_and_the_wallet_scans_the_note() {
     )
     .expect("commitment");
     let aad = note::note_aad(
-        kem.as_bytes(),
+        &kem,
         &commitment,
         TESTNET_NETWORK_ID.as_bytes(),
         note::VERSION,
@@ -225,4 +227,111 @@ fn mined_coinbase_matures_and_the_wallet_scans_the_note() {
     );
     assert!(body_of(&tip).contains("height=2"), "{tip}");
     assert!(body_of(&tip).contains("hash_compare=le-at-most"), "{tip}");
+}
+
+#[test]
+fn default_maturity_sixty_rolls_chain_ledger_and_supply_back_together() {
+    assert_eq!(PROVISIONAL_COINBASE_MATURITY_BLOCKS, 60);
+    let maturity = PROVISIONAL_COINBASE_MATURITY_BLOCKS;
+    let reorg = maturity + 2;
+    let now0 = 1_700_000_000u64;
+    let mut state =
+        DevnetState::open(now0, TestHash, params(maturity, 1, None), reorg).expect("state");
+    assert_eq!(state.reorg_depth(), reorg);
+    assert_eq!(
+        state.chain().reorg_depth(),
+        state.ledger().max_reorg_depth()
+    );
+
+    let nullifier = Nullifier::from_bytes([7u8; 32]);
+    state
+        .apply_genesis(BlockDelta {
+            height: 0,
+            spends: vec![],
+            commitments: vec![],
+            coinbase: vec![cm(1)],
+        })
+        .expect("genesis note");
+    assert_eq!(state.ledger().commitment_count(), 0, "queued at height 0");
+    assert_lockstep(&state);
+
+    for step in 1..maturity {
+        accept_empty(&mut state, now0 + 30 * step);
+    }
+    assert_eq!(state.chain().tip_height(), maturity - 1);
+    assert_eq!(state.ledger().commitment_count(), 1);
+    let anchor = state.ledger().root();
+    let fork_height = state.chain().tip_height();
+    let fork_issued = state.chain().issued();
+    let fork_digest = state.ledger().state_digest();
+
+    accept(
+        &mut state,
+        now0 + 30 * maturity,
+        BlockDelta {
+            height: maturity,
+            spends: vec![Spend { nullifier, anchor }],
+            commitments: vec![],
+            coinbase: vec![],
+        },
+    );
+    assert!(state.ledger().is_spent(&nullifier));
+    assert_ne!(state.chain().issued(), fork_issued);
+
+    state.rollback(1).expect("undo the spend and its coinbase");
+    assert_eq!(state.chain().tip_height(), fork_height);
+    assert_eq!(state.chain().issued(), fork_issued);
+    assert_eq!(state.ledger().state_digest(), fork_digest);
+    assert!(!state.ledger().is_spent(&nullifier));
+    assert_eq!(
+        state.ledger().commitment_count(),
+        1,
+        "the matured coinbase is in the tree and unspent"
+    );
+    assert_lockstep(&state);
+
+    let tip = state.chain().tip_id();
+    let issued = state.chain().issued();
+    let digest = state.ledger().state_digest();
+    assert_eq!(
+        state.rollback(reorg + 1),
+        Err(DevnetStateError::TooDeep {
+            depth: reorg + 1,
+            max: reorg,
+        })
+    );
+    assert_eq!(state.chain().tip_id(), tip);
+    assert_eq!(state.chain().issued(), issued);
+    assert_eq!(state.ledger().state_digest(), digest);
+    assert_lockstep(&state);
+}
+
+fn accept_empty(state: &mut DevnetState<TestHash>, now: u64) {
+    let height = state.chain().tip_height() + 1;
+    accept(
+        state,
+        now,
+        BlockDelta {
+            height,
+            spends: vec![],
+            commitments: vec![],
+            coinbase: vec![],
+        },
+    );
+}
+
+fn accept(state: &mut DevnetState<TestHash>, now: u64, delta: BlockDelta) {
+    let bytes = state
+        .chain()
+        .template(now)
+        .expect("template")
+        .header_bytes();
+    state
+        .accept_solved(&bytes, &mut FixedHasher, now, delta)
+        .expect("accept");
+    assert_lockstep(state);
+}
+
+fn assert_lockstep(state: &DevnetState<TestHash>) {
+    assert_eq!(state.ledger().next_height(), state.chain().tip_height() + 1);
 }

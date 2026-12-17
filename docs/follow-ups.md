@@ -16,7 +16,7 @@ These are local values so one node can run. They are not consensus parameters an
 
 | | Topic | What the devnet does meanwhile |
 | --- | --- | --- |
-| B-N6 | Note-tree hash, tree depth, anchor age, and reorg depth | The devnet chain rolls back only when the caller passes `ChainParams::with_reorg_depth`. `devnet_only` sets no depth, and [`devnet/scs-devnet.toml`](../devnet/scs-devnet.toml) sets none. **PROVISIONAL, pending Finnian's decision on B-N6.** The note-tree hash, tree depth, and anchor age stay parameters of `scs-ledger` and still have no `Default`. |
+| B-N6 | Note-tree hash, tree depth, anchor age, and reorg depth | Header-chain rollback and shielded-ledger rollback share one depth (`rollback_together` / `DevnetState::rollback`). A failure restores both, so they cannot drift. `devnet_only` and [`devnet/scs-devnet.toml`](../devnet/scs-devnet.toml) still set no depth. The `scs-devnet` process uses tree depth 32, the prototype circuit's depth, and a SHA3 stand-in (`ProvisionalDevnetTree`), not the circuit hash. **PROVISIONAL, pending Finnian's decision on B-N6.** Anchor age still has no `Default`. |
 | | Naming | No default added. |
 | | Keystore policy | No default added. The wallet keystore is unchanged. |
 | | Treasury ceremony | No default added. Genesis still uses the existing testnet placeholder treasury record. |
@@ -42,4 +42,4 @@ These are local values so one node can run. They are not consensus parameters an
 
 8. **Where RandomX runs.** `scs-node` does not link RandomX or CMake. It recomputes a header's proof-of-work hash through `HeaderHasher` after the cheap header checks, and it does not take a caller-supplied hash. `scs-miner` depends on `scs-node` and implements that trait with RandomX. `/submit` has a five-second deadline and does not hash after it. The devnet binary is `scs-devnet` in that crate.
 
-9. **Reorg depth.** `Chain::rollback` refuses to move the tip unless `with_reorg_depth` named a limit, and it will not roll back further than that limit or past genesis. The shielded ledger's `max_reorg_depth` is a separate parameter. The devnet tests pass the same number to both. That pairing is not a consensus rule. Coinbase maturity stays the provisional 60 (`PROVISIONAL_COINBASE_MATURITY_BLOCKS`); a test may pass a smaller `LedgerParams::coinbase_maturity`.
+9. **Reorg depth.** The public reorg entry is `rollback_together` / `DevnetState::rollback`. `Chain::rollback` is crate-private: it refuses to move the tip unless `with_reorg_depth` named a limit, and it will not roll back further than that limit or past genesis. That call restores the `SupplyLedger` snapshot stored with the tip. `SupplyLedger` has no undo method. `LedgerState::undo_tip` is crate-private. Two different limits move neither side. That pairing is not a consensus rule. Coinbase maturity stays the provisional 60 (`PROVISIONAL_COINBASE_MATURITY_BLOCKS`); a test may pass a smaller `LedgerParams::coinbase_maturity`.

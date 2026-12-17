@@ -70,10 +70,10 @@ impl SpendMaterial {
         &self.sk
     }
 
-    /// Eight canonical KoalaBear limbs sampled under the SHAKE `nk` label.
+    /// The prototype transfer AIR's nullifier key.
     ///
-    /// This is not the transfer AIR's nullifier key. That key is
-    /// `Poseidon2(sk ‖ TAG_NK ‖ 0^7)` and is not computed here.
+    /// Eight canonical KoalaBear limbs, `Poseidon2(sk ‖ TAG_NK ‖ 0^7)`.
+    /// This is not a second SHAKE sample of the spend seed.
     #[must_use]
     pub fn nk(&self) -> &[u32; LIMBS] {
         &self.nk
@@ -211,9 +211,22 @@ mod tests {
             hex(material.sk_bytes().as_slice()),
             "786d3411cfdead6c0115ea767d7deb373b67fd2f227eab1bb0bae2190bb15d43"
         );
+        let nk = super::super::circuit_hash::nullifier_key(material.sk());
+        assert_eq!(material.nk(), nk.as_ref());
+        // Poseidon2 of this sk. Recompute only if the KoalaBear Poseidon2
+        // constants or TAG_NK change. A bump of p3-koala-bear that moves
+        // both this crate and the AIR together still fails here.
         assert_eq!(
-            material.nk(),
-            super::super::circuit_hash::nullifier_key(material.sk()).as_ref()
+            hex(material.nk_bytes().as_slice()),
+            "b42b5a5876c9ec7bfed5c525c3069d00a237da39f65c370d203fd342096c6f43"
+        );
+        // cm of pk = H(sk ‖ TAG_PK), value 1000, rho limbs 3, rcm limbs 4.
+        let pk = super::super::circuit_hash::owner_key(material.sk());
+        let cm = super::super::circuit_hash::note_commitment(&pk, 1_000, &[3; 8], &[4; 8])
+            .expect("canonical note");
+        assert_eq!(
+            hex(&cm),
+            "b4c5344793fce64bcdd93577c358ef5a03aed76e1c65f16690466a7a64fd680a"
         );
         assert_eq!(
             hex(material.incoming_seed()),
