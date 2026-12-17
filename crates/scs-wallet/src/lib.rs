@@ -49,4 +49,5 @@ pub mod seed;
 pub use error::WalletError;
 pub use keys::{verify_approval, Fingerprint, WalletKeys, COLD_APPROVAL_CONTEXT, SIGHASH_LEN};
 pub use keystore::{KdfParams, Keystore, Passphrase};
+pub use scan::ScanOutput;
 pub use seed::MasterSeed;

@@ -40,7 +40,7 @@ fn hash8(input: &[u32; WIDTH]) -> [u32; DIGEST] {
 }
 
 fn keyed(sk: &[u32; DIGEST], tag: u32) -> [u32; DIGEST] {
-    let mut input = [0u32; WIDTH];
+    let mut input = Zeroizing::new([0u32; WIDTH]);
     input[..DIGEST].copy_from_slice(sk);
     input[DIGEST] = tag;
     hash8(&input)

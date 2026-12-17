@@ -94,5 +94,6 @@ None of these has a default in code beyond what is listed above.
 - AEAD: RustCrypto XChaCha20-Poly1305. A fresh 24-byte nonce. A 16-byte tag.
 - Plaintext version 1, 81 bytes: version, `u128` value, `rho`, `rcm`. The buffer stays in `Zeroizing`.
 - Wire version 1, 122 bytes: version, nonce, ciphertext, tag.
-- Associated data is the ML-KEM ciphertext, the output's note commitment, the network id, and the wire version byte.
-- The wallet recomputes the commitment from the opening and its receive key. A mismatch is skipped. A malformed output is skipped.
+- Associated data is the ML-KEM-768 ciphertext (the ciphertext type fixes the length), the 32-byte note commitment, a `u16le` length, the network id, and the wire version byte.
+- Scanning uses the testnet network id `scs-testnet-1` only. A second devnet id is not scanned.
+- The wallet recomputes the commitment from the opening and its receive key. A mismatch is skipped. A malformed output is skipped. A scan of several outputs returns each hit with that output's index.
