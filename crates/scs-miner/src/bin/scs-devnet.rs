@@ -227,7 +227,7 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
     println!(
         "ledger next {ledger_next} (tree depth {PROVISIONAL_TREE_DEPTH}, reorg depth 0; B-N6 is open)"
     );
-    println!("GET /template   POST /submit   GET /tip   GET /peers");
+    println!("GET /template   POST /submit   GET /tip   GET /peers   GET /status");
     loop {
         thread::park();
     }

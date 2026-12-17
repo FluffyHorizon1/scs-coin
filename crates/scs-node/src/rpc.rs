@@ -6,6 +6,9 @@
 //! - `POST /submit` takes the solved header as hex, or a miner stdout that
 //!   contains `blob = "..."`.
 //! - `GET /tip` reports the tip height and block id.
+//! - `GET /status` reports the headers-first sync phase. Without a sync
+//!   overlay that is `Idle` at genesis and `Synced` after a block.
+//!   `reorg_refused` is the provisional B-N6 flag.
 //!
 //! The listener must be a loopback address. Each request's `Host` header
 //! must name a loopback host as well, so a public DNS name that rebinds to
@@ -61,6 +64,43 @@ pub struct NoPeers;
 impl PeerSource for NoPeers {
     fn peers(&self) -> Vec<PeerLine> {
         Vec::new()
+    }
+}
+
+/// Headers-first sync, as `GET /status` prints it.
+///
+/// `phase` is `Idle`, `HeadersSync`, `BlocksSync`, or `Synced`.
+/// `reorg_refused` is set when a fork was deeper than the provisional reorg
+/// limit (**B-N6**) and the old tip was kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatusLine {
+    /// `SyncPhase::as_str`.
+    pub phase: &'static str,
+    /// Connected tip height.
+    pub height: u64,
+    /// Connected tip block id.
+    pub tip_id: [u8; 32],
+    /// A too-deep fork was refused. **PROVISIONAL B-N6.**
+    pub reorg_refused: bool,
+    /// Cumulative work of the connected tip. **PROVISIONAL B-N18.**
+    pub cumulative_work: [u8; 32],
+}
+
+/// Optional sync overlay for `GET /status`.
+///
+/// `None` means the HTTP thread should describe the chain it is serving.
+pub trait StatusSource: Send + Sync {
+    /// The sync engine's view, when this process is downloading headers.
+    fn overlay(&self) -> Option<StatusLine>;
+}
+
+/// `GET /status` reads the chain the HTTP thread owns.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoStatus;
+
+impl StatusSource for NoStatus {
+    fn overlay(&self) -> Option<StatusLine> {
+        None
     }
 }
 
@@ -216,6 +256,28 @@ impl DevnetServer {
         T: TreeHasher + Clone + Send + 'static,
         P: PeerSource + 'static,
     {
+        Self::start_with_status(addr, state, build, peers, Arc::new(NoStatus))
+    }
+
+    /// [`Self::start_with_ledger_and_peers`] plus `GET /status`.
+    ///
+    /// When `status.overlay()` is `Some`, that line is the body. Otherwise
+    /// the body is this process's chain: `Idle` at genesis and `Synced`
+    /// after a block, with `reorg_refused=0`.
+    pub fn start_with_status<F, H, T, P, S>(
+        addr: SocketAddr,
+        state: DevnetState<T>,
+        build: F,
+        peers: Arc<P>,
+        status: Arc<S>,
+    ) -> std::io::Result<Self>
+    where
+        F: FnOnce() -> Result<H, String> + Send + 'static,
+        H: HeaderHasher + 'static,
+        T: TreeHasher + Clone + Send + 'static,
+        P: PeerSource + 'static,
+        S: StatusSource + 'static,
+    {
         if !addr.ip().is_loopback() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -258,6 +320,7 @@ impl DevnetServer {
                                 &mut hasher,
                                 listen_port,
                                 peers.as_ref(),
+                                status.as_ref(),
                             );
                         }
                         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -298,6 +361,7 @@ fn handle_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
     hasher: &mut H,
     listen_port: u16,
     peers: &dyn PeerSource,
+    status: &dyn StatusSource,
 ) {
     let deadline = Instant::now() + REQUEST_BUDGET;
     let _ = stream.set_write_timeout(Some(REQUEST_BUDGET));
@@ -308,7 +372,7 @@ fn handle_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
             return;
         }
     };
-    let (status, reason, body) = respond_shielded(state, hasher, &request, deadline, peers);
+    let (status, reason, body) = respond_shielded(state, hasher, &request, deadline, peers, status);
     let _ = write_response(&mut stream, status, reason, &body);
 }
 
@@ -318,6 +382,7 @@ fn respond_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
     request: &Request,
     deadline: Instant,
     peers: &dyn PeerSource,
+    status: &dyn StatusSource,
 ) -> (u16, &'static str, String) {
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/template") => match template(state.chain()) {
@@ -343,13 +408,36 @@ fn respond_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
             ),
         ),
         ("GET", "/peers") => (200, "OK", peer_body(peers)),
-        (_, "/template" | "/submit" | "/tip" | "/spend" | "/peers") => (
+        ("GET", "/status") => (200, "OK", status_body(state.chain(), status)),
+        (_, "/template" | "/submit" | "/tip" | "/spend" | "/peers" | "/status") => (
             405,
             "Method Not Allowed",
             "method not allowed\n".to_string(),
         ),
         _ => (404, "Not Found", "not found\n".to_string()),
     }
+}
+
+fn status_body(chain: &Chain, status: &dyn StatusSource) -> String {
+    let line = status.overlay().unwrap_or(StatusLine {
+        phase: if chain.tip_height() == 0 {
+            "Idle"
+        } else {
+            "Synced"
+        },
+        height: chain.tip_height(),
+        tip_id: chain.tip_id(),
+        reorg_refused: false,
+        cumulative_work: [0u8; 32],
+    });
+    format!(
+        "phase={}\nheight={}\nid={}\nreorg_refused={}\nwork={}\n",
+        line.phase,
+        line.height,
+        hex_encode(&line.tip_id),
+        u8::from(line.reorg_refused),
+        hex_encode(&line.cumulative_work),
+    )
 }
 
 fn peer_body(peers: &dyn PeerSource) -> String {
@@ -449,7 +537,8 @@ fn respond<H: HeaderHasher>(
                 hex_encode(&chain.tip_id()),
             ),
         ),
-        (_, "/template" | "/submit" | "/tip" | "/spend") => (
+        ("GET", "/status") => (200, "OK", status_body(chain, &NoStatus)),
+        (_, "/template" | "/submit" | "/tip" | "/spend" | "/status") => (
             405,
             "Method Not Allowed",
             "method not allowed\n".to_string(),

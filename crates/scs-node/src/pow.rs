@@ -26,6 +26,28 @@ pub trait HeaderHasher {
     fn hash_header(&mut self, header: &[u8]) -> Result<[u8; 32], String>;
 }
 
+/// A [`HeaderHasher`] owned behind a trait object.
+///
+/// `scs-p2p` stores the devnet hasher this way. RandomX still lives in
+/// `scs-miner`, which builds the object. This crate does not link it.
+pub struct BoxedHasher {
+    inner: Box<dyn HeaderHasher + Send>,
+}
+
+impl BoxedHasher {
+    /// Wrap `inner`.
+    #[must_use]
+    pub fn new(inner: Box<dyn HeaderHasher + Send>) -> Self {
+        Self { inner }
+    }
+}
+
+impl HeaderHasher for BoxedHasher {
+    fn hash_header(&mut self, header: &[u8]) -> Result<[u8; 32], String> {
+        self.inner.hash_header(header)
+    }
+}
+
 /// Consensus byte order of a proof-of-work hash: little-endian.
 ///
 /// Monero and Bitcoin read a proof-of-work hash this way. The name is the

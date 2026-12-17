@@ -1204,6 +1204,7 @@ dependencies = [
  "bytes",
  "proptest",
  "scs-emission",
+ "scs-ledger",
  "scs-node",
  "socket2 0.5.10",
  "tokio",

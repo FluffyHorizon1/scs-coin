@@ -33,8 +33,10 @@
 //! carry shielded transactions (PQC M2): their nullifiers, commitments, and
 //! anchors are applied with the header, and proofs are not checked.
 //! **That body is PROVISIONAL B-N19.** [`store`] keeps the chain next to the
-//! ledger journal. **That store is PROVISIONAL.** There is no peer-to-peer
-//! network. This crate does not link RandomX.
+//! ledger journal. **That store is PROVISIONAL.** [`sync`] is the header
+//! tree, locator, orphan pool, and reorg planner for headers-first download.
+//! **Fork choice is PROVISIONAL B-N18. The reorg limit is PROVISIONAL B-N6.**
+//! The peer runtime is `scs-p2p`. This crate does not link RandomX or tokio.
 //!
 //! Private testnet and local development only.
 
@@ -53,6 +55,7 @@ pub mod rpc;
 pub mod shielded;
 pub mod store;
 pub mod supply;
+pub mod sync;
 pub mod timestamp;
 pub mod tx;
 pub mod uint256;
@@ -64,6 +67,7 @@ pub use header::{
     BlockHeader, HeaderError, DEVNET_HEADER_VERSION, HEADER_LEN, NONCE_OFFSET, TX_ROOT_V2_DOMAIN,
 };
 pub use rpc::{DevnetServer, HeaderHasher};
+pub use scs_ledger::{Nullifier, TreeHasher};
 pub use shielded::{
     rollback_together, rollback_together_with_store, DevnetState, DevnetStateError,
     ProvisionalDevnetTree,
@@ -73,8 +77,12 @@ pub use store::{ChainStoreError, DevnetDisk};
 pub use asert::{Anchor, Asert, AsertError, AsertParams};
 pub use bind::{classify_ip, devnet_p2p_may_use, AddrClass, DEFAULT_P2P_PORT};
 pub use context::{BlockTime, ChainContext, ContextError};
-pub use pow::{meets_target, HASH_ORDER};
+pub use pow::{meets_target, BoxedHasher, HASH_ORDER};
 pub use supply::{BlockSupply, CoinbaseFeeRule, SupplyError, SupplyLedger};
+pub use sync::{
+    block_work, HeaderAdmit, Ingest, OrphanPool, SyncEngine, SyncError, SyncPhase, HEADER_BATCH,
+    ORPHAN_MAX_BLOCKS, ORPHAN_MAX_BYTES, ORPHAN_MAX_PER_PEER,
+};
 pub use timestamp::TimestampError;
 pub use tx::{CoinbaseOutput, CoinbaseTx, Extra, TxError, TxType};
 pub use uint256::U256;

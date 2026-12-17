@@ -19,6 +19,7 @@ use tokio_util::codec::{Decoder, Encoder};
 use crate::config::{check_addr, P2pConfig, P2pError};
 use crate::frame::{Frame, FrameCodec};
 use crate::msg::{Message, Version, PROTOCOL_VERSION};
+use crate::sync::SyncDrive;
 use crate::transport::{Plaintext, Transport};
 
 const QUEUE_MESSAGES: usize = 256;
@@ -104,6 +105,21 @@ impl Node {
     /// The configuration names a refused address, the port cannot be bound,
     /// or the runtime cannot start.
     pub fn start(config: P2pConfig) -> Result<Self, P2pError> {
+        Self::start_with_drive(config, None)
+    }
+
+    /// [`Self::start`] plus a headers-first sync driver.
+    ///
+    /// `drive` sees each peer's `Version`, each message after the handshake,
+    /// and a poll from the runtime. **PQC M2-2.**
+    ///
+    /// # Errors
+    ///
+    /// The same failures as [`Self::start`].
+    pub fn start_with_drive(
+        config: P2pConfig,
+        drive: Option<Arc<dyn SyncDrive>>,
+    ) -> Result<Self, P2pError> {
         config.check()?;
         let workers = config.workers.max(1);
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -142,9 +158,13 @@ impl Node {
             config: config.clone(),
             nonce,
             transport: Arc::new(Plaintext),
+            drive: drive.clone(),
         };
         runtime.spawn(accept_loop(listener, shared.clone()));
         runtime.spawn(dial_loop(shared.clone()));
+        if drive.is_some() {
+            runtime.spawn(sync_loop(shared.clone()));
+        }
         Ok(Self {
             local,
             table,
@@ -254,6 +274,7 @@ struct Shared {
     config: P2pConfig,
     nonce: u64,
     transport: Arc<Plaintext>,
+    drive: Option<Arc<dyn SyncDrive>>,
 }
 
 fn note(table: &Arc<Mutex<Table>>, address: String, reason: &str) {
@@ -471,6 +492,17 @@ async fn run_peer(
         );
         id
     };
+    if let Some(drive) = &shared.drive {
+        for reply in drive.on_peer_ready(id, their.best_height, their.best_work) {
+            if enqueue(&tx, &queued, &reply).is_err() {
+                note(&shared.table, remote.to_string(), "outbound queue");
+                shared.table.lock().expect("peer table").peers.remove(&id);
+                drive.on_peer_gone(id);
+                release(&mut inbound_held, &mut outbound_held);
+                return;
+            }
+        }
+    }
     let dead = shared.config.ping_interval + shared.config.read_idle;
     let mut since_ping = Instant::now();
     let mut bucket = Bucket::new();
@@ -502,10 +534,27 @@ async fn run_peer(
                             note(&shared.table, remote.to_string(), "rate");
                             break;
                         }
-                        if let Message::Ping(nonce) = message {
-                            if enqueue(&tx, &queued, &Message::Pong(nonce)).is_err() {
-                                note(&shared.table, remote.to_string(), "outbound queue");
-                                break;
+                        match message {
+                            Message::Ping(nonce) => {
+                                if enqueue(&tx, &queued, &Message::Pong(nonce)).is_err() {
+                                    note(&shared.table, remote.to_string(), "outbound queue");
+                                    break;
+                                }
+                            }
+                            other => {
+                                if let Some(drive) = &shared.drive {
+                                    let mut queued_full = false;
+                                    for reply in drive.on_message(id, other) {
+                                        if enqueue(&tx, &queued, &reply).is_err() {
+                                            queued_full = true;
+                                            break;
+                                        }
+                                    }
+                                    if queued_full {
+                                        note(&shared.table, remote.to_string(), "outbound queue");
+                                        break;
+                                    }
+                                }
                             }
                         }
                     }
@@ -531,7 +580,32 @@ async fn run_peer(
         }
     }
     shared.table.lock().expect("peer table").peers.remove(&id);
+    if let Some(drive) = &shared.drive {
+        drive.on_peer_gone(id);
+    }
     release(&mut inbound_held, &mut outbound_held);
+}
+
+async fn sync_loop(shared: Shared) {
+    loop {
+        if *shared.shutdown.borrow() {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+        if *shared.shutdown.borrow() {
+            break;
+        }
+        let Some(drive) = &shared.drive else {
+            break;
+        };
+        let batch = drive.poll(Instant::now());
+        for (id, message) in batch {
+            let table = shared.table.lock().expect("peer table");
+            if let Some(peer) = table.peers.get(&id) {
+                let _ = enqueue(&peer.sender, &peer.queued_bytes, &message);
+            }
+        }
+    }
 }
 
 fn version_reason(their: &Version, shared: &Shared) -> Option<&'static str> {
