@@ -361,4 +361,41 @@ mod migrate {
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         cleanup(&path);
     }
+
+    #[test]
+    fn a_version_1_final_link_flip_is_not_rewritten() {
+        let path = temp_journal("v1-link");
+        let params = test_params();
+        let body = codec::encode_params_v1::<IdHash>(&params);
+        let mut bytes = encode_v1_file(&body, &[(KIND_BLOCK, &v1_block(0, [9; 32]))]);
+        let end = bytes.len() - 1;
+        bytes[end] ^= 0xff;
+        std::fs::write(&path, &bytes).unwrap();
+        let opened = LedgerStore::open(&path, IdHash, params);
+        assert!(matches!(
+            opened,
+            Err(StoreError::Corrupt {
+                reason: "record link",
+                ..
+            })
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!side(&path, ".v1.bak").exists());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn a_version_1_zero_body_is_a_torn_tail() {
+        let path = temp_journal("v1-zero");
+        let params = test_params();
+        let body = codec::encode_params_v1::<IdHash>(&params);
+        let mut bytes = encode_v1_file(&body, &[(KIND_BLOCK, &v1_block(0, [9; 32]))]);
+        let body_len = u32::from_le_bytes(bytes[10..14].try_into().unwrap()) as usize;
+        let record = 14 + body_len + 32;
+        bytes[record + 13..].fill(0);
+        std::fs::write(&path, &bytes).unwrap();
+        let (_store, report) = LedgerStore::open(&path, IdHash, params).expect("torn v1");
+        assert!(matches!(report.tail, crate::journal::Tail::Torn { .. }));
+        cleanup(&path);
+    }
 }
