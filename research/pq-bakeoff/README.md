@@ -146,6 +146,8 @@ The AIR proves:
 
 A 2-in/2-out transfer is about 241 KB, inside ADR 0010's 185–330 KB planning range. The Orchard-style rows and columns add about 10 KB over the earlier placeholder design.
 
+Depth and the tree hash are parameters. [`CircuitConfig::provisional`](transfer-air/src/lib.rs) keeps depth 32 and Poseidon2-over-KoalaBear. **Both are PROVISIONAL, pending Finnian's decision on B-N6.** A shorter depth is for tests. The canonical digest encoding rejects a limb at or above the KoalaBear modulus, so a nullifier alias (`limb + p`) is not a second nullifier. `values_conserve` rejects a sum that overflows or underflows `u128`.
+
 **Still open for Finnian:**
 
 - **Hash review.** Poseidon2 itself, its round counts, and the domain tags.
