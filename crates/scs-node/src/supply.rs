@@ -482,10 +482,15 @@ mod tests {
         ledger.apply(genesis()).expect("genesis");
         let fees = 7 * ATOMIC_PER_COIN;
         let plus_fees = block(1, fees, 0);
-        assert!(ledger.apply(plus_fees).is_err(), "fees must not be in the coinbase");
+        assert!(
+            ledger.apply(plus_fees).is_err(),
+            "fees must not be in the coinbase"
+        );
         let mut subsidy = block(1, 0, 0);
         subsidy.fees = atomic(fees);
-        ledger.apply(subsidy).expect("subsidy alone, fees declared beside it");
+        ledger
+            .apply(subsidy)
+            .expect("subsidy alone, fees declared beside it");
         assert_eq!(
             ledger.issued().get(),
             PREMINE_ATOMIC + R0_ATOMIC,
