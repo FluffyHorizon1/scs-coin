@@ -152,7 +152,7 @@ fn a_peer_that_stops_reading_is_dropped_while_another_still_pings() {
     let genesis = [8u8; 32];
     let mut slow_config = config(genesis);
     slow_config.write_timeout = Duration::from_millis(250);
-    slow_config.ping_interval = Duration::from_secs(30);
+    slow_config.ping_interval = Duration::from_millis(100);
     let left = Node::start(slow_config).unwrap();
     let mut right_config = config(genesis);
     right_config.peers = vec![left.local_addr()];
@@ -256,11 +256,57 @@ fn a_silent_peer_after_handshake_is_dropped() {
 }
 
 #[test]
+fn the_default_ping_is_shorter_than_idle_and_quiet_peers_stay_up() {
+    let defaults = P2pConfig::devnet(0, [9; 32]).expect("config");
+    assert!(defaults.ping_interval < defaults.read_idle);
+    assert!(defaults.check().is_ok());
+    let mut refused = defaults.clone();
+    refused.listen = "127.0.0.1:0".parse().unwrap();
+    refused.ping_interval = refused.read_idle;
+    assert!(matches!(refused.check(), Err(P2pError::PingIdle)));
+
+    let genesis = [9u8; 32];
+    let mut left_cfg = P2pConfig::devnet(0, genesis).expect("config");
+    left_cfg.listen = "127.0.0.1:0".parse().unwrap();
+    left_cfg.read_idle = Duration::from_millis(600);
+    left_cfg.ping_interval = Duration::from_millis(200);
+    left_cfg.workers = 2;
+    let left = Node::start(left_cfg).unwrap();
+    let mut right_cfg = P2pConfig::devnet(1, genesis).expect("config");
+    right_cfg.listen = "127.0.0.1:0".parse().unwrap();
+    right_cfg.peers = vec![left.local_addr()];
+    right_cfg.read_idle = Duration::from_millis(600);
+    right_cfg.ping_interval = Duration::from_millis(200);
+    right_cfg.workers = 2;
+    right_cfg.reconnect_base = Duration::from_millis(50);
+    let right = Node::start(right_cfg).unwrap();
+    assert!(
+        wait_for(|| left.peers().iter().any(|peer| peer.state == "ready")),
+        "left {:?}",
+        left.peers()
+    );
+    thread::sleep(Duration::from_millis(1_500));
+    assert!(
+        left.disconnects()
+            .iter()
+            .all(|row| row.reason != "idle read")
+            && right
+                .disconnects()
+                .iter()
+                .all(|row| row.reason != "idle read"),
+        "left {:?} right {:?}",
+        left.disconnects(),
+        right.disconnects()
+    );
+    assert!(left.peers().iter().any(|peer| peer.state == "ready"));
+}
+
+#[test]
 fn a_block_over_one_mib_is_not_a_rate_disconnect() {
     let genesis = [5u8; 32];
     let mut cfg = config(genesis);
     cfg.read_idle = Duration::from_secs(2);
-    cfg.ping_interval = Duration::from_secs(30);
+    cfg.ping_interval = Duration::from_millis(200);
     let node = Node::start(cfg).unwrap();
     let mut stream = TcpStream::connect(node.local_addr()).unwrap();
     handshake(&mut stream, genesis);
