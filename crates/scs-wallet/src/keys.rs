@@ -56,9 +56,16 @@ impl WalletKeys {
     ///
     /// **PROVISIONAL, pending Finnian's decision on B-N7.** This is the
     /// spend-seed expansion's incoming seed, and it is the only ML-KEM key
-    /// the wallet derives for notes. `index` does not select another key.
+    /// the wallet derives for notes. `index` must be 0. A later rotation
+    /// decision can give other indexes their own keys. Until then a non-zero
+    /// index is a programming error: it is not a second key.
     #[must_use]
-    pub fn receive_key(&self, _index: u32) -> ml_kem::DecapsulationKey {
+    pub fn receive_key(&self, index: u32) -> ml_kem::DecapsulationKey {
+        debug_assert_eq!(
+            index, 0,
+            "only receive index 0 exists until key rotation is decided"
+        );
+        let _ = index;
         self.incoming_key()
     }
 
@@ -227,7 +234,7 @@ mod tests {
         );
         assert_eq!(
             k.receive_key(0).encapsulation_key(),
-            k.receive_key(1).encapsulation_key()
+            k.incoming_key().encapsulation_key()
         );
         assert!(format!("{material:?}").contains("redacted"));
     }
@@ -239,8 +246,8 @@ mod tests {
         assert_ne!(a.fingerprint(), b.fingerprint());
         assert_eq!(
             a.receive_key(0).encapsulation_key(),
-            a.receive_key(1).encapsulation_key(),
-            "the receive key does not have a second derivation"
+            a.incoming_key().encapsulation_key(),
+            "the receive key is the spend-seed incoming key"
         );
         assert_ne!(
             a.approval_key(0).public_key(),
