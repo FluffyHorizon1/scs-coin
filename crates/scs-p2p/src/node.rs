@@ -854,7 +854,7 @@ impl Bucket {
     }
 
     fn allow(&mut self, payload: usize) -> bool {
-        let elapsed = u128::try_from(self.at.elapsed().as_millis()).unwrap_or(u128::MAX);
+        let elapsed = self.at.elapsed().as_millis();
         if elapsed > 0 {
             let elapsed_us = usize::try_from(elapsed).unwrap_or(usize::MAX);
             self.bytes = self
