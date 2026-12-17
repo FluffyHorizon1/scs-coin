@@ -8,8 +8,8 @@
 use core::fmt;
 
 use scs_ledger::{
-    BlockDelta, ChainRollback, JointRollback, LedgerError, LedgerParams, LedgerState, ReorgProof,
-    TreeHasher,
+    BlockDelta, ChainRollback, JointRollback, LedgerError, LedgerParams, LedgerState, LedgerStore,
+    ReorgProof, StoreError, TreeHasher,
 };
 
 /// SHA3 stand-in for the devnet process.
@@ -252,8 +252,8 @@ impl ChainRollback for Chain {
         Chain::reorg_depth(self)
     }
 
-    fn rollback(&mut self, depth: u64, proof: &ReorgProof) -> Result<(), ChainError> {
-        let _capability = proof;
+    fn rollback(&mut self, depth: u64, proof: ReorgProof) -> Result<(), ChainError> {
+        let _consumed = proof;
         Chain::rollback(self, depth)
     }
 }
@@ -279,6 +279,35 @@ pub fn rollback_together<H: TreeHasher + Clone>(
     scs_ledger::rollback_together(chain, ledger, depth).map_err(|err| match err {
         JointRollback::Chain(err) => DevnetStateError::Chain(err),
         JointRollback::Ledger(err) => DevnetStateError::Ledger(err),
+        JointRollback::Store(err) => DevnetStateError::Store(err),
+        JointRollback::TooDeep { depth, max } => DevnetStateError::TooDeep { depth, max },
+        JointRollback::SplitLimit { chain, ledger } => {
+            DevnetStateError::SplitLimit { chain, ledger }
+        }
+    })
+}
+
+/// Roll `chain` and an on-disk [`LedgerStore`] back together.
+///
+/// The store's in-memory ledger and its journal move with the chain, or
+/// none of them move. The reorg proof is minted inside the ledger crate and
+/// is not [`Clone`] or [`Copy`], so a caller cannot copy it out and undo
+/// the journal alone.
+///
+/// # Errors
+///
+/// [`DevnetStateError::SplitLimit`] when the two limits differ.
+/// [`DevnetStateError::TooDeep`] when `depth` is above the shared limit.
+/// [`DevnetStateError::Store`] when the journal cannot record the undo.
+pub fn rollback_together_with_store<H: TreeHasher + Clone>(
+    chain: &mut Chain,
+    store: &mut LedgerStore<H>,
+    depth: u64,
+) -> Result<(), DevnetStateError> {
+    scs_ledger::rollback_together_with_store(chain, store, depth).map_err(|err| match err {
+        JointRollback::Chain(err) => DevnetStateError::Chain(err),
+        JointRollback::Ledger(err) => DevnetStateError::Ledger(err),
+        JointRollback::Store(err) => DevnetStateError::Store(err),
         JointRollback::TooDeep { depth, max } => DevnetStateError::TooDeep { depth, max },
         JointRollback::SplitLimit { chain, ledger } => {
             DevnetStateError::SplitLimit { chain, ledger }
@@ -293,6 +322,9 @@ pub enum DevnetStateError {
     Chain(ChainError),
     /// The shielded ledger refused the block or the rollback.
     Ledger(LedgerError),
+    /// The on-disk journal refused the rollback. The chain and the ledger
+    /// were restored.
+    Store(StoreError),
     /// `depth` is above the one shared limit.
     ///
     /// **PROVISIONAL, pending Finnian's decision on B-N6.**
@@ -316,6 +348,7 @@ impl fmt::Display for DevnetStateError {
         match self {
             Self::Chain(err) => write!(f, "{err}"),
             Self::Ledger(err) => write!(f, "{err}"),
+            Self::Store(err) => write!(f, "{err}"),
             Self::TooDeep { depth, max } => {
                 write!(
                     f,

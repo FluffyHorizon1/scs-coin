@@ -2,20 +2,23 @@
 //!
 //! [`rollback_together`] moves both, or neither. The ledger tip undo stays
 //! crate-private. A chain implements [`ChainRollback`]; its `rollback`
-//! method takes a [`ReorgProof`] that only this module can mint, so another
-//! crate cannot call that method on its own.
+//! method takes a [`ReorgProof`] by value. The proof is not [`Clone`] or
+//! [`Copy`], and only this module can mint one, so another crate cannot
+//! copy it out and undo the journal alone.
 
 use core::fmt;
 
 use crate::state::LedgerState;
+use crate::store::LedgerStore;
 use crate::tree::TreeHasher;
-use crate::LedgerError;
+use crate::{LedgerError, StoreError};
 
 /// Capability for one joint reorg.
 ///
-/// The constructor is crate-private. Another crate can name this type in a
-/// [`ChainRollback`] implementation, and it cannot build a value.
-#[derive(Clone, Copy, Debug)]
+/// The constructor is crate-private. The value is not [`Clone`] or [`Copy`]:
+/// [`ChainRollback::rollback`] consumes it, so an implementation cannot copy
+/// it out and pass it to a journal undo.
+#[derive(Debug)]
 pub struct ReorgProof {
     _private: (),
 }
@@ -23,7 +26,7 @@ pub struct ReorgProof {
 impl ReorgProof {
     pub(crate) fn mint() -> Self {
         let proof = Self { _private: () };
-        let Self { _private: () } = proof;
+        debug_assert!(matches!(&proof, Self { _private: () }));
         proof
     }
 }
@@ -44,7 +47,7 @@ pub trait ChainRollback: Clone {
     /// # Errors
     ///
     /// The chain's own error when `depth` is past its limit or past genesis.
-    fn rollback(&mut self, depth: u64, proof: &ReorgProof) -> Result<(), Self::Error>;
+    fn rollback(&mut self, depth: u64, proof: ReorgProof) -> Result<(), Self::Error>;
 }
 
 /// Why [`rollback_together`] changed nothing.
@@ -54,6 +57,8 @@ pub enum JointRollback<E> {
     Chain(E),
     /// The ledger refused, and both sides were restored.
     Ledger(LedgerError),
+    /// The journal refused after the chain had moved. Both were restored.
+    Store(StoreError),
     /// `depth` is above the one shared limit.
     ///
     /// **PROVISIONAL, pending Finnian's decision on B-N6.**
@@ -77,6 +82,7 @@ impl<E: fmt::Display> fmt::Display for JointRollback<E> {
         match self {
             Self::Chain(err) => write!(f, "{err}"),
             Self::Ledger(err) => write!(f, "{err}"),
+            Self::Store(err) => write!(f, "{err}"),
             Self::TooDeep { depth, max } => {
                 write!(
                     f,
@@ -134,7 +140,7 @@ where
     let saved_chain = chain.clone();
     let saved_ledger = ledger.clone();
     let proof = ReorgProof::mint();
-    if let Err(err) = chain.rollback(depth, &proof) {
+    if let Err(err) = chain.rollback(depth, proof) {
         *chain = saved_chain;
         return Err(JointRollback::Chain(err));
     }
@@ -144,6 +150,61 @@ where
             *ledger = saved_ledger;
             return Err(JointRollback::Ledger(err));
         }
+    }
+    Ok(())
+}
+
+/// Roll `chain` and the on-disk `store` back by `depth` blocks, or change neither.
+///
+/// The store's in-memory ledger and its journal move together with the chain.
+/// A failure restores the chain, the in-memory ledger, and the journal length.
+/// **The shared depth is PROVISIONAL, pending Finnian's decision on B-N6.**
+///
+/// # Errors
+///
+/// The same cases as [`rollback_together`]. A journal error is
+/// [`JointRollback::Store`].
+pub fn rollback_together_with_store<H, C>(
+    chain: &mut C,
+    store: &mut LedgerStore<H>,
+    depth: u64,
+) -> Result<(), JointRollback<C::Error>>
+where
+    H: TreeHasher + Clone,
+    C: ChainRollback,
+{
+    let chain_limit = chain.reorg_depth();
+    let ledger_limit = store.state().max_reorg_depth();
+    if chain_limit != ledger_limit {
+        return Err(JointRollback::SplitLimit {
+            chain: chain_limit,
+            ledger: ledger_limit,
+        });
+    }
+    if depth == 0 {
+        return Ok(());
+    }
+    if depth > chain_limit {
+        return Err(JointRollback::TooDeep {
+            depth,
+            max: chain_limit,
+        });
+    }
+    if depth > store.state().undo_depth() {
+        return Err(JointRollback::Ledger(LedgerError::NothingToUndo));
+    }
+    let saved_chain = chain.clone();
+    let proof = ReorgProof::mint();
+    if let Err(err) = chain.rollback(depth, proof) {
+        *chain = saved_chain;
+        return Err(JointRollback::Chain(err));
+    }
+    if let Err(err) = store.rollback_depth(depth) {
+        *chain = saved_chain;
+        return Err(match err {
+            StoreError::Ledger(err) => JointRollback::Ledger(err),
+            other => JointRollback::Store(other),
+        });
     }
     Ok(())
 }

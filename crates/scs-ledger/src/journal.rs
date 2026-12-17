@@ -302,6 +302,24 @@ impl Journal {
     pub fn byte_len(&self) -> u64 {
         self.len
     }
+
+    /// Cut the file back to a length and link this process recorded earlier.
+    ///
+    /// Used when a multi-block undo cannot finish, so the journal does not
+    /// keep records the memory state no longer matches.
+    pub(crate) fn rewind(&mut self, len: u64, head: [u8; 32]) -> Result<(), StoreError> {
+        if self.poisoned {
+            return Err(StoreError::Poisoned);
+        }
+        let result = self.file.set_len(len).and_then(|()| self.file.sync_data());
+        if let Err(err) = result {
+            self.poisoned = true;
+            return Err(err.into());
+        }
+        self.len = len;
+        self.head = head;
+        Ok(())
+    }
 }
 
 fn tail_len(tail: Tail, file_len: u64) -> u64 {
