@@ -101,6 +101,42 @@ impl U256 {
         bit_len(&self.0)
     }
 
+    /// `self + rhs`, or `None` when the sum does not fit in 256 bits.
+    #[must_use]
+    pub fn checked_add(self, rhs: Self) -> Option<Self> {
+        let mut out = [0u64; LIMBS];
+        let mut carry = 0u64;
+        for (slot, (left, right)) in out.iter_mut().zip(self.0.iter().zip(rhs.0)) {
+            let (sum, overflow) = left.overflowing_add(right);
+            let (sum, overflow_carry) = sum.overflowing_add(carry);
+            *slot = sum;
+            carry = u64::from(overflow) + u64::from(overflow_carry);
+        }
+        if carry == 0 {
+            Some(Self(out))
+        } else {
+            None
+        }
+    }
+
+    /// `self - rhs`, or `None` when `rhs` is greater than `self`.
+    #[must_use]
+    pub fn checked_sub(self, rhs: Self) -> Option<Self> {
+        let mut out = [0u64; LIMBS];
+        let mut borrow = 0u64;
+        for (slot, (left, right)) in out.iter_mut().zip(self.0.iter().zip(rhs.0)) {
+            let (diff, overflow) = left.overflowing_sub(right);
+            let (diff, overflow_borrow) = diff.overflowing_sub(borrow);
+            *slot = diff;
+            borrow = u64::from(overflow) + u64::from(overflow_borrow);
+        }
+        if borrow == 0 {
+            Some(Self(out))
+        } else {
+            None
+        }
+    }
+
     /// `self * 2^shift`, or `None` when a set bit would leave the 256 bits.
     #[must_use]
     pub fn checked_shl(self, shift: u32) -> Option<Self> {
@@ -485,6 +521,25 @@ mod tests {
         assert!((U256::MAX >> 256).is_zero());
         assert!((U256::MAX >> u32::MAX).is_zero());
         assert_eq!(U256::MAX >> 0, U256::MAX);
+    }
+
+    #[test]
+    fn checked_add_and_sub_match_u128_and_refuse_overflow() {
+        assert_eq!(
+            U256::from_u128(40).checked_add(U256::from_u128(2)),
+            Some(U256::from_u128(42))
+        );
+        assert_eq!(
+            U256::from_u128(40).checked_sub(U256::from_u128(2)),
+            Some(U256::from_u128(38))
+        );
+        assert_eq!(U256::MAX.checked_add(U256::ONE), None);
+        assert_eq!(U256::ZERO.checked_sub(U256::ONE), None);
+        let big = U256::from_limbs([0, 0, 0, 1]);
+        assert_eq!(
+            big.checked_sub(U256::ONE),
+            Some(U256::from_limbs([u64::MAX, u64::MAX, u64::MAX, 0]))
+        );
     }
 
     #[test]
