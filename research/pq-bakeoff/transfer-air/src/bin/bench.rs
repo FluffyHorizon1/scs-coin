@@ -13,7 +13,6 @@ use p3_commit::Pcs;
 use p3_fri::FriParameters;
 use p3_uni_stark::{
     GrindingSites, OpeningShape, ProvenSecurity, StarkGenericConfig, StarkSecurityParams, prove,
-    verify,
 };
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
@@ -53,7 +52,7 @@ fn main() {
             size = postcard::to_allocvec(&proof).expect("serialise").len();
             degree_bits = proof.degree_bits;
             let t = Instant::now();
-            verify(&config, &air, &proof, &pv).expect("verify");
+            verify_transfer(&config, &air, &proof, &pv).expect("verify");
             vt.push(t.elapsed());
         }
         let fri: FriParameters<()> = p.fri(());
