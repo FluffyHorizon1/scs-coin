@@ -23,7 +23,9 @@
 //!   [`pow::meets_target`] (`le-at-most`). **PROVISIONAL, pending Finnian's
 //!   decision on B-N5.** There is no big-endian alternative.
 //! - [`rpc`]: a loopback HTTP server that serves a header and takes a solved
-//!   one. RandomX lives in `scs-miner`, which implements [`rpc::HeaderHasher`].
+//!   one. It recomputes the proof-of-work hash through [`rpc::HeaderHasher`]
+//!   after the cheap checks. RandomX lives in `scs-miner`, which implements
+//!   that trait. The server also checks that `Host` is a loopback name.
 //!
 //! Standard and burn transactions are still refused. There is no shielded
 //! transfer, no persistence, and no peer-to-peer network. This crate does

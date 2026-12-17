@@ -17,9 +17,17 @@ use scs_ledger::{
     BlockDelta, LedgerError, LedgerState, LedgerStore, Nullifier, Root, Spend, StoreError,
     TreeHasher, PROVISIONAL_COINBASE_MATURITY_BLOCKS,
 };
-use scs_node::{BlockSupply, Chain, ChainParams, CoinbaseFeeRule, SupplyLedger};
+use scs_node::{BlockSupply, Chain, ChainParams, CoinbaseFeeRule, HeaderHasher, SupplyLedger};
 
 use common::{cm, nf, params, TempDir, TestHash};
+
+struct ZeroHash;
+
+impl HeaderHasher for ZeroHash {
+    fn hash_header(&mut self, _header: &[u8]) -> Result<[u8; 32], String> {
+        Ok([0u8; 32])
+    }
+}
 
 const GENESIS: u64 = 1_700_000_000;
 const MATURITY: u64 = 2;
@@ -66,7 +74,7 @@ fn submit(
     assert_eq!(built.header().height, delta.height);
     let bytes = built.header_bytes();
     chain
-        .accept_solved(&bytes, &[0u8; 32], now)
+        .accept_solved(&bytes, &mut ZeroHash, now)
         .expect("header");
     ledger.apply(delta).expect("apply after a passing check");
     assert_eq!(chain.tip_height(), tip + 1);

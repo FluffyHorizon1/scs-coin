@@ -1,9 +1,11 @@
 //! Whether a proof-of-work hash meets a target.
 //!
-//! RandomX itself is in `scs-miner`. This module does not hash. It reads a
-//! 32-byte hash as a little-endian 256-bit integer, which is the consensus
-//! byte order, and compares it with a target. A hash equal to the target
-//! meets it.
+//! RandomX itself is in `scs-miner`. This module does not hash and does not
+//! link RandomX. [`HeaderHasher`] is the seam: the devnet chain asks the
+//! caller to recompute a header hash, and `scs-miner` implements that with
+//! RandomX. This module reads a 32-byte hash as a little-endian 256-bit
+//! integer, which is the consensus byte order, and compares it with a
+//! target. A hash equal to the target meets it.
 //!
 //! The other reading, big-endian, is not a consensus option. A hash that
 //! meets a target only when read big-endian is rejected.
@@ -13,6 +15,16 @@
 //! rotation is also Finnian's call and is not implemented here.
 
 use crate::uint256::U256;
+
+/// Something that hashes a header.
+///
+/// The devnet binary's implementation uses RandomX. Tests use a fixed hash
+/// so they do not build a RandomX cache. `scs-node` does not link RandomX.
+pub trait HeaderHasher {
+    /// Hash an encoded header. The chain calls this only after the cheap
+    /// header checks have passed.
+    fn hash_header(&mut self, header: &[u8]) -> Result<[u8; 32], String>;
+}
 
 /// Consensus byte order of a proof-of-work hash: little-endian.
 ///
