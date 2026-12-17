@@ -1,7 +1,7 @@
 //! `scs-devnet`: a single-node private-testnet devnet.
 //!
-//! RandomX lives in this crate. `scs-node` compares the hash and does not
-//! link RandomX.
+//! RandomX lives in this crate. `scs-node` asks this process to recompute
+//! the hash after its cheap checks, and does not link RandomX.
 //!
 //! It serves a block template as a job file on a loopback address, checks a
 //! solved header, and appends it. The chain is in memory. There is no

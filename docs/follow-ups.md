@@ -34,10 +34,10 @@ These are local values so one node can run. They are not consensus parameters an
 
 4. **Genesis is not mined.** The process builds it. Its target is `U256::MAX`, the existing testnet trivial target.
 
-5. **Listen address.** `127.0.0.1:18332` when the config omits `listen`. Any address that is not loopback is refused.
+5. **Listen address.** `127.0.0.1:18332` when the config omits `listen`. Any address that is not loopback is refused. Each request's `Host` must be `127.0.0.1`, `localhost`, or `::1`. A port on that header, when present, must be the bound port. A public name is refused, including one that rebinds to loopback.
 
 6. **Genesis timestamp.** The process clock when the config omits `genesis_timestamp`. Two processes started at different times do not share a chain. Nothing is stored yet.
 
 7. **Transaction root.** Domain-separated SHA3-256 over the coinbase leaf (`scs-coin/testnet/devnet-tx-root/v1`). A block carries no other transaction yet.
 
-8. **Where RandomX runs.** `scs-node` does not link RandomX or CMake. `scs-miner` depends on `scs-node` and hashes headers. The devnet binary is `scs-devnet` in that crate.
+8. **Where RandomX runs.** `scs-node` does not link RandomX or CMake. It recomputes a header's proof-of-work hash through `HeaderHasher` after the cheap header checks, and it does not take a caller-supplied hash. `scs-miner` depends on `scs-node` and implements that trait with RandomX. `/submit` has a five-second deadline and does not hash after it. The devnet binary is `scs-devnet` in that crate.

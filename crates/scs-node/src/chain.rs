@@ -3,9 +3,11 @@
 //! The chain checks each solved header with the rules already in this crate:
 //! height and median time past ([`crate::context`]), the ASERT target
 //! ([`crate::asert`]), and the version-1 coinbase amount ([`crate::supply`],
-//! [`crate::tx`]). Proof of work is [`crate::meets_target`] on a hash the
-//! caller computed. This module does not hash. The compare is little-endian
-//! and **PROVISIONAL, pending Finnian's decision on B-N5.**
+//! [`crate::tx`]). Proof of work is [`crate::meets_target`] on a hash this
+//! chain recomputes through [`crate::pow::HeaderHasher`] after the cheap
+//! checks. It does not trust a hash supplied beside the header, and it does
+//! not link RandomX. The compare is little-endian and **PROVISIONAL,
+//! pending Finnian's decision on B-N5.**
 //!
 //! Nothing here is stored. A restart builds a new genesis. Rollback is a
 //! later change; B-N6 (reorg depth) is open.
@@ -20,8 +22,8 @@ use scs_emission::{Atomic, EmissionError, Schedule};
 
 use crate::context::{BlockTime, ChainContext, ContextError};
 use crate::header::{block_id, tx_root, BlockHeader, HeaderError, DEVNET_HEADER_VERSION};
-use crate::pow::meets_target;
-use crate::supply::{SupplyError, SupplyLedger};
+use crate::pow::{meets_target, HeaderHasher};
+use crate::supply::{BlockSupply, SupplyError, SupplyLedger};
 use crate::tx::{CoinbaseOutput, CoinbaseTx, Extra, TxError};
 use crate::uint256::U256;
 
@@ -197,10 +199,11 @@ impl Chain {
         Ok(BlockTemplate { header, coinbase })
     }
 
-    /// Check a solved header and append it.
+    /// Check a solved header, recompute its proof-of-work hash, and append it.
     ///
-    /// `pow_hash` is the RandomX output of `bytes`. This function compares
-    /// it with the target using the chain's rule and does not hash.
+    /// `hasher` recomputes the hash of `bytes`. A hash passed in by the
+    /// caller is not an argument. The hash runs only after the cheap checks.
+    /// RandomX is not linked here; the devnet binary supplies it.
     ///
     /// The checks, in order, all before any state changes:
     ///
@@ -209,17 +212,41 @@ impl Chain {
     /// 3. the target field is the target this chain requires;
     /// 4. the transaction root is the devnet coinbase for that height;
     /// 5. height and timestamp pass the context rules at `now`;
-    /// 6. `pow_hash` meets the target under [`crate::meets_target`];
-    /// 7. the coinbase amount passes the supply ledger.
+    /// 6. the coinbase amount passes the supply ledger;
+    /// 7. `hasher` recomputes the hash of `bytes`;
+    /// 8. that hash meets the target under [`crate::meets_target`].
     ///
     /// A failure leaves the chain as it was. The returned id is the block id,
-    /// which is not `pow_hash`.
-    pub fn accept_solved(
+    /// which is not the proof-of-work hash.
+    pub fn accept_solved<H: HeaderHasher>(
         &mut self,
         bytes: &[u8],
-        pow_hash: &[u8; 32],
+        hasher: &mut H,
         now: u64,
     ) -> Result<[u8; 32], ChainError> {
+        let (header, totals) = self.screen(bytes, now)?;
+        let pow_hash = hasher.hash_header(bytes).map_err(ChainError::Hash)?;
+        if !meets_target(&pow_hash, U256::from_be_bytes(header.target)) {
+            return Err(ChainError::PowMiss);
+        }
+
+        let block = BlockTime {
+            height: header.height,
+            timestamp: header.timestamp,
+        };
+        let mut context = self.context.clone();
+        let mut supply = self.supply.clone();
+        context.accept(block, now)?;
+        supply.apply(totals)?;
+        let id = block_id(bytes);
+        self.context = context;
+        self.supply = supply;
+        self.blocks.push(StoredBlock { header, id });
+        Ok(id)
+    }
+
+    /// Cheap checks. Does not hash.
+    fn screen(&self, bytes: &[u8], now: u64) -> Result<(BlockHeader, BlockSupply), ChainError> {
         let header = BlockHeader::decode(bytes)?;
         if header.encode().as_slice() != bytes {
             return Err(ChainError::NonCanonical);
@@ -242,20 +269,8 @@ impl Chain {
             timestamp: header.timestamp,
         };
         self.context.check_next(block, now)?;
-        if !meets_target(pow_hash, U256::from_be_bytes(header.target)) {
-            return Err(ChainError::PowMiss);
-        }
         let totals = coinbase.block_supply(header.height, Atomic::ZERO, Atomic::ZERO)?;
-
-        let mut context = self.context.clone();
-        let mut supply = self.supply.clone();
-        context.accept(block, now)?;
-        supply.apply(totals)?;
-        let id = block_id(bytes);
-        self.context = context;
-        self.supply = supply;
-        self.blocks.push(StoredBlock { header, id });
-        Ok(id)
+        Ok((header, totals))
     }
 }
 
@@ -338,6 +353,8 @@ pub enum ChainError {
     TxRootMismatch,
     /// The proof-of-work hash does not meet the target.
     PowMiss,
+    /// The header hasher failed. The chain was not changed.
+    Hash(String),
     /// A timestamp could not be represented.
     TimestampOverflow,
 }
@@ -360,6 +377,7 @@ impl fmt::Display for ChainError {
                 f.write_str("header transaction root is not this chain's coinbase")
             }
             Self::PowMiss => f.write_str("proof-of-work hash does not meet the target"),
+            Self::Hash(err) => write!(f, "header hash failed: {err}"),
             Self::TimestampOverflow => f.write_str("timestamp overflow"),
         }
     }
@@ -395,9 +413,26 @@ impl From<TxError> for ChainError {
 mod tests {
     use super::*;
     use crate::header::{HEADER_LEN, NONCE_OFFSET};
-    use crate::pow::meets_target;
+    use crate::pow::{meets_target, HeaderHasher};
     use scs_emission::network::TESTNET_TRIVIAL_TARGET_HEX;
     use scs_emission::params::PREMINE;
+
+    struct FixedHash([u8; 32]);
+
+    impl HeaderHasher for FixedHash {
+        fn hash_header(&mut self, _header: &[u8]) -> Result<[u8; 32], String> {
+            Ok(self.0)
+        }
+    }
+
+    /// Panics if the chain hashes before a cheap check has failed.
+    struct ForbidHash;
+
+    impl HeaderHasher for ForbidHash {
+        fn hash_header(&mut self, _header: &[u8]) -> Result<[u8; 32], String> {
+            panic!("hashed a header that failed a cheap check");
+        }
+    }
 
     const GENESIS: u64 = 1_700_000_000;
 
@@ -444,14 +479,16 @@ mod tests {
         let mut low_byte = [0u8; 32];
         low_byte[0] = 1;
         assert!(meets_target(&low_byte, target));
-        assert!(chain.accept_solved(&bytes, &low_byte, now).is_ok());
+        assert!(chain
+            .accept_solved(&bytes, &mut FixedHash(low_byte), now)
+            .is_ok());
 
         let mut other = Chain::open(params).unwrap();
         let mut high_byte = [0u8; 32];
         high_byte[31] = 1;
         assert!(!meets_target(&high_byte, target));
         assert_eq!(
-            other.accept_solved(&bytes, &high_byte, now),
+            other.accept_solved(&bytes, &mut FixedHash(high_byte), now),
             Err(ChainError::PowMiss)
         );
         assert_eq!(other.tip_height(), 0);
@@ -462,11 +499,14 @@ mod tests {
         let mut chain = open();
         let now = GENESIS + 30;
         let bytes = chain.template(now).unwrap().header_bytes();
-        let id = chain.accept_solved(&bytes, &[0xab; 32], now).unwrap();
+        let id = chain
+            .accept_solved(&bytes, &mut FixedHash([0xab; 32]), now)
+            .unwrap();
         assert_eq!(chain.tip_height(), 1);
         assert_eq!(chain.tip_id(), id);
+        // The replay fails the parent check, so the chain does not hash it.
         assert_eq!(
-            chain.accept_solved(&bytes, &[0xab; 32], now),
+            chain.accept_solved(&bytes, &mut ForbidHash, now),
             Err(ChainError::PrevMismatch)
         );
         assert_eq!(chain.tip_height(), 1);
@@ -477,33 +517,32 @@ mod tests {
         let mut chain = open();
         let now = GENESIS + 30;
         let bytes = chain.template(now).unwrap().header_bytes();
-        let hash = [0u8; 32];
 
         let mut prev = bytes.clone();
         prev[10] ^= 0xff;
         assert_eq!(
-            chain.accept_solved(&prev, &hash, now),
+            chain.accept_solved(&prev, &mut ForbidHash, now),
             Err(ChainError::PrevMismatch)
         );
 
         let mut target = bytes.clone();
         target[NONCE_OFFSET - 1] ^= 0xff;
         assert_eq!(
-            chain.accept_solved(&target, &hash, now),
+            chain.accept_solved(&target, &mut ForbidHash, now),
             Err(ChainError::TargetMismatch)
         );
 
         let mut root = bytes.clone();
         root[HEADER_LEN - 1] ^= 0xff;
         assert_eq!(
-            chain.accept_solved(&root, &hash, now),
+            chain.accept_solved(&root, &mut ForbidHash, now),
             Err(ChainError::TxRootMismatch)
         );
 
         let mut version = bytes.clone();
         version[0] = 2;
         assert_eq!(
-            chain.accept_solved(&version, &hash, now),
+            chain.accept_solved(&version, &mut ForbidHash, now),
             Err(ChainError::Version(2))
         );
 
@@ -519,15 +558,33 @@ mod tests {
         header.timestamp = GENESIS;
         let early = header.encode();
         assert!(matches!(
-            chain.accept_solved(&early, &[0u8; 32], now),
+            chain.accept_solved(&early, &mut ForbidHash, now),
             Err(ChainError::Context(_))
         ));
         header.timestamp = now + 7_201;
         let late = header.encode();
         assert!(matches!(
-            chain.accept_solved(&late, &[0u8; 32], now),
+            chain.accept_solved(&late, &mut ForbidHash, now),
             Err(ChainError::Context(_))
         ));
+        assert_eq!(chain.tip_height(), 0);
+    }
+
+    #[test]
+    fn a_hasher_failure_does_not_move_the_tip() {
+        let mut chain = open();
+        let now = GENESIS + 30;
+        let bytes = chain.template(now).unwrap().header_bytes();
+        struct ErrHash;
+        impl HeaderHasher for ErrHash {
+            fn hash_header(&mut self, _header: &[u8]) -> Result<[u8; 32], String> {
+                Err("randomx unavailable".to_string())
+            }
+        }
+        assert_eq!(
+            chain.accept_solved(&bytes, &mut ErrHash, now),
+            Err(ChainError::Hash("randomx unavailable".to_string()))
+        );
         assert_eq!(chain.tip_height(), 0);
     }
 }
