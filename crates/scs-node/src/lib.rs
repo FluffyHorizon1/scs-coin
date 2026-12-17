@@ -42,6 +42,7 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod asert;
+pub mod bind;
 pub mod body;
 pub mod chain;
 pub mod config;
@@ -70,6 +71,7 @@ pub use shielded::{
 pub use store::{ChainStoreError, DevnetDisk};
 
 pub use asert::{Anchor, Asert, AsertError, AsertParams};
+pub use bind::{classify_ip, devnet_p2p_may_use, AddrClass, DEFAULT_P2P_PORT};
 pub use context::{BlockTime, ChainContext, ContextError};
 pub use pow::{meets_target, HASH_ORDER};
 pub use supply::{BlockSupply, CoinbaseFeeRule, SupplyError, SupplyLedger};

@@ -33,6 +33,37 @@ use crate::shielded::DevnetState;
 
 pub use crate::pow::HeaderHasher;
 
+/// One row of `GET /peers`. The RPC copies this list and then writes it,
+/// so the peer runtime is not blocked on the HTTP response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerLine {
+    /// Remote socket, as text.
+    pub address: String,
+    /// `inbound` or `outbound`.
+    pub direction: String,
+    /// `handshake` or `ready`.
+    pub state: String,
+    /// Height advertised by that peer.
+    pub best_height: u64,
+}
+
+/// A snapshot of devnet peers. Implemented by `scs-p2p`. `scs-node` does
+/// not depend on that crate.
+pub trait PeerSource: Send + Sync {
+    /// Current peers. Keep this short. Do not wait on the network.
+    fn peers(&self) -> Vec<PeerLine>;
+}
+
+/// No peers. `GET /peers` is empty.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoPeers;
+
+impl PeerSource for NoPeers {
+    fn peers(&self) -> Vec<PeerLine> {
+        Vec::new()
+    }
+}
+
 const MAX_HEADER: usize = 8_192;
 const MAX_BODY: usize = 4_096;
 
@@ -167,6 +198,24 @@ impl DevnetServer {
         H: HeaderHasher + 'static,
         T: TreeHasher + Clone + Send + 'static,
     {
+        Self::start_with_ledger_and_peers(addr, state, build, Arc::new(NoPeers))
+    }
+
+    /// [`Self::start_with_ledger`] plus a read-only peer list for `GET /peers`.
+    ///
+    /// `peers` is read on the HTTP thread and must not block the peer runtime.
+    pub fn start_with_ledger_and_peers<F, H, T, P>(
+        addr: SocketAddr,
+        state: DevnetState<T>,
+        build: F,
+        peers: Arc<P>,
+    ) -> std::io::Result<Self>
+    where
+        F: FnOnce() -> Result<H, String> + Send + 'static,
+        H: HeaderHasher + 'static,
+        T: TreeHasher + Clone + Send + 'static,
+        P: PeerSource + 'static,
+    {
         if !addr.ip().is_loopback() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -203,7 +252,13 @@ impl DevnetServer {
                 while !flag.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            handle_shielded(stream, &mut state, &mut hasher, listen_port);
+                            handle_shielded(
+                                stream,
+                                &mut state,
+                                &mut hasher,
+                                listen_port,
+                                peers.as_ref(),
+                            );
                         }
                         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(20));
@@ -242,6 +297,7 @@ fn handle_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
     state: &mut DevnetState<T>,
     hasher: &mut H,
     listen_port: u16,
+    peers: &dyn PeerSource,
 ) {
     let deadline = Instant::now() + REQUEST_BUDGET;
     let _ = stream.set_write_timeout(Some(REQUEST_BUDGET));
@@ -252,7 +308,7 @@ fn handle_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
             return;
         }
     };
-    let (status, reason, body) = respond_shielded(state, hasher, &request, deadline);
+    let (status, reason, body) = respond_shielded(state, hasher, &request, deadline, peers);
     let _ = write_response(&mut stream, status, reason, &body);
 }
 
@@ -261,6 +317,7 @@ fn respond_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
     hasher: &mut H,
     request: &Request,
     deadline: Instant,
+    peers: &dyn PeerSource,
 ) -> (u16, &'static str, String) {
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/template") => match template(state.chain()) {
@@ -285,13 +342,26 @@ fn respond_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
                 state.ledger().next_height(),
             ),
         ),
-        (_, "/template" | "/submit" | "/tip" | "/spend") => (
+        ("GET", "/peers") => (200, "OK", peer_body(peers)),
+        (_, "/template" | "/submit" | "/tip" | "/spend" | "/peers") => (
             405,
             "Method Not Allowed",
             "method not allowed\n".to_string(),
         ),
         _ => (404, "Not Found", "not found\n".to_string()),
     }
+}
+
+fn peer_body(peers: &dyn PeerSource) -> String {
+    let rows = peers.peers();
+    let mut body = format!("count={}\n", rows.len());
+    for row in rows {
+        body.push_str(&format!(
+            "peer address={} direction={} state={} height={}\n",
+            row.address, row.direction, row.state, row.best_height
+        ));
+    }
+    body
 }
 
 fn submit_shielded<H: HeaderHasher, T: TreeHasher + Clone>(

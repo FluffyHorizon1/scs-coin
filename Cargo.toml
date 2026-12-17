@@ -6,6 +6,7 @@ members = [
     "crates/scs-ledger",
     "crates/scs-miner",
     "crates/scs-node",
+    "crates/scs-p2p",
     "crates/scs-wallet",
 ]
 

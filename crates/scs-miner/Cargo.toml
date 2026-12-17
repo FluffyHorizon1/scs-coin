@@ -26,5 +26,6 @@ randomx-rs = "=1.6.0"
 scs-emission = { path = "../scs-emission", version = "0.0.0" }
 scs-ledger = { path = "../scs-ledger", version = "0.0.0" }
 scs-node = { path = "../scs-node", version = "0.0.0" }
+scs-p2p = { path = "../scs-p2p", version = "0.0.0" }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 toml = { version = "1.2", default-features = false, features = ["std", "serde", "parse"] }
