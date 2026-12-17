@@ -25,7 +25,8 @@
 //! `tx-format.md` and ADR 0005 say it is the subsidy alone. **Both readings
 //! are PROVISIONAL, pending Finnian's decision.** [`SupplyLedger::new`] uses
 //! the subsidy-plus-fees reading so existing checks keep their meaning.
-//! See `docs/follow-ups.md`.
+//! [`SupplyLedger::resume`] takes the same reading. The note is in
+//! `docs/specs/consensus-parameters.md`.
 
 use core::fmt;
 
@@ -89,25 +90,19 @@ impl SupplyLedger {
     }
 
     /// The ledger of a chain whose tip is `tip_height` and whose burn
-    /// outputs so far add up to `burned`.
+    /// outputs so far add up to `burned`, still enforcing `fee_rule`.
     ///
     /// Issuance up to a height is fixed by the schedule, so only the burned
-    /// total has to be stored between runs.
+    /// total and the coinbase rule have to be stored between runs. The rule
+    /// is not implied by the height. A subsidy-only node that resumed under
+    /// subsidy-plus-fees would accept a different coinbase on the next block.
     ///
     /// Each block can burn only coins that existed before it, so a chain
     /// can have burned at most what was issued up to the block below its
     /// tip, and nothing at genesis. A larger total is refused with
     /// [`SupplyError::BurnedTotalTooLarge`]: no chain that [`Self::apply`]
     /// accepts reaches it.
-    pub fn resume(tip_height: u64, burned: Atomic) -> Result<Self, SupplyError> {
-        Self::resume_with_fee_rule(tip_height, burned, CoinbaseFeeRule::SubsidyPlusFees)
-    }
-
-    /// [`Self::resume`] that keeps the coinbase/fee reading.
-    ///
-    /// A restart must pass the same rule the node was using. Otherwise it
-    /// silently accepts a different coinbase on the next block.
-    pub fn resume_with_fee_rule(
+    pub fn resume(
         tip_height: u64,
         burned: Atomic,
         fee_rule: CoinbaseFeeRule,
@@ -508,13 +503,6 @@ mod tests {
             PREMINE_ATOMIC + R0_ATOMIC,
             "fees are not issuance"
         );
-        let mut resumed =
-            SupplyLedger::resume_with_fee_rule(1, Atomic::ZERO, CoinbaseFeeRule::SubsidyOnly)
-                .expect("resume");
-        assert_eq!(resumed.fee_rule(), CoinbaseFeeRule::SubsidyOnly);
-        assert!(resumed.apply(block(2, fees, 0)).is_err());
-        let plain = SupplyLedger::resume(1, Atomic::ZERO).expect("default resume");
-        assert_eq!(plain.fee_rule(), CoinbaseFeeRule::SubsidyPlusFees);
     }
 
     #[test]
@@ -624,7 +612,9 @@ mod tests {
     #[test]
     fn the_last_height_has_no_successor() {
         let schedule = Schedule::proposed();
-        let mut ledger = SupplyLedger::resume(u64::MAX - 1, Atomic::ZERO).expect("resume");
+        let mut ledger =
+            SupplyLedger::resume(u64::MAX - 1, Atomic::ZERO, CoinbaseFeeRule::SubsidyPlusFees)
+                .expect("resume");
         assert_eq!(ledger.next_height(), Some(u64::MAX));
         ledger.apply(block(u64::MAX, 0, 0)).expect("the last block");
         assert_eq!(ledger.tip_height(), Some(u64::MAX));
@@ -641,7 +631,10 @@ mod tests {
         }
         assert_eq!(ledger, last);
         // The same chain loaded from storage is the same ledger.
-        assert_eq!(SupplyLedger::resume(u64::MAX, Atomic::ZERO), Ok(last));
+        assert_eq!(
+            SupplyLedger::resume(u64::MAX, Atomic::ZERO, CoinbaseFeeRule::SubsidyPlusFees),
+            Ok(last)
+        );
     }
 
     #[test]
@@ -649,7 +642,8 @@ mod tests {
         // Every per-block check passes here. Only the running total is
         // wrong, by one atomic unit either way. The public API cannot reach
         // such a state, so the test builds it.
-        let correct = SupplyLedger::resume(4, Atomic::ZERO).expect("resume");
+        let correct = SupplyLedger::resume(4, Atomic::ZERO, CoinbaseFeeRule::SubsidyPlusFees)
+            .expect("resume");
         for issued in [correct.issued.get() - 1, correct.issued.get() + 1] {
             let mut drifted = SupplyLedger {
                 issued: atomic(issued),
@@ -668,6 +662,52 @@ mod tests {
         }
     }
 
+    fn block_for(rule: CoinbaseFeeRule, height: u64, fees: u128) -> BlockSupply {
+        match rule {
+            CoinbaseFeeRule::SubsidyPlusFees => block(height, fees, 0),
+            CoinbaseFeeRule::SubsidyOnly => {
+                let mut subsidy = block(height, 0, 0);
+                subsidy.fees = atomic(fees);
+                subsidy
+            }
+        }
+    }
+
+    #[test]
+    fn resume_restores_subsidy_only_and_subsidy_plus_fees() {
+        let fees = 11u128;
+        for rule in [
+            CoinbaseFeeRule::SubsidyPlusFees,
+            CoinbaseFeeRule::SubsidyOnly,
+        ] {
+            let mut walked = SupplyLedger::with_fee_rule(rule);
+            walked.apply(genesis()).expect("genesis");
+            walked
+                .apply(block_for(rule, 1, fees))
+                .expect("block 1 under the configured rule");
+            let tip = walked.tip_height().expect("tip");
+            let resumed = SupplyLedger::resume(tip, walked.burned(), rule).expect("resume");
+            assert_eq!(resumed.fee_rule(), rule);
+            assert_eq!(resumed, walked);
+            let mut continued = resumed;
+            continued
+                .apply(block_for(rule, 2, fees))
+                .expect("the same rule still accepts its coinbase");
+
+            let other = match rule {
+                CoinbaseFeeRule::SubsidyPlusFees => CoinbaseFeeRule::SubsidyOnly,
+                CoinbaseFeeRule::SubsidyOnly => CoinbaseFeeRule::SubsidyPlusFees,
+            };
+            let mut switched =
+                SupplyLedger::resume(tip, walked.burned(), other).expect("resume other");
+            assert_eq!(switched.fee_rule(), other);
+            assert!(
+                switched.apply(block_for(rule, 2, fees)).is_err(),
+                "a restart must not spend the other reading's coinbase"
+            );
+        }
+    }
+
     #[test]
     fn resume_matches_a_walk_from_genesis() {
         let mut walked = after_genesis();
@@ -677,10 +717,14 @@ mod tests {
                 .apply(block(height, height.into(), burned))
                 .expect("block");
         }
-        let resumed = SupplyLedger::resume(5_000, atomic(5 * 42)).expect("resume");
+        let resumed = SupplyLedger::resume(5_000, atomic(5 * 42), CoinbaseFeeRule::SubsidyPlusFees)
+            .expect("resume");
         assert_eq!(resumed, walked);
         assert_eq!(resumed.issued().get(), PREMINE_ATOMIC + 5_000 * R0_ATOMIC);
-        assert_eq!(SupplyLedger::resume(0, Atomic::ZERO), Ok(after_genesis()));
+        assert_eq!(
+            SupplyLedger::resume(0, Atomic::ZERO, CoinbaseFeeRule::SubsidyPlusFees),
+            Ok(after_genesis())
+        );
     }
 
     #[test]
@@ -688,7 +732,7 @@ mod tests {
         // Nothing exists before genesis, so a chain of one block has burned
         // nothing.
         assert_eq!(
-            SupplyLedger::resume(0, atomic(1)),
+            SupplyLedger::resume(0, atomic(1), CoinbaseFeeRule::SubsidyPlusFees),
             Err(SupplyError::BurnedTotalTooLarge {
                 burned: atomic(1),
                 burnable: Atomic::ZERO,
@@ -697,7 +741,11 @@ mod tests {
         // The bound lets block 1 burn up to the pre-mine, and not its own
         // subsidy.
         assert_eq!(
-            SupplyLedger::resume(1, atomic(PREMINE_ATOMIC + 1)),
+            SupplyLedger::resume(
+                1,
+                atomic(PREMINE_ATOMIC + 1),
+                CoinbaseFeeRule::SubsidyPlusFees
+            ),
             Err(SupplyError::BurnedTotalTooLarge {
                 burned: atomic(PREMINE_ATOMIC + 1),
                 burnable: PREMINE,
@@ -707,14 +755,20 @@ mod tests {
         walked
             .apply(block(1, 0, PREMINE_ATOMIC))
             .expect("burn the pre-mine");
-        let resumed = SupplyLedger::resume(1, PREMINE).expect("the largest burned total");
+        let resumed = SupplyLedger::resume(1, PREMINE, CoinbaseFeeRule::SubsidyPlusFees)
+            .expect("the largest burned total");
         assert_eq!(resumed, walked);
         assert_eq!(resumed.supply().get(), R0_ATOMIC);
     }
 
     #[test]
     fn the_first_halving_is_followed() {
-        let mut ledger = SupplyLedger::resume(HALVING_INTERVAL - 1, Atomic::ZERO).expect("resume");
+        let mut ledger = SupplyLedger::resume(
+            HALVING_INTERVAL - 1,
+            Atomic::ZERO,
+            CoinbaseFeeRule::SubsidyPlusFees,
+        )
+        .expect("resume");
         let last_of_era = block(HALVING_INTERVAL, 0, 0);
         assert_eq!(last_of_era.coinbase.get(), R0_ATOMIC);
         ledger.apply(last_of_era).expect("last block of era 1");
@@ -741,7 +795,9 @@ mod tests {
 
     #[test]
     fn the_tail_takes_over_at_block_4_134_241() {
-        let mut ledger = SupplyLedger::resume(4_134_239, Atomic::ZERO).expect("resume");
+        let mut ledger =
+            SupplyLedger::resume(4_134_239, Atomic::ZERO, CoinbaseFeeRule::SubsidyPlusFees)
+                .expect("resume");
         let last_halving = block(4_134_240, 0, 0);
         assert_eq!(last_halving.coinbase.get(), R0_ATOMIC >> 5);
         ledger.apply(last_halving).expect("last halving block");
@@ -761,7 +817,9 @@ mod tests {
     #[test]
     fn supply_passes_eighteen_million_without_a_cap() {
         let target = 18_000_000 * ATOMIC_PER_COIN;
-        let mut ledger = SupplyLedger::resume(4_988_405, Atomic::ZERO).expect("resume");
+        let mut ledger =
+            SupplyLedger::resume(4_988_405, Atomic::ZERO, CoinbaseFeeRule::SubsidyPlusFees)
+                .expect("resume");
         ledger.apply(block(4_988_406, 0, 0)).expect("block before");
         assert!(ledger.issued().get() < target);
         ledger

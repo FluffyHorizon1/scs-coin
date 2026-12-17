@@ -12,6 +12,8 @@ Blocks are targeted every **120 seconds**. The halving interval is **689,040 blo
 
 Each block's coinbase equals that height's scheduled issuance plus fees. Block 0's issuance is the public 1,600,000 pre-mine and its PoW subsidy is zero; see [genesis-premine.md](genesis-premine.md). Later blocks pay the halving subsidy or the tail, as `Schedule::proposed` defines.
 
+**PROVISIONAL, pending Finnian's decision.** `tx-format.md` and ADR 0005 say the public coinbase is the subsidy alone, and that how fees reach the miner is open. `SupplyLedger` takes `CoinbaseFeeRule`: `SubsidyPlusFees` (this section) or `SubsidyOnly` (the other reading). `SupplyLedger::resume` is given that same rule, so a restart does not switch readings. Under `SubsidyOnly` the fees are not minted and they are not burned. Where they go is the open question of how fees reach the miner. Neither reading is frozen.
+
 The node recomputes `pre-mine + Σ subsidies` and requires equality with `Schedule::cumulative_issued(height)`. 18,000,000 coins is the curve target. The check does not treat it as a maximum: the tail carries supply past it at height 4,988,407.
 
 The tail is 0.3 coins per block (`TAIL_EMISSION_ATOMIC` = 300,000,000,000,000). Finnian decided that value on 29 Nov 2026 at 22:03 GMT. It is the only tail constant. The schedule does not offer a way to turn it off.
@@ -136,7 +138,7 @@ Trivial difficulty (the easiest target above) is acceptable on the private testn
 - The coinbase amount is public cleartext, so issuance is auditable from the chain.
 - A non-genesis coinbase output pays a one-time stealth key.
 - Spend maturity is **60 blocks** (`network::COINBASE_MATURITY_BLOCKS`), the same window Monero uses.
-- The amount equals `scheduled_issuance(height) + fees`, with fees in atomic units.
+- The amount equals `scheduled_issuance(height) + fees`, with fees in atomic units. **That sum is PROVISIONAL, pending Finnian's decision.** The subsidy-only reading is the other `CoinbaseFeeRule`, described under Emission check.
 
 Genesis is the exception: one public 1,600,000 output and no PoW subsidy. Details are in [genesis-premine.md](genesis-premine.md).
 
