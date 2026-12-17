@@ -1,4 +1,4 @@
-# Merge plan for open pull requests #32–#53
+# Merge plan for open pull requests #32–#60
 
 Private testnet only. Nothing here is a merge, a tag, or a change to repository settings.
 
@@ -10,7 +10,7 @@ Every pull request waits until GitHub Actions is green. As of 2026-12-17 the job
 
 ## Land these on `main` before the devnet stack
 
-#49 (`916c7c5`) already contains merge commits of #41, #42, #45, #46, and #48. Those pull requests are still the review surface for that work. Merge them to `main` on their own pull requests first. Squashing #49 first would bury that review in one commit. Merging #49 first makes those pull requests conflict or show the wrong diff.
+#49 (`28d8f00`) already contains merge commits of #41, #42, #45, #46, and #48. Those pull requests are still the review surface for that work. Merge them to `main` on their own pull requests first. Squashing #49 first would bury that review in one commit. Merging #49 first makes those pull requests conflict or show the wrong diff.
 
 ### Seed and note stack
 
@@ -66,8 +66,8 @@ After #49, and only once each branch has been refreshed onto that head:
 
 | | PR | Base now | Head | What to do |
 | --- | --- | --- | --- | --- |
-| | [#50](https://github.com/FluffyHorizon1/scs-coin/pull/50) | #49 | `qa/devnet-adversarial-and-vectors` | Test-only draft at `e053c8c`. It already contains #49 `a951b79` and rolls back through `rollback_together` and `rollback_together_with_store`. |
-| | [#54](https://github.com/FluffyHorizon1/scs-coin/pull/54) | #49 | `qa/fuzz-pqc-decoders` | Test-only draft at `7c0119a`. It already contains #49 `a951b79`. It adds `fuzz/` (including `fuzz/deny.toml`) and `.github/workflows/fuzz.yml`, which stays out of this pull request's `ci.yml`. |
+| | [#50](https://github.com/FluffyHorizon1/scs-coin/pull/50) | #49 | `qa/devnet-adversarial-and-vectors` | Test-only draft. A head containing #49 `28d8f00`. It rolls back through the public `rollback_together` and `rollback_together_with_store`. |
+| | [#54](https://github.com/FluffyHorizon1/scs-coin/pull/54) | #49 | `qa/fuzz-pqc-decoders` | Test-only draft. A head containing #49 `28d8f00`. It adds `fuzz/` (including `fuzz/deny.toml`) and `.github/workflows/fuzz.yml`, which stays out of this pull request's `ci.yml`. |
 
 #49's branch already merged #41, #42, #45, #46, and #48. After those are on `main`, merge `main` into #49 before merging #49, so the pull request diff is the devnet work.
 
@@ -87,7 +87,7 @@ These are drafts above this pull request. Merge them only after #53, bottom-up, 
 
 ## Do not modify #50 or #54 from this plan
 
-[#50](https://github.com/FluffyHorizon1/scs-coin/pull/50) (`qa/devnet-adversarial-and-vectors`, `e053c8c`) and [#54](https://github.com/FluffyHorizon1/scs-coin/pull/54) (`qa/fuzz-pqc-decoders`, `7c0119a`) are test-only drafts. Both already contain #49 `a951b79`. #50 rolls the chain and the ledger back through the public `rollback_together` and `rollback_together_with_store`. It does not call crate-private rollback methods, and `qa_gap_reorg_proof_escapes_rollback_together` is not on that branch. #54 adds `fuzz/deny.toml` and `.github/workflows/fuzz.yml`, separate from the pull-request `ci.yml` jobs. This plan does not modify those branches.
+[#50](https://github.com/FluffyHorizon1/scs-coin/pull/50) (`qa/devnet-adversarial-and-vectors`) and [#54](https://github.com/FluffyHorizon1/scs-coin/pull/54) (`qa/fuzz-pqc-decoders`) are test-only drafts whose heads contain #49 `28d8f00`. #50 rolls the chain and the ledger back through the public `rollback_together` and `rollback_together_with_store`. It does not call crate-private rollback methods, and `qa_gap_reorg_proof_escapes_rollback_together` is not on that branch. #54 adds `fuzz/deny.toml` and `.github/workflows/fuzz.yml`, separate from the pull-request `ci.yml` jobs. This plan does not modify those branches.
 
 ## What is not redundant
 
