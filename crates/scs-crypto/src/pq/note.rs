@@ -186,6 +186,12 @@ pub fn note_aead_key(shared_secret: &SharedSecret) -> Zeroizing<[u8; 32]> {
 /// slide into the commitment. Then the wire version byte.
 /// **PROVISIONAL, pending Finnian's decision.** A ciphertext sealed under
 /// one of these does not open under another.
+///
+/// # Panics
+///
+/// Panics if `network_id` is longer than 65,535 bytes, because that length
+/// does not fit in the `u16` prefix. The testnet id is `scs-testnet-1`. A
+/// scan never builds an id of that size.
 #[must_use]
 pub fn note_aad(
     kem: &Ciphertext,
