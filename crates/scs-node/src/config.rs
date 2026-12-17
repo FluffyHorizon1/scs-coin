@@ -3,16 +3,17 @@
 //! Private testnet only. There is no mainnet network id and this parser
 //! refuses any other network name.
 //!
-//! The hash-compare rule has no default. B-N5 (how a RandomX output is read
-//! as a number and compared with the target) is open, so a configuration that
-//! omits `hash_compare` does not start. See `docs/follow-ups.md`.
+//! `hash_compare` must be `le-at-most` ([`crate::HASH_ORDER`]). That reading
+//! is **PROVISIONAL, pending Finnian's decision on B-N5.** Omitting it, or
+//! naming any other order, does not start. See `docs/follow-ups.md`.
 
 use core::fmt;
 use std::net::SocketAddr;
 use std::str::FromStr;
 
 use scs_emission::network::TESTNET_NETWORK_ID;
-use scs_miner::job::TargetRule;
+
+use crate::pow::HASH_ORDER;
 
 /// Loopback address used when a config file omits `listen`.
 ///
@@ -23,7 +24,6 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:18332";
 /// A parsed devnet configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DevnetConfig {
-    hash_compare: TargetRule,
     listen: SocketAddr,
     genesis_timestamp: Option<u64>,
 }
@@ -56,9 +56,8 @@ impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingHashCompare => f.write_str(
-                "hash_compare is not set. How a RandomX hash is compared with the target is an \
-                 open decision (B-N5), so there is no default. Set \"le-at-most\" or \
-                 \"be-at-most\". See docs/follow-ups.md",
+                "hash_compare is not set. The provisional little-endian compare is \"le-at-most\" \
+                 (B-N5). There is no default. See docs/follow-ups.md",
             ),
             Self::Missing(field) => write!(f, "{field} is required"),
             Self::Duplicate(field) => write!(f, "{field} is set twice"),
@@ -68,7 +67,7 @@ impl fmt::Display for ConfigError {
                 "network must be {TESTNET_NETWORK_ID:?}; this program has no mainnet"
             ),
             Self::HashCompare => {
-                f.write_str("hash_compare must be \"le-at-most\" or \"be-at-most\"")
+                f.write_str("hash_compare must be \"le-at-most\"; other orders are refused")
             }
             Self::Timestamp => f.write_str("genesis_timestamp must be a non-negative integer"),
             Self::Listen => {
@@ -120,22 +119,23 @@ impl DevnetConfig {
             return Err(ConfigError::Network);
         }
         let hash_compare = hash_compare.ok_or(ConfigError::MissingHashCompare)?;
-        let hash_compare = TargetRule::parse(&hash_compare).ok_or(ConfigError::HashCompare)?;
+        if hash_compare != HASH_ORDER {
+            return Err(ConfigError::HashCompare);
+        }
         let listen = match listen {
             Some(text) => parse_listen(&text)?,
             None => parse_listen(DEFAULT_LISTEN)?,
         };
         Ok(Self {
-            hash_compare,
             listen,
             genesis_timestamp,
         })
     }
 
-    /// The compare rule this devnet was told to use.
+    /// The compare this config acknowledged: [`HASH_ORDER`].
     #[must_use]
-    pub fn hash_compare(&self) -> TargetRule {
-        self.hash_compare
+    pub fn hash_compare(&self) -> &'static str {
+        HASH_ORDER
     }
 
     /// Where the RPC listens. Always a loopback address.
@@ -197,7 +197,7 @@ mod tests {
     fn sample() -> String {
         "\
 network = \"scs-testnet-1\"
-hash_compare = \"be-at-most\"
+hash_compare = \"le-at-most\"
 listen = \"127.0.0.1:9\"
 "
         .to_string()
@@ -206,14 +206,14 @@ listen = \"127.0.0.1:9\"
     #[test]
     fn parses_an_explicit_rule() {
         let cfg = DevnetConfig::parse(&sample()).unwrap();
-        assert_eq!(cfg.hash_compare(), TargetRule::BigEndianAtMost);
+        assert_eq!(cfg.hash_compare(), HASH_ORDER);
         assert_eq!(cfg.listen().to_string(), "127.0.0.1:9");
         assert_eq!(cfg.genesis_timestamp(), None);
     }
 
     #[test]
     fn hash_compare_has_no_default() {
-        let text = sample().replace("hash_compare = \"be-at-most\"\n", "");
+        let text = sample().replace("hash_compare = \"le-at-most\"\n", "");
         assert_eq!(
             DevnetConfig::parse(&text),
             Err(ConfigError::MissingHashCompare)
@@ -228,7 +228,7 @@ listen = \"127.0.0.1:9\"
             Err(ConfigError::Network)
         );
         assert_eq!(
-            DevnetConfig::parse(&base.replace("be-at-most", "lt")),
+            DevnetConfig::parse(&base.replace("le-at-most", "be-at-most")),
             Err(ConfigError::HashCompare)
         );
         assert_eq!(
@@ -260,7 +260,7 @@ hash_compare = \"le-at-most\"
 genesis_timestamp = 1700000000
 ";
         let cfg = DevnetConfig::parse(text).unwrap();
-        assert_eq!(cfg.hash_compare(), TargetRule::LittleEndianAtMost);
+        assert_eq!(cfg.hash_compare(), HASH_ORDER);
         assert_eq!(cfg.genesis_timestamp(), Some(1_700_000_000));
         assert_eq!(cfg.listen().to_string(), DEFAULT_LISTEN);
     }
@@ -276,7 +276,7 @@ genesis_timestamp = 1700000000
         );
         assert!(text.contains("B-N5"));
         let cfg = DevnetConfig::parse(&text).unwrap();
-        assert_eq!(cfg.hash_compare(), TargetRule::LittleEndianAtMost);
+        assert_eq!(cfg.hash_compare(), HASH_ORDER);
         assert!(cfg.listen().ip().is_loopback());
     }
 }

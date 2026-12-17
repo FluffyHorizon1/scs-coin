@@ -1,9 +1,9 @@
-//! The `scs-node` binary's argument handling, without building a RandomX cache.
+//! The `scs-devnet` binary's argument handling, without building a RandomX cache.
 
 use std::process::Command;
 
 fn node() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_scs-node"))
+    Command::new(env!("CARGO_BIN_EXE_scs-devnet"))
 }
 
 #[test]
@@ -29,7 +29,7 @@ fn missing_hash_compare_fails_before_any_hashing() {
 #[test]
 fn a_public_listen_address_is_refused() {
     let output = node()
-        .args(["--hash-compare", "be-at-most", "--listen", "0.0.0.0:18332"])
+        .args(["--hash-compare", "le-at-most", "--listen", "0.0.0.0:18332"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));

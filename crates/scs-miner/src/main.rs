@@ -178,6 +178,14 @@ fn init(
     print_machine(&probe);
     let plan = plan::recommend(&probe, mode, threads, large_pages);
     print_plan("Plan", &plan);
+    if plan.exceeds_memory && !force {
+        let fit = plan.limits.memory.unwrap_or(0);
+        return Err(format!(
+            "{} {} threads do not fit in free memory ({} do). Pass --force to write this \
+             configuration anyway. `scs-miner bench` and `scs-miner mine` still refuse to run it.",
+            plan.threads, plan.mode, fit
+        ));
+    }
     let path = path
         .or_else(config::default_path)
         .ok_or("no home directory is set; pass --config PATH")?;
@@ -448,7 +456,8 @@ fn selftest(fast: bool) -> Result<u8, String> {
     println!("Mining round trip (synthetic job, 2^250 - 1 target, 2 threads, light mode)");
     let checker = Hasher::testnet_light().map_err(|e| e.to_string())?;
     let blob: Vec<u8> = (0u8..76).collect();
-    for rule in [TargetRule::LittleEndianAtMost, TargetRule::BigEndianAtMost] {
+    {
+        let rule = TargetRule::LittleEndianAtMost;
         let name = format!("rule {rule}");
         let job = Job::new(blob.clone(), 39, target_with_bits(250), rule, 0)
             .map_err(|e| e.to_string())?;

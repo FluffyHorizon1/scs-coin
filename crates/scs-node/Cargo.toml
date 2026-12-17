@@ -1,6 +1,6 @@
 [package]
 name = "scs-node"
-description = "SCS Coin node: difficulty, timestamps, supply, coinbase transactions, and a single-node devnet. Testnet only."
+description = "SCS Coin node consensus rules and a devnet chain. Testnet only. RandomX is not linked."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,14 +13,6 @@ workspace = true
 [dependencies]
 scs-crypto = { path = "../scs-crypto", version = "0.0.0" }
 scs-emission = { path = "../scs-emission", version = "0.0.0" }
-# The devnet checks proof of work with the miner's RandomX wrapper (the
-# testnet key and the NULL-VM guard) and writes that crate's job files.
-# The compare rule lives there so a template and a miner share one type.
-scs-miner = { path = "../scs-miner", version = "0.0.0" }
-
-[[bin]]
-name = "scs-node"
-path = "src/main.rs"
 
 [dev-dependencies]
 sha2 = { version = "0.11", default-features = false }

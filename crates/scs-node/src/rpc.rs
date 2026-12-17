@@ -18,8 +18,11 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use scs_emission::network::TESTNET_NETWORK_ID;
+
 use crate::chain::Chain;
-use crate::header::HEADER_LEN;
+use crate::header::{HEADER_LEN, NONCE_OFFSET};
+use crate::pow::HASH_ORDER;
 
 const MAX_HEADER: usize = 8_192;
 const MAX_BODY: usize = 4_096;
@@ -29,44 +32,6 @@ const MAX_BODY: usize = 4_096;
 pub trait HeaderHasher {
     /// Hash an encoded header.
     fn hash_header(&mut self, header: &[u8]) -> Result<[u8; 32], String>;
-}
-
-/// Light-mode RandomX with the private-testnet key.
-///
-/// The key is the public domain separator `scs-testnet-v1`. There is no
-/// mainnet key. Large pages are off.
-pub struct RandomXHeaderHasher {
-    inner: scs_miner::pow::Hasher,
-}
-
-impl RandomXHeaderHasher {
-    /// Build a light-mode hasher.
-    ///
-    /// The JIT is tried first. If the system refuses executable memory, the
-    /// interpreter is used. Both produce the same hashes.
-    pub fn open() -> Result<Self, scs_miner::pow::PowError> {
-        match Self::with_jit(true) {
-            Err(scs_miner::pow::PowError::Vm { .. }) => Self::with_jit(false),
-            other => other,
-        }
-    }
-
-    fn with_jit(jit: bool) -> Result<Self, scs_miner::pow::PowError> {
-        let options = scs_miner::pow::HasherOptions {
-            mode: scs_miner::pow::Mode::Light,
-            large_pages: false,
-            jit,
-        };
-        Ok(Self {
-            inner: scs_miner::pow::Hasher::new(scs_miner::pow::TESTNET_KEY, options)?,
-        })
-    }
-}
-
-impl HeaderHasher for RandomXHeaderHasher {
-    fn hash_header(&mut self, header: &[u8]) -> Result<[u8; 32], String> {
-        self.inner.hash(header).map_err(|err| err.to_string())
-    }
 }
 
 /// A running devnet RPC thread.
@@ -207,10 +172,9 @@ fn respond<H: HeaderHasher>(
             200,
             "OK",
             format!(
-                "height={}\nid={}\nhash_compare={}\n",
+                "height={}\nid={}\nhash_compare={HASH_ORDER}\n",
                 chain.tip_height(),
-                scs_miner::hex::encode(&chain.tip_id()),
-                chain.hash_compare()
+                hex_encode(&chain.tip_id()),
             ),
         ),
         (_, "/template" | "/submit" | "/tip") => (
@@ -230,7 +194,18 @@ fn rejected(err: String) -> (u16, &'static str, String) {
 fn template(chain: &Chain) -> Result<String, String> {
     let now = unix_now()?;
     let built = chain.template(now).map_err(|err| err.to_string())?;
-    built.to_job_toml().map_err(|err| err.to_string())
+    let blob = built.header_bytes();
+    Ok(format!(
+        "version = 1\n\
+         network = \"{TESTNET_NETWORK_ID}\"\n\
+         blob = \"{}\"\n\
+         nonce_offset = {NONCE_OFFSET}\n\
+         target = \"{}\"\n\
+         target_rule = \"{HASH_ORDER}\"\n\
+         start_nonce = 0\n",
+        hex_encode(&blob),
+        hex_encode(&built.header().target),
+    ))
 }
 
 fn submit<H: HeaderHasher>(
@@ -248,7 +223,7 @@ fn submit<H: HeaderHasher>(
             eprintln!("accepted height {height}");
             Ok(format!(
                 "accepted\nheight={height}\nid={}\n",
-                scs_miner::hex::encode(&id)
+                hex_encode(&id)
             ))
         }
         Err(err) => Err(err.to_string()),
@@ -264,7 +239,7 @@ fn parse_submission(body: &str) -> Result<Vec<u8>, String> {
     } else {
         body.trim()
     };
-    let bytes = scs_miner::hex::decode(text).map_err(|err| err.to_string())?;
+    let bytes = hex_decode(text)?;
     if bytes.len() != HEADER_LEN {
         return Err(format!(
             "header is {} bytes; version 1 is {HEADER_LEN}",
@@ -272,6 +247,41 @@ fn parse_submission(body: &str) -> Result<Vec<u8>, String> {
         ));
     }
     Ok(bytes)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+
+fn hex_decode(text: &str) -> Result<Vec<u8>, String> {
+    if !text.len().is_multiple_of(2) {
+        return Err("hex length is odd".to_string());
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let hi = hex_nibble(bytes[i])?;
+        let lo = hex_nibble(bytes[i + 1])?;
+        out.push((hi << 4) | lo);
+        i += 2;
+    }
+    Ok(out)
+}
+
+fn hex_nibble(byte: u8) -> Result<u8, String> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err("hex digit".to_string()),
+    }
 }
 
 fn unix_now() -> Result<u64, String> {
@@ -387,8 +397,15 @@ mod tests {
     use super::*;
     use crate::chain::ChainParams;
     use crate::uint256::U256;
-    use scs_miner::job::{target_with_bits, Job, TargetRule};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn blob_of(body: &str) -> String {
+        body.split("blob = \"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("job blob")
+            .to_string()
+    }
 
     struct FixedHasher([u8; 32]);
 
@@ -422,8 +439,7 @@ mod tests {
 
     #[test]
     fn template_submit_and_tip_round_trip() {
-        let params =
-            ChainParams::devnet_only(TargetRule::BigEndianAtMost, now().saturating_sub(30));
+        let params = ChainParams::devnet_only(now().saturating_sub(30));
         let chain = Chain::open(params).unwrap();
         let server = DevnetServer::start("127.0.0.1:0".parse().unwrap(), chain, || {
             Ok(FixedHasher([0u8; 32]))
@@ -434,9 +450,9 @@ mod tests {
 
         let template = exchange(addr, "GET /template HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         assert!(template.starts_with("HTTP/1.1 200"));
-        let job = Job::from_toml(body_of(&template)).unwrap();
-        assert_eq!(job.rule(), TargetRule::BigEndianAtMost);
-        let hex = scs_miner::hex::encode(job.blob());
+        let body = body_of(&template);
+        assert!(body.contains("target_rule = \"le-at-most\""));
+        let hex = blob_of(body);
         let submit = format!(
             "POST /submit HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{hex}",
             hex.len()
@@ -448,7 +464,7 @@ mod tests {
 
         let tip = exchange(addr, "GET /tip HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         assert!(body_of(&tip).contains("height=1"));
-        assert!(body_of(&tip).contains("hash_compare=be-at-most"));
+        assert!(body_of(&tip).contains("hash_compare=le-at-most"));
 
         let again = exchange(addr, &submit);
         assert!(again.starts_with("HTTP/1.1 400"));
@@ -457,19 +473,17 @@ mod tests {
 
     #[test]
     fn miner_stdout_is_accepted_as_a_submission() {
-        let params =
-            ChainParams::devnet_only(TargetRule::LittleEndianAtMost, now().saturating_sub(30));
+        let params = ChainParams::devnet_only(now().saturating_sub(30));
         let chain = Chain::open(params).unwrap();
         let server = DevnetServer::start("127.0.0.1:0".parse().unwrap(), chain, || {
             Ok(FixedHasher([9u8; 32]))
         })
         .unwrap();
         let template = exchange(server.addr(), "GET /template HTTP/1.1\r\n\r\n");
-        let job = Job::from_toml(body_of(&template)).unwrap();
         let stdout = format!(
             "found = true\nnonce = 0\nhash = \"{}\"\nblob = \"{}\"\n",
             "ab".repeat(32),
-            scs_miner::hex::encode(job.blob())
+            blob_of(body_of(&template))
         );
         let request = format!(
             "POST /submit HTTP/1.1\r\nContent-Length: {}\r\n\r\n{stdout}",
@@ -481,18 +495,15 @@ mod tests {
 
     #[test]
     fn a_hash_that_misses_the_target_is_rejected() {
-        let target = U256::from_be_bytes(target_with_bits(8));
-        let params =
-            ChainParams::devnet_only(TargetRule::BigEndianAtMost, now().saturating_sub(30))
-                .with_genesis_target(target);
+        let target = U256::from_u64(1);
+        let params = ChainParams::devnet_only(now().saturating_sub(30)).with_genesis_target(target);
         let chain = Chain::open(params).unwrap();
         let server = DevnetServer::start("127.0.0.1:0".parse().unwrap(), chain, || {
             Ok(FixedHasher([0xff; 32]))
         })
         .unwrap();
         let template = exchange(server.addr(), "GET /template HTTP/1.1\r\n\r\n");
-        let job = Job::from_toml(body_of(&template)).unwrap();
-        let hex = scs_miner::hex::encode(job.blob());
+        let hex = blob_of(body_of(&template));
         let request = format!(
             "POST /submit HTTP/1.1\r\nContent-Length: {}\r\n\r\n{hex}",
             hex.len()
@@ -505,22 +516,14 @@ mod tests {
 
     #[test]
     fn unknown_paths_and_public_binds_are_refused() {
-        let chain = Chain::open(ChainParams::devnet_only(
-            TargetRule::LittleEndianAtMost,
-            1_700_000_000,
-        ))
-        .unwrap();
+        let chain = Chain::open(ChainParams::devnet_only(1_700_000_000)).unwrap();
         let err = DevnetServer::start("0.0.0.0:9".parse().unwrap(), chain, || {
             Ok(FixedHasher([0u8; 32]))
         })
         .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
 
-        let chain = Chain::open(ChainParams::devnet_only(
-            TargetRule::LittleEndianAtMost,
-            now().saturating_sub(30),
-        ))
-        .unwrap();
+        let chain = Chain::open(ChainParams::devnet_only(now().saturating_sub(30))).unwrap();
         let server = DevnetServer::start("127.0.0.1:0".parse().unwrap(), chain, || {
             Ok(FixedHasher([0u8; 32]))
         })

@@ -9,22 +9,25 @@
 //!   the emission schedule.
 //! - [`tx`]: version-1 coinbase transactions, and the transaction ids.
 //! - [`uint256`]: the 256-bit integer a target is.
+//! - [`pow`]: whether a 32-byte hash is at most a target. The hash is a
+//!   little-endian integer. RandomX itself is in `scs-miner`.
 //!
-//! The devnet modules are local development only. Their layout and the
-//! hash-compare rule are not settled consensus (`docs/follow-ups.md`):
+//! The devnet modules are local development only. Their layout is not settled
+//! consensus (`docs/follow-ups.md`):
 //!
 //! - [`header`]: a version-1 header and the hashing blob a miner grinds.
 //! - [`chain`]: an in-memory chain of those headers.
-//! - [`config`]: devnet configuration. The hash-compare rule has no default.
-//! - [`rpc`]: a loopback HTTP server that serves a job file and takes a solved header.
-//!
-//! [`TargetRule`] is the miner's job-file rule, re-exported so a template and
-//! a miner cannot disagree about its name. It has no default.
+//! - [`config`]: devnet configuration. The proof-of-work compare is
+//!   [`pow::meets_target`] (`le-at-most`). **PROVISIONAL, pending Finnian's
+//!   decision on B-N5.** There is no big-endian alternative.
+//! - [`rpc`]: a loopback HTTP server that serves a header and takes a solved
+//!   one. RandomX lives in `scs-miner`, which implements [`rpc::HeaderHasher`].
 //!
 //! Standard and burn transactions are still refused. There is no shielded
-//! transfer, no persistence, and no peer-to-peer network.
+//! transfer, no persistence, and no peer-to-peer network. This crate does
+//! not link RandomX.
 //!
-//! Private testnet and local development only. There is no mainnet.
+//! Private testnet and local development only.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -34,6 +37,7 @@ pub mod chain;
 pub mod config;
 pub mod context;
 pub mod header;
+pub mod pow;
 pub mod rpc;
 pub mod supply;
 pub mod timestamp;
@@ -43,11 +47,11 @@ pub mod uint256;
 pub use chain::{BlockTemplate, Chain, ChainError, ChainParams};
 pub use config::{ConfigError, DevnetConfig};
 pub use header::{BlockHeader, HeaderError, DEVNET_HEADER_VERSION, HEADER_LEN, NONCE_OFFSET};
-pub use rpc::{DevnetServer, HeaderHasher, RandomXHeaderHasher};
-pub use scs_miner::job::TargetRule;
+pub use rpc::{DevnetServer, HeaderHasher};
 
 pub use asert::{Anchor, Asert, AsertError, AsertParams};
 pub use context::{BlockTime, ChainContext, ContextError};
+pub use pow::{meets_target, HASH_ORDER};
 pub use supply::{BlockSupply, SupplyError, SupplyLedger};
 pub use timestamp::TimestampError;
 pub use tx::{CoinbaseOutput, CoinbaseTx, Extra, TxError, TxType};

@@ -1,4 +1,7 @@
-//! `scs-node`: a single-node private-testnet devnet.
+//! `scs-devnet`: a single-node private-testnet devnet.
+//!
+//! RandomX lives in this crate. `scs-node` compares the hash and does not
+//! link RandomX.
 //!
 //! It serves a block template as a job file on a loopback address, checks a
 //! solved header, and appends it. The chain is in memory. There is no
@@ -10,25 +13,55 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use scs_miner::job::TargetRule;
+use scs_miner::pow::{Hasher, HasherOptions, Mode, PowError, TESTNET_KEY};
 use scs_node::config::{DevnetConfig, DEFAULT_LISTEN};
-use scs_node::rpc::{DevnetServer, RandomXHeaderHasher};
-use scs_node::{Chain, ChainParams};
+use scs_node::rpc::{DevnetServer, HeaderHasher};
+use scs_node::{Chain, ChainParams, HASH_ORDER};
+
+struct RandomXHeaderHasher {
+    inner: Hasher,
+}
+
+impl RandomXHeaderHasher {
+    fn open() -> Result<Self, PowError> {
+        match Self::with_jit(true) {
+            Err(PowError::Vm { .. }) => Self::with_jit(false),
+            other => other,
+        }
+    }
+
+    fn with_jit(jit: bool) -> Result<Self, PowError> {
+        let options = HasherOptions {
+            mode: Mode::Light,
+            large_pages: false,
+            jit,
+        };
+        Ok(Self {
+            inner: Hasher::new(TESTNET_KEY, options)?,
+        })
+    }
+}
+
+impl HeaderHasher for RandomXHeaderHasher {
+    fn hash_header(&mut self, header: &[u8]) -> Result<[u8; 32], String> {
+        self.inner.hash(header).map_err(|err| err.to_string())
+    }
+}
 
 const USAGE: &str = "\
-scs-node: single-node devnet for the SCS Coin private testnet (scs-testnet-1).
+scs-devnet: single-node devnet for the SCS Coin private testnet (scs-testnet-1).
 Private testnet only. No mainnet exists and testnet coins have no value.
 The chain is kept in memory and is gone when this process exits.
 
 Usage:
-  scs-node [--config PATH] [--hash-compare le-at-most|be-at-most]
-           [--listen ADDR] [--genesis-timestamp SECONDS]
-  scs-node --help
-  scs-node --version
+  scs-devnet [--config PATH] [--hash-compare le-at-most]
+             [--listen ADDR] [--genesis-timestamp SECONDS]
+  scs-devnet --help
+  scs-devnet --version
 
 --hash-compare is required, on the command line or in the config file.
-How a RandomX hash is compared with the target is open (B-N5). There is
-no default. devnet/scs-devnet.toml records one devnet-only choice.
+The provisional compare is le-at-most (B-N5). There is no other order and
+no default. devnet/scs-devnet.toml records that devnet-only choice.
 See docs/follow-ups.md.
 
 --listen must be a loopback address. It defaults to 127.0.0.1:18332.
@@ -43,7 +76,7 @@ struct Flags {
     help: bool,
     version: bool,
     config: Option<PathBuf>,
-    hash_compare: Option<TargetRule>,
+    hash_compare: Option<String>,
     listen: Option<SocketAddr>,
     genesis_timestamp: Option<u64>,
 }
@@ -69,7 +102,7 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
         return Ok(());
     }
     if flags.version {
-        println!("scs-node {}", env!("CARGO_PKG_VERSION"));
+        println!("scs-devnet {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     let file = match &flags.config {
@@ -83,7 +116,8 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
     };
     let hash_compare = flags
         .hash_compare
-        .or_else(|| file.as_ref().map(DevnetConfig::hash_compare))
+        .clone()
+        .or_else(|| file.as_ref().map(|cfg| cfg.hash_compare().to_string()))
         .ok_or_else(|| {
             RunError::Usage(
                 "hash_compare is not set. Pass --hash-compare or --config. B-N5 has no default"
@@ -108,7 +142,7 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
         .genesis_timestamp
         .or_else(|| file.as_ref().and_then(DevnetConfig::genesis_timestamp))
         .map_or_else(unix_now, Ok)?;
-    let chain = Chain::open(ChainParams::devnet_only(hash_compare, genesis_timestamp))
+    let chain = Chain::open(ChainParams::devnet_only(genesis_timestamp))
         .map_err(|err| RunError::Run(err.to_string()))?;
     let height = chain.tip_height();
     eprintln!("building the RandomX light-mode cache (256 MiB)");
@@ -146,9 +180,12 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Flags, RunError> {
         } else if let Some(value) = flag_value(&args, &mut index, arg, "--config")? {
             flags.config = Some(PathBuf::from(value));
         } else if let Some(value) = flag_value(&args, &mut index, arg, "--hash-compare")? {
-            flags.hash_compare = Some(TargetRule::parse(value).ok_or_else(|| {
-                RunError::Usage("hash-compare must be le-at-most or be-at-most".to_string())
-            })?);
+            if value != HASH_ORDER {
+                return Err(RunError::Usage(
+                    "hash-compare must be le-at-most".to_string(),
+                ));
+            }
+            flags.hash_compare = Some(value.to_string());
         } else if let Some(value) = flag_value(&args, &mut index, arg, "--listen")? {
             let addr = value.parse::<SocketAddr>().map_err(|_| {
                 RunError::Usage("listen must be a loopback socket address".to_string())

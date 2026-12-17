@@ -67,19 +67,19 @@ network = "scs-testnet-1"
 blob = "0b0b98bea7e805..."          # hex, the bytes RandomX hashes
 nonce_offset = 39                    # where the 4-byte nonce goes
 target = "00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-target_rule = "le-at-most"           # required, see decision 2
+target_rule = "le-at-most"           # required; the consensus order
 start_nonce = 0                      # optional
 ```
 
 - The nonce is written as a 4-byte little-endian integer at `nonce_offset`. Threads take every n-th nonce from `start_nonce` to 4,294,967,295.
 - `target` is a 256-bit number, 64 hex digits, most significant first, like `TESTNET_TRIVIAL_TARGET_HEX`.
-- `target_rule` says how the 32-byte RandomX output is read as a number: `le-at-most` (little-endian, as Monero and Bitcoin do) or `be-at-most` (big-endian). A hash equal to the target meets it. There is no default.
+- `target_rule` must be `le-at-most`. The hash is a little-endian 256-bit integer and must be at most the target. That is the comparison this testnet uses (`scs-node::HASH_ORDER`). **It is PROVISIONAL, pending Finnian's decision on B-N5.** `be-at-most` is refused. RandomX key rotation is also Finnian's call.
 
 `scs-miner mine` prints `found`, `nonce`, `nonce_bytes`, `hash`, and `blob` (the blob with the nonce written in) on standard output, and progress on standard error. Before it prints a solution it hashes the blob again with a separate light-mode hasher and checks the target. Exit codes: 0 found, 1 error, 2 usage, 3 nonce space exhausted, 4 time limit (`--max-seconds`).
 
 ## Checks
 
-- `cargo test -p scs-miner`: 62 tests. Unit tests for the configuration, job files, target rules, hardware parsing, the plan, and argument parsing. Integration tests run the five published RandomX vectors with the JIT and the interpreter, the NULL-VM guard, the mining search under both rules (each solution re-hashed by a separate hasher, and with one thread, every earlier nonce checked to miss), the end of the nonce space, the time limit, and the binary itself.
+- `cargo test -p scs-miner`: 63 tests. Unit tests for the configuration, job files, target rules, hardware parsing, the plan, and argument parsing. Integration tests run the five published RandomX vectors with the JIT and the interpreter, the NULL-VM guard, the mining search under both rules (each solution re-hashed by a separate hasher, and with one thread, every earlier nonce checked to miss), the end of the nonce space, the time limit, and the binary itself.
 - `cargo test -p scs-miner -- --ignored` also runs the vectors in fast mode (2 GiB dataset). It passes.
 - The testnet-key vector in `pow.rs` was produced by this build. The JIT and the interpreter agree on it, but it is not from an independent RandomX implementation. It pins the key bytes and catches a change in the linked RandomX.
 
@@ -92,12 +92,11 @@ start_nonce = 0                      # optional
 
 ## Open decisions for Finnian
 
-None of these has a default in the code. Where the miner needs one, it takes it from the job file.
+The proof-of-work hash is a little-endian integer (`le-at-most`). That order is not in this list. Where a job still needs an open choice, the file names it.
 
-1. **Block header and hashing blob.** What bytes are hashed, and where the nonce sits and how wide it is. Job version 1 assumes a 4-byte little-endian nonce; a different header would be job version 2. This belongs with the block format work (pull request 22 stops before it: "no block format or header, no proof-of-work hash, no comparison of a hash with the target").
-2. **Target rule.** Whether the RandomX output is read little-endian (Monero, Bitcoin) or big-endian, and whether a hash equal to the target counts. The job file has to say. Little-endian and "at most" would match Monero, which makes later tooling and any merge-mining work simpler.
-3. **RandomX key.** `consensus-parameters.md` gives one fixed key string, `scs-testnet-v1`. The miner uses its ASCII bytes. Monero instead rotates the key every 2,048 blocks from a past block hash. Confirm the fixed key for the testnet, and whether a public phase rotates it. This is separate from the still-open merge-mining or RandomX-variant choice.
-4. **Template source.** How a miner gets work and submits blocks: a node JSON-RPC like Monero's `get_block_template` / `submit_block`, Stratum, or both, and on which port. The miner should only talk to a local node on the testnet.
-5. **Payout.** Where a coinbase pays. Under ADR 0010 coinbase notes enter the shielded pool with a visible value, but the address and note format for receiving them are not built.
-6. **Sharing one fast-mode dataset between threads.** `randomx-rs` does not mark its cache and dataset as shareable, and the workspace forbids `unsafe`, so each fast-mode thread builds its own 2 GiB dataset. Options: (a) ask upstream to mark them `Send + Sync` (RandomX allows one dataset to be read by many VMs), (b) allow a small, reviewed `unsafe impl` wrapper in `scs-miner` only, or (c) keep it as is, since testnet difficulty is low. (a) is the clean route; (c) is fine meanwhile.
-7. **Windows setup.** Whether a PowerShell setup script is wanted. The program itself should build on Windows; it has not been tested there.
+1. **Block header and hashing blob.** What bytes are hashed, and where the nonce sits and how wide it is. Job version 1 assumes a 4-byte little-endian nonce; a different header would be job version 2. This belongs with the block format work. There is still no header. `scs-node::pow` compares a hash with a target, and `scs-miner` performs the RandomX hash.
+2. **RandomX key schedule. Open item for Finnian.** The code uses one fixed key string, `scs-testnet-v1`, and does not rotate it. Monero rotates its key every 2,048 blocks. No rotation schedule is chosen here. The miner must not invent one.
+3. **Template source.** How a miner gets work and submits blocks: a node JSON-RPC like Monero's `get_block_template` / `submit_block`, Stratum, or both, and on which port. The miner should only talk to a local node on the testnet.
+4. **Payout.** Where a coinbase pays. Under ADR 0010 coinbase notes enter the shielded pool with a visible value, but the address and note format for receiving them are not built.
+5. **Sharing one fast-mode dataset between threads.** `randomx-rs` does not mark its cache and dataset as shareable, and the workspace forbids `unsafe`, so each fast-mode thread builds its own 2 GiB dataset. Options: (a) ask upstream to mark them `Send + Sync` (RandomX allows one dataset to be read by many VMs), (b) allow a small, reviewed `unsafe impl` wrapper in `scs-miner` only, or (c) keep it as is, since testnet difficulty is low. (a) is the clean route; (c) is fine meanwhile.
+6. **Windows setup.** Whether a PowerShell setup script is wanted. The program itself should build on Windows; it has not been tested there.

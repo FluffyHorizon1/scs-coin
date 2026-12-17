@@ -14,11 +14,16 @@ workspace = true
 name = "scs-miner"
 path = "src/main.rs"
 
+[[bin]]
+name = "scs-devnet"
+path = "src/bin/scs-devnet.rs"
+
 [dependencies]
 # Rust bindings over tevador/RandomX (BSD-3-Clause), built from the C++
 # source the crate ships, with CMake. Pinned exactly: `pow.rs` relies on this
 # release's `Debug` output to detect a VM that RandomX failed to create.
 randomx-rs = "=1.6.0"
 scs-emission = { path = "../scs-emission", version = "0.0.0" }
+scs-node = { path = "../scs-node", version = "0.0.0" }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 toml = { version = "1.2", default-features = false, features = ["std", "serde", "parse"] }

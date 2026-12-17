@@ -179,11 +179,7 @@ mod tests {
             &bytes[NONCE_OFFSET..NONCE_OFFSET + NONCE_LEN],
             &0x0403_0201u32.to_le_bytes()
         );
-        assert_eq!(
-            scs_miner::job::NONCE_BYTES,
-            NONCE_LEN,
-            "the job file and the header must write the same nonce width"
-        );
+        assert_eq!(NONCE_LEN, 4);
     }
 
     #[test]
