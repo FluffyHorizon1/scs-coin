@@ -80,7 +80,10 @@ None of these has a default in code beyond what is listed above.
 3. **Paper backup.** A word-list form of the seed (which list, checksum) is not built.
 4. **Split backup.** Dividing the seed across holders (for example for the treasury) is not built. The treasury uses SLH-DSA-SHA2-128s keys per ADR 0010, and its key holders and threshold are open.
 5. **Key rotation.** Receive and approval keys take an index. How long a key lives is open (PQ threat model §8.4).
-6. **Spend key mapping.** The map from the 32-byte spend seed to the circuit's `sk` waits on the circuit spec.
+6. **Spend key mapping.** **PROVISIONAL, pending Finnian's decision on B-N7.** `scs_crypto::pq::spend` expands the 32-byte spend seed with SHAKE256, domain `scs-coin/testnet/spend-seed/v1`:
+   - `sk` and `nk`: eight canonical KoalaBear limbs, rejection-sampled (`info` `sk` or `nk` plus a counter).
+   - incoming ML-KEM-768 seed: 64 bytes `d ‖ z` (`info` `incoming-ml-kem-768`). This is the recipient's decapsulation seed, not a view key, and not the indexed receive key.
+   The prototype transfer AIR still computes its in-circuit nullifier key as Poseidon2 `H(sk ‖ TAG_NK)`. That is a different function. Which one a spend proof uses is still open.
 
 ## 7. Provisional note encryption
 
@@ -90,6 +93,4 @@ None of these has a default in code beyond what is listed above.
 - AEAD: RustCrypto XChaCha20-Poly1305. A fresh 24-byte nonce. A 16-byte tag.
 - Plaintext version 1, 81 bytes: version, `u128` value, `rho`, `rcm`. The buffer stays in `Zeroizing`.
 - Wire version 1, 122 bytes: version, nonce, ciphertext, tag.
-- Wallet scanning uses the ML-KEM ciphertext as associated data.
-
-This branch does not add `docs/follow-ups.md`. That file is created by #35.
+- Wallet scanning uses the ML-KEM ciphertext as associated data. The indexed receive key and the spend-seed incoming key are different keys. A note sealed to one is not opened by the other.

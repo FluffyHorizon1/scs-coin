@@ -23,6 +23,16 @@ use crate::seed::{MasterSeed, Purpose};
 /// Domain of [`WalletKeys::fingerprint`].
 const FINGERPRINT_DOMAIN: &[u8] = b"scs-coin/testnet/wallet/fingerprint/v1";
 
+/// FIPS 204 context for a cold-device approval of a spend sighash.
+///
+/// ADR 0010 assigns no numeric algorithm id. This is the context string the
+/// wallet passes to ML-DSA-65, so an approval made for a spend does not
+/// verify as any other message. It is not a consensus encoding.
+pub const COLD_APPROVAL_CONTEXT: &[u8] = ml_dsa::CONTEXT_COLD_APPROVAL;
+
+/// Length of the sighash a cold device approves.
+pub const SIGHASH_LEN: usize = 32;
+
 /// The wallet's keys, all derived from one [`MasterSeed`].
 pub struct WalletKeys {
     seed: MasterSeed,
@@ -47,9 +57,7 @@ impl WalletKeys {
         let seed = self
             .seed
             .derive::<{ ml_kem::SEED_LEN }>(Purpose::Receive, index);
-        // `from_seed` takes the array by value and zeroizes its copy; the
-        // `Zeroizing` wrapper clears ours.
-        ml_kem::DecapsulationKey::from_seed(*seed)
+        ml_kem::DecapsulationKey::from_seed(&seed)
     }
 
     /// The ML-DSA-65 approval key at `index`.
@@ -58,18 +66,53 @@ impl WalletKeys {
         let seed = self
             .seed
             .derive::<{ ml_dsa::SEED_LEN }>(Purpose::Approval, index);
-        ml_dsa::SecretKey::from_seed(*seed)
+        ml_dsa::SecretKey::from_seed(&seed)
+    }
+
+    /// Approve a 32-byte spend sighash with the ML-DSA-65 key at `index`.
+    ///
+    /// The signature uses [`COLD_APPROVAL_CONTEXT`]. The secret key is
+    /// dropped before this returns. ADR 0010 keeps this signature outside
+    /// the shielded pool. A routine spend still carries no signature.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::WalletError::Approval`] if the backend refuses to sign.
+    pub fn approve_sighash(
+        &self,
+        index: u32,
+        sighash: &[u8; SIGHASH_LEN],
+    ) -> Result<ml_dsa::Signature, crate::WalletError> {
+        self.approval_key(index)
+            .sign(sighash, COLD_APPROVAL_CONTEXT)
+            .map_err(|_| crate::WalletError::Approval)
     }
 
     /// The 32-byte input to the in-pool spend key.
-    ///
-    /// The circuit specification owns the map from these bytes to the spend
-    /// key `sk` (and from `sk` to `pk` and `nk`, per the Orchard-style
-    /// decision of 10 Dec 2026). That map is not specified yet, so this
-    /// crate stops at the bytes.
     #[must_use]
     pub fn spend_seed(&self) -> Zeroizing<[u8; 32]> {
         self.seed.derive::<32>(Purpose::Spend, 0)
+    }
+
+    /// Expand the spend seed into `sk`, `nk`, and the incoming ML-KEM seed.
+    ///
+    /// **PROVISIONAL, pending Finnian's decision on B-N7.** The indexed
+    /// [`Self::receive_key`] is a different derivation and is unchanged.
+    /// The incoming seed here is not a view key.
+    #[must_use]
+    pub fn spend_material(&self) -> scs_crypto::pq::spend::SpendMaterial {
+        let seed = self.spend_seed();
+        scs_crypto::pq::spend::expand(&seed)
+    }
+
+    /// ML-KEM-768 key from the spend seed's incoming material.
+    ///
+    /// This is not [`Self::receive_key`]. Scanning with the indexed receive
+    /// key does not see notes sealed to this one.
+    #[must_use]
+    pub fn incoming_key(&self) -> ml_kem::DecapsulationKey {
+        let material = self.spend_material();
+        ml_kem::DecapsulationKey::from_seed(material.incoming_seed())
     }
 
     /// A short public identifier for this wallet, for checking that a
@@ -90,6 +133,23 @@ impl WalletKeys {
         out.copy_from_slice(&digest[..8]);
         Fingerprint(out)
     }
+}
+
+/// Check a signature from [`WalletKeys::approve_sighash`].
+///
+/// # Errors
+///
+/// [`crate::WalletError::Approval`] when the signature does not verify
+/// under [`COLD_APPROVAL_CONTEXT`], including a signature made for another
+/// context.
+pub fn verify_approval(
+    public_key: &ml_dsa::PublicKey,
+    sighash: &[u8; SIGHASH_LEN],
+    signature: &ml_dsa::Signature,
+) -> Result<(), crate::WalletError> {
+    public_key
+        .verify(sighash, COLD_APPROVAL_CONTEXT, signature)
+        .map_err(|_| crate::WalletError::Approval)
 }
 
 impl fmt::Debug for WalletKeys {
@@ -122,7 +182,7 @@ impl fmt::Debug for Fingerprint {
 
 #[cfg(test)]
 mod tests {
-    use super::WalletKeys;
+    use super::{verify_approval, WalletKeys};
     use crate::seed::MasterSeed;
     use zeroize::Zeroizing;
 
@@ -143,7 +203,27 @@ mod tests {
             b.approval_key(0).public_key()
         );
         assert_eq!(*a.spend_seed(), *b.spend_seed());
+        assert_eq!(
+            a.spend_material().sk_bytes().as_slice(),
+            b.spend_material().sk_bytes().as_slice()
+        );
+        assert_eq!(
+            a.incoming_key().encapsulation_key(),
+            b.incoming_key().encapsulation_key()
+        );
         assert_eq!(a.fingerprint(), b.fingerprint());
+    }
+
+    #[test]
+    fn spend_expansion_is_separated_from_the_receive_key() {
+        let k = keys(1);
+        let material = k.spend_material();
+        assert_ne!(material.sk().as_slice(), material.nk().as_slice());
+        assert_ne!(
+            k.incoming_key().encapsulation_key(),
+            k.receive_key(0).encapsulation_key()
+        );
+        assert!(format!("{material:?}").contains("redacted"));
     }
 
     #[test]
@@ -173,6 +253,40 @@ mod tests {
         sk.public_key()
             .verify(b"sighash", b"scs-test", &sig)
             .expect("verify");
+    }
+
+    #[test]
+    fn cold_approval_is_bound_to_one_sighash() {
+        let k = keys(3);
+        let sighash = [9u8; 32];
+        let sig = k.approve_sighash(0, &sighash).expect("sign");
+        let pk = k.approval_key(0).public_key().clone();
+        verify_approval(&pk, &sighash, &sig).expect("verify");
+
+        let mut other = sighash;
+        other[0] ^= 1;
+        assert!(verify_approval(&pk, &other, &sig).is_err());
+
+        let wrong_context = k
+            .approval_key(0)
+            .sign(&sighash, b"other-context")
+            .expect("other context");
+        assert!(verify_approval(&pk, &sighash, &wrong_context).is_err());
+
+        let again = k.approve_sighash(0, &sighash).expect("sign again");
+        verify_approval(&pk, &sighash, &again).expect("hedged signature still verifies");
+    }
+
+    #[test]
+    fn a_different_wallets_approval_key_does_not_verify() {
+        let sighash = [7u8; 32];
+        let sig = keys(1).approve_sighash(0, &sighash).expect("sign");
+        let other = keys(2).approval_key(0).public_key().clone();
+        assert!(verify_approval(&other, &sighash, &sig).is_err());
+        assert_ne!(
+            keys(1).approval_key(0).public_key().as_bytes(),
+            other.as_bytes()
+        );
     }
 
     #[test]
