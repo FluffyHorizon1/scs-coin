@@ -11,6 +11,8 @@
 # CONFIG defaults to devnet/scs-devnet.toml. Its hash_compare must be
 # le-at-most (B-N5, provisional) and its listen line, if set, must be
 # loopback. The script binds 127.0.0.1 on a free port either way.
+# The sample sets single_node = true, so an omitted genesis_timestamp uses
+# the process clock (PQC M2-0b). A multi-node config must set the timestamp.
 #
 # The same process, left running on the sample port:
 #   cargo run -p scs-miner --bin scs-devnet -- --config devnet/scs-devnet.toml

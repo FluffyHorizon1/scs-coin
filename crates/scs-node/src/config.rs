@@ -6,6 +6,10 @@
 //! `hash_compare` must be `le-at-most` ([`crate::HASH_ORDER`]). That reading
 //! is **PROVISIONAL, pending Finnian's decision on B-N5.** Omitting it, or
 //! naming any other order, does not start. See `docs/follow-ups.md`.
+//!
+//! PQC M2-0b: a multi-node config must set `genesis_timestamp`. The process
+//! clock is used only when `single_node = true`. `genesis_id` is the genesis
+//! block id, so two processes with the same timestamp derive the same chain.
 
 use core::fmt;
 use std::net::SocketAddr;
@@ -26,6 +30,8 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:18332";
 pub struct DevnetConfig {
     listen: SocketAddr,
     genesis_timestamp: Option<u64>,
+    /// Process-clock genesis is allowed only when this is set.
+    single_node: bool,
 }
 
 /// Why a configuration could not be used.
@@ -46,6 +52,10 @@ pub enum ConfigError {
     HashCompare,
     /// `genesis_timestamp` was not a non-negative integer.
     Timestamp,
+    /// `single_node` was not `true` or `false`.
+    SingleNode,
+    /// A multi-node config omitted `genesis_timestamp`.
+    MissingGenesisTimestamp,
     /// `listen` was not a loopback socket address.
     Listen,
     /// The file named a key this program does not know.
@@ -70,6 +80,11 @@ impl fmt::Display for ConfigError {
                 f.write_str("hash_compare must be \"le-at-most\"; other orders are refused")
             }
             Self::Timestamp => f.write_str("genesis_timestamp must be a non-negative integer"),
+            Self::SingleNode => f.write_str("single_node must be true or false"),
+            Self::MissingGenesisTimestamp => f.write_str(
+                "genesis_timestamp is required unless single_node = true. \
+                 Two nodes need the same timestamp to share a genesis_id (PQC M2)",
+            ),
             Self::Listen => {
                 f.write_str("listen must be a loopback address, for example \"127.0.0.1:18332\"")
             }
@@ -92,6 +107,7 @@ impl DevnetConfig {
         let mut hash_compare = None;
         let mut listen = None;
         let mut genesis_timestamp = None;
+        let mut single_node = None;
         for raw in text.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -111,6 +127,9 @@ impl DevnetConfig {
                         parse_timestamp(value)?,
                     )?;
                 }
+                "single_node" => {
+                    assign(&mut single_node, "single_node", parse_bool(value)?)?;
+                }
                 _ => return Err(ConfigError::UnknownKey),
             }
         }
@@ -126,9 +145,14 @@ impl DevnetConfig {
             Some(text) => parse_listen(&text)?,
             None => parse_listen(DEFAULT_LISTEN)?,
         };
+        let single_node = single_node.unwrap_or(false);
+        if genesis_timestamp.is_none() && !single_node {
+            return Err(ConfigError::MissingGenesisTimestamp);
+        }
         Ok(Self {
             listen,
             genesis_timestamp,
+            single_node,
         })
     }
 
@@ -146,11 +170,36 @@ impl DevnetConfig {
 
     /// Genesis timestamp from the file, if it named one.
     ///
-    /// `None` means the process clock at start. That is a devnet chain
-    /// identity, not a consensus constant. See `docs/follow-ups.md`.
+    /// `None` is allowed only when [`Self::single_node`] is set. The process
+    /// then uses its clock. That is a devnet chain identity, not a consensus
+    /// constant. See `docs/follow-ups.md`.
     #[must_use]
     pub fn genesis_timestamp(&self) -> Option<u64> {
         self.genesis_timestamp
+    }
+
+    /// Whether this config may omit `genesis_timestamp` and use the process clock.
+    ///
+    /// Multi-node devnets leave this false and must share one timestamp.
+    #[must_use]
+    pub fn single_node(&self) -> bool {
+        self.single_node
+    }
+
+    /// Genesis block id for the configured timestamp.
+    ///
+    /// `Ok(None)` when the timestamp is still the process clock
+    /// (`single_node` and no timestamp). Two configs with the same timestamp
+    /// return the same id. A different timestamp returns a different id.
+    /// PQC M2 uses this in the devnet handshake.
+    ///
+    /// # Errors
+    ///
+    /// The devnet chain refuses the timestamp.
+    pub fn genesis_id(&self) -> Result<Option<[u8; 32]>, crate::ChainError> {
+        self.genesis_timestamp
+            .map(crate::chain::genesis_block_id)
+            .transpose()
     }
 }
 
@@ -173,6 +222,14 @@ fn unquote(value: &str) -> Result<String, ConfigError> {
         return Err(ConfigError::NotAKey);
     }
     Ok(inner.to_string())
+}
+
+fn parse_bool(value: &str) -> Result<bool, ConfigError> {
+    match value {
+        "true" | "\"true\"" => Ok(true),
+        "false" | "\"false\"" => Ok(false),
+        _ => Err(ConfigError::SingleNode),
+    }
 }
 
 fn parse_timestamp(value: &str) -> Result<u64, ConfigError> {
@@ -199,6 +256,7 @@ mod tests {
 network = \"scs-testnet-1\"
 hash_compare = \"le-at-most\"
 listen = \"127.0.0.1:9\"
+single_node = true
 "
         .to_string()
     }
@@ -208,7 +266,51 @@ listen = \"127.0.0.1:9\"
         let cfg = DevnetConfig::parse(&sample()).unwrap();
         assert_eq!(cfg.hash_compare(), HASH_ORDER);
         assert_eq!(cfg.listen().to_string(), "127.0.0.1:9");
+        assert!(cfg.single_node());
         assert_eq!(cfg.genesis_timestamp(), None);
+        assert_eq!(cfg.genesis_id().unwrap(), None);
+    }
+
+    #[test]
+    fn a_multi_node_config_must_name_genesis_timestamp() {
+        let text = "\
+network = \"scs-testnet-1\"
+hash_compare = \"le-at-most\"
+";
+        assert_eq!(
+            DevnetConfig::parse(text),
+            Err(ConfigError::MissingGenesisTimestamp)
+        );
+        let mut named = text.to_string();
+        named.push_str("single_node = false\n");
+        assert_eq!(
+            DevnetConfig::parse(&named),
+            Err(ConfigError::MissingGenesisTimestamp)
+        );
+    }
+
+    #[test]
+    fn two_instances_with_the_same_config_share_a_genesis_id() {
+        let text = "\
+network = \"scs-testnet-1\"
+hash_compare = \"le-at-most\"
+genesis_timestamp = 1700000000
+";
+        let (left, right) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| DevnetConfig::parse(text).unwrap().genesis_id().unwrap());
+            let b = scope.spawn(|| DevnetConfig::parse(text).unwrap().genesis_id().unwrap());
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        let id = left.expect("timestamp was set");
+        assert_eq!(Some(id), right);
+        let shifted = text.replace("1700000000", "1700000001");
+        let other = DevnetConfig::parse(&shifted)
+            .unwrap()
+            .genesis_id()
+            .unwrap()
+            .unwrap();
+        assert_ne!(id, other);
+        assert!(!DevnetConfig::parse(text).unwrap().single_node());
     }
 
     #[test]
@@ -261,7 +363,9 @@ genesis_timestamp = 1700000000
 ";
         let cfg = DevnetConfig::parse(text).unwrap();
         assert_eq!(cfg.hash_compare(), HASH_ORDER);
+        assert!(!cfg.single_node());
         assert_eq!(cfg.genesis_timestamp(), Some(1_700_000_000));
+        assert!(cfg.genesis_id().unwrap().is_some());
         assert_eq!(cfg.listen().to_string(), DEFAULT_LISTEN);
     }
 
@@ -277,6 +381,7 @@ genesis_timestamp = 1700000000
         assert!(text.contains("B-N5"));
         let cfg = DevnetConfig::parse(&text).unwrap();
         assert_eq!(cfg.hash_compare(), HASH_ORDER);
+        assert!(cfg.single_node(), "the sample runner is one node");
         assert!(cfg.listen().ip().is_loopback());
     }
 }

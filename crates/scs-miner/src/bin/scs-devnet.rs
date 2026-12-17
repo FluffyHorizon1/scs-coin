@@ -69,7 +69,11 @@ no default. devnet/scs-devnet.toml records that devnet-only choice.
 See docs/follow-ups.md.
 
 --listen must be a loopback address. It defaults to 127.0.0.1:18332.
-A config file must set network to scs-testnet-1. Any other name is refused.";
+A config file must set network to scs-testnet-1. Any other name is refused.
+
+genesis_timestamp is required unless single_node = true (PQC M2-0b).
+With no config file this process is the single-node runner and uses its
+clock. Two processes share a genesis_id only when they use one timestamp.";
 
 enum RunError {
     Usage(String),
@@ -142,10 +146,22 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
             "listen must be a loopback address".to_string(),
         ));
     }
+    // No config file: this binary is the single-node devnet, so the process
+    // clock is still the fallback. A config file may use that fallback only
+    // when it sets single_node = true. PQC M2-0b.
+    let single_node = file.as_ref().is_none_or(DevnetConfig::single_node);
     let genesis_timestamp = flags
         .genesis_timestamp
-        .or_else(|| file.as_ref().and_then(DevnetConfig::genesis_timestamp))
-        .map_or_else(unix_now, Ok)?;
+        .or_else(|| file.as_ref().and_then(DevnetConfig::genesis_timestamp));
+    let genesis_timestamp = match genesis_timestamp {
+        Some(timestamp) => timestamp,
+        None if single_node => unix_now()?,
+        None => {
+            return Err(RunError::Usage(
+                "genesis_timestamp is required unless single_node = true".to_string(),
+            ));
+        }
+    };
     // Reorg depth 0 matches ChainParams::devnet_only: nothing rolls back until
     // a depth is named. The same number is the ledger's limit.
     // **PROVISIONAL, pending Finnian's decision on B-N6.**
@@ -171,6 +187,7 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
         .map_err(|err| RunError::Run(err.to_string()))?;
     let height = state.chain().tip_height();
     let ledger_next = state.ledger().next_height();
+    let genesis_id = hex_id(&state.chain().genesis_id());
     eprintln!("building the RandomX light-mode cache (256 MiB)");
     let server = DevnetServer::start_with_ledger(listen, state, || {
         RandomXHeaderHasher::open().map_err(|err| err.to_string())
@@ -178,6 +195,7 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
     .map_err(|err| RunError::Run(err.to_string()))?;
     println!("listening {}", server.addr());
     println!("network scs-testnet-1");
+    println!("genesis_id {genesis_id}");
     println!("hash_compare {hash_compare} (devnet-only; B-N5 is open)");
     println!("tip height {height}");
     println!(
@@ -270,6 +288,16 @@ fn flag_value<'a>(
         return Ok(Some(value));
     }
     Ok(None)
+}
+
+fn hex_id(bytes: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
 }
 
 fn unix_now() -> Result<u64, RunError> {

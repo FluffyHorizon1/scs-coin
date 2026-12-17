@@ -185,6 +185,15 @@ impl Chain {
         self.context.tip_height()
     }
 
+    /// Block id of genesis. It does not change when the tip moves.
+    ///
+    /// Two chains opened with the same [`ChainParams::genesis_timestamp`]
+    /// have the same id. PQC M2-0b uses it as `genesis_id`.
+    #[must_use]
+    pub fn genesis_id(&self) -> [u8; 32] {
+        self.blocks[0].id
+    }
+
     /// Block id of the tip.
     ///
     /// The chain always holds genesis, so this has a block to name.
@@ -420,6 +429,19 @@ fn header_for(
     }
 }
 
+/// Genesis block id for `timestamp`.
+///
+/// This is the id [`Chain::open`] stores for [`ChainParams::devnet_only`].
+/// Two calls with the same timestamp return the same bytes. A different
+/// timestamp returns a different id.
+///
+/// # Errors
+///
+/// The devnet chain cannot be built for `timestamp`.
+pub fn genesis_block_id(timestamp: u64) -> Result<[u8; 32], ChainError> {
+    Ok(Chain::open(ChainParams::devnet_only(timestamp))?.genesis_id())
+}
+
 /// The devnet coinbase at `height`.
 ///
 /// The public amount is the scheduled issuance (the pre-mine at height 0).
@@ -598,6 +620,8 @@ mod tests {
         assert_eq!(chain.tip_height(), 0);
         assert_eq!(chain.issued(), PREMINE);
         assert_ne!(chain.tip_id(), [0u8; 32]);
+        assert_eq!(chain.genesis_id(), chain.tip_id());
+        assert_eq!(chain.genesis_id(), genesis_block_id(GENESIS).unwrap());
     }
 
     #[test]
