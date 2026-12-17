@@ -7,6 +7,10 @@
 //!
 //! The other reading, big-endian, is not a consensus option. A hash that
 //! meets a target only when read big-endian is rejected.
+//!
+//! **PROVISIONAL, pending Finnian's decision on B-N5.** Little-endian is
+//! the comparison this testnet uses until that decision. RandomX key
+//! rotation is also Finnian's call and is not implemented here.
 
 use crate::uint256::U256;
 

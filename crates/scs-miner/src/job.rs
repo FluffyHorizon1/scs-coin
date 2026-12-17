@@ -14,6 +14,10 @@
 //! A RandomX output is a little-endian 256-bit integer and must be at most
 //! the target (`le-at-most`, [`scs_node::HASH_ORDER`]). A job that names
 //! another order is refused.
+//!
+//! **PROVISIONAL, pending Finnian's decision on B-N5.** Little-endian is the
+//! comparison this testnet uses until that decision. RandomX key rotation
+//! is also Finnian's call; this miner does not invent a schedule.
 
 use std::fmt;
 
@@ -58,8 +62,10 @@ impl TargetRule {
         }
     }
 
-    /// The hash as a big-endian number under the consensus little-endian order.
-    pub fn hash_as_big_endian(self, hash: &[u8; 32]) -> [u8; 32] {
+    /// The hash bytes reversed. Tests only. The consensus comparison is
+    /// [`Self::meets`], which calls [`scs_node::meets_target`].
+    #[cfg(test)]
+    fn hash_as_big_endian(self, hash: &[u8; 32]) -> [u8; 32] {
         match self {
             Self::LittleEndianAtMost => {
                 let mut be = *hash;
@@ -420,6 +426,52 @@ mod tests {
         assert_eq!(&t[30..], &[0x01, 0xff]);
         assert!(t[..30].iter().all(|&b| b == 0));
         assert_eq!(target_with_bits(300), [0xff; 32]);
+    }
+
+    #[test]
+    fn the_reversed_bytes_are_not_what_meets_compares() {
+        let mut hash = [0u8; 32];
+        hash[0] = 1;
+        let reversed = TargetRule::LittleEndianAtMost.hash_as_big_endian(&hash);
+        assert_eq!(reversed[31], 1);
+        assert_ne!(reversed, hash);
+        let target = [0u8; 32];
+        // Integer 1 (little-endian) is above a target of 0. The reversed
+        // form is not fed to the comparison.
+        assert!(!TargetRule::LittleEndianAtMost.meets(&hash, &target));
+    }
+
+    #[test]
+    fn an_asert_target_is_judged_the_same_by_the_node_and_the_miner() {
+        use scs_node::{meets_target, Asert, U256};
+
+        let mut anchor_be = [0u8; 32];
+        anchor_be[0] = 0x0f;
+        let asert = Asert::testnet_genesis(1_700_000_000, U256::from_be_bytes(anchor_be))
+            .expect("anchor");
+        let target = asert
+            .next_target(0, 1_700_000_000)
+            .expect("target of the block after the anchor");
+        let target_be = target.to_be_bytes();
+        let job = Job::new(
+            vec![0u8; 76],
+            39,
+            target_be,
+            TargetRule::LittleEndianAtMost,
+            0,
+        )
+        .expect("job");
+        let mut hash = target_be;
+        hash.reverse();
+        assert!(meets_target(&hash, target));
+        assert!(job.meets(&hash));
+        let round_trip = Job::from_toml(&job.to_toml()).expect("job file");
+        assert!(round_trip.meets(&hash));
+        let mut above = hash;
+        above[0] = above[0].wrapping_add(1);
+        assert!(!meets_target(&above, target));
+        assert!(!job.meets(&above));
+        assert!(!round_trip.meets(&above));
     }
 
     #[test]

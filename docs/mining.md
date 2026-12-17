@@ -73,7 +73,7 @@ start_nonce = 0                      # optional
 
 - The nonce is written as a 4-byte little-endian integer at `nonce_offset`. Threads take every n-th nonce from `start_nonce` to 4,294,967,295.
 - `target` is a 256-bit number, 64 hex digits, most significant first, like `TESTNET_TRIVIAL_TARGET_HEX`.
-- `target_rule` must be `le-at-most`. The hash is a little-endian 256-bit integer and must be at most the target. That is the consensus order (`scs-node::HASH_ORDER`). `be-at-most` is refused.
+- `target_rule` must be `le-at-most`. The hash is a little-endian 256-bit integer and must be at most the target. That is the comparison this testnet uses (`scs-node::HASH_ORDER`). **It is PROVISIONAL, pending Finnian's decision on B-N5.** `be-at-most` is refused. RandomX key rotation is also Finnian's call.
 
 `scs-miner mine` prints `found`, `nonce`, `nonce_bytes`, `hash`, and `blob` (the blob with the nonce written in) on standard output, and progress on standard error. Before it prints a solution it hashes the blob again with a separate light-mode hasher and checks the target. Exit codes: 0 found, 1 error, 2 usage, 3 nonce space exhausted, 4 time limit (`--max-seconds`).
 
