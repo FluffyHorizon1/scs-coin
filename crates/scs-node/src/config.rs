@@ -176,6 +176,9 @@ impl DevnetConfig {
         for addr in &p2p_peers {
             check_p2p(*addr, allow_private_lan)?;
         }
+        if genesis_timestamp.is_none() && (p2p_listen.is_some() || !p2p_peers.is_empty()) {
+            return Err(ConfigError::MissingGenesisTimestamp);
+        }
         Ok(Self {
             listen,
             genesis_timestamp,
@@ -293,9 +296,14 @@ fn check_p2p(addr: SocketAddr, allow_private_lan: bool) -> Result<(), ConfigErro
 }
 
 fn parse_bool(value: &str) -> Result<bool, ConfigError> {
-    match value {
-        "true" | "\"true\"" => Ok(true),
-        "false" | "\"false\"" => Ok(false),
+    let value = if value.starts_with('"') {
+        unquote(value)?
+    } else {
+        value.to_string()
+    };
+    match value.as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
         _ => Err(ConfigError::SingleNode),
     }
 }
@@ -357,7 +365,11 @@ allow_private_lan = true
 p2p_listen = \"10.0.0.8:18340\"
 p2p_peer = \"192.168.1.9:18341\"
 ";
-        let cfg = DevnetConfig::parse(lan).unwrap();
+        let cfg = DevnetConfig::parse(&format!("genesis_timestamp = 1700000000\n{lan}")).unwrap();
+        assert_eq!(
+            DevnetConfig::parse(lan),
+            Err(ConfigError::MissingGenesisTimestamp)
+        );
         assert!(cfg.allow_private_lan());
         assert_eq!(cfg.p2p_listen().unwrap().to_string(), "10.0.0.8:18340");
         assert_eq!(cfg.p2p_peers().len(), 1);

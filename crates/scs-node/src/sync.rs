@@ -61,6 +61,14 @@ pub const ORPHAN_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// Most orphan bodies kept for one peer. **PROVISIONAL, PQC M2-2.**
 pub const ORPHAN_MAX_PER_PEER: usize = 4;
 
+/// Side-branch headers kept besides the active chain. **PROVISIONAL.**
+const SIDE_HEADER_CAP: usize = 1_024;
+
+/// A peer height more than this far above our best header is ignored.
+///
+/// Stops a claimed `u64::MAX` from pinning [`SyncPhase::HeadersSync`].
+const HEIGHT_HORIZON: u64 = 100_000;
+
 /// Locator entries. The first ten steps are one block, then the step doubles.
 const LOCATOR_CAP: usize = 64;
 
@@ -111,6 +119,8 @@ pub enum Ingest {
     Orphan,
     /// The bytes are not a body this node will keep.
     Rejected,
+    /// The body does not match the header it claims. The header stays valid.
+    Fault,
 }
 
 /// Why a sync step did not finish.
@@ -340,6 +350,9 @@ struct HeaderNode {
 
 struct HeaderTree {
     nodes: HashMap<[u8; 32], HeaderNode>,
+    /// Parent id to the headers that name it. `mark_invalid` walks this
+    /// instead of scanning every header.
+    children: HashMap<[u8; 32], Vec<[u8; 32]>>,
     best: [u8; 32],
     invalid: HashSet<[u8; 32]>,
     next_seen: u64,
@@ -519,49 +532,36 @@ impl HeaderTree {
     }
 
     fn mark_invalid(&mut self, id: [u8; 32]) {
-        self.invalid.insert(id);
-        loop {
-            let extra: Vec<[u8; 32]> = self
-                .nodes
-                .iter()
-                .filter_map(|(node_id, node)| {
-                    if self.invalid.contains(node_id) {
-                        None
-                    } else if self.invalid.contains(&node.header.prev_id) {
-                        Some(*node_id)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            if extra.is_empty() {
-                break;
-            }
-            for extra_id in extra {
-                self.invalid.insert(extra_id);
-            }
-        }
-        self.recompute_best();
-    }
-
-    fn recompute_best(&mut self) {
-        let mut best = None;
-        for (id, node) in &self.nodes {
-            if self.invalid.contains(id) {
+        let mut queue = vec![id];
+        while let Some(current) = queue.pop() {
+            if !self.invalid.insert(current) {
                 continue;
             }
-            match best {
-                None => best = Some((*id, node.work, node.seen)),
-                Some((_, work, seen)) => {
-                    if node.work > work || (node.work == work && node.seen < seen) {
-                        best = Some((*id, node.work, node.seen));
-                    }
-                }
+            if let Some(children) = self.children.get(&current) {
+                queue.extend(children.iter().copied());
             }
         }
-        if let Some((id, _, _)) = best {
-            self.best = id;
+        self.retreat_best();
+    }
+
+    /// If `best` was just invalidated, walk parents to the first header that
+    /// is still usable. This is the height of that branch, not the map size.
+    fn retreat_best(&mut self) {
+        let mut cursor = self.best;
+        while self.invalid.contains(&cursor) {
+            let Some(node) = self.nodes.get(&cursor) else {
+                break;
+            };
+            if node.header.height == 0 {
+                break;
+            }
+            cursor = node.header.prev_id;
         }
+        self.best = cursor;
+    }
+
+    fn link_child(&mut self, parent: [u8; 32], child: [u8; 32]) {
+        self.children.entry(parent).or_default().push(child);
     }
 }
 
@@ -704,6 +704,9 @@ pub struct SyncEngine {
     reorg_refused: bool,
     /// **PROVISIONAL B-N6.** Copied from the chain. Not a consensus constant.
     max_reorg: u64,
+    /// Connected tip. `best` only moves along a branch that can be adopted
+    /// from here without passing [`Self::max_reorg`].
+    active: [u8; 32],
     announced: u64,
     saw_peer: bool,
 }
@@ -734,10 +737,12 @@ impl SyncEngine {
         Ok(Self {
             tree: HeaderTree {
                 nodes,
+                children: HashMap::new(),
                 best: id,
                 invalid: HashSet::new(),
                 next_seen: 1,
             },
+            active: id,
             orphans: OrphanPool::default(),
             bodies: HashMap::new(),
             phase: SyncPhase::Idle,
@@ -811,8 +816,37 @@ impl SyncEngine {
     /// the best header already stored.
     pub fn note_peer_height(&mut self, height: u64) {
         self.saw_peer = true;
-        self.announced = self.announced.max(height);
+        let cap = self.best_height().saturating_add(HEIGHT_HORIZON);
+        if height <= cap {
+            self.announced = self.announced.max(height);
+        }
         self.refresh(false);
+    }
+
+    /// `height` when it is close enough to our best header to affect phase.
+    ///
+    /// `None` means the claim is absurd (for example `u64::MAX`) and must not
+    /// pin [`SyncPhase::HeadersSync`].
+    #[must_use]
+    pub fn credible_height(&self, height: u64) -> Option<u64> {
+        let cap = self.best_height().saturating_add(HEIGHT_HORIZON);
+        if height <= cap {
+            Some(height)
+        } else {
+            None
+        }
+    }
+
+    /// How many headers are stored.
+    #[must_use]
+    pub fn header_len(&self) -> usize {
+        self.tree.nodes.len()
+    }
+
+    /// How many downloaded bodies are stored.
+    #[must_use]
+    pub fn body_len(&self) -> usize {
+        self.bodies.len()
     }
 
     /// Exponentially spaced block ids from the best header back to genesis.
@@ -852,6 +886,81 @@ impl SyncEngine {
         &mut self,
         bytes: &[u8],
         hasher: &mut dyn HeaderHasher,
+        now: u64,
+    ) -> Result<HeaderAdmit, SyncError> {
+        if !self.screened(bytes, now)? {
+            return Ok(HeaderAdmit::Duplicate);
+        }
+        let pow_hash = hasher.hash_header(bytes).map_err(SyncError::Hash)?;
+        self.commit_header(bytes, pow_hash, now)
+    }
+
+    /// Cheap header checks, before proof of work.
+    ///
+    /// `Ok(false)` means the header is already stored. `Ok(true)` means the
+    /// caller should hash it and pass the hash to [`Self::commit_header`].
+    ///
+    /// # Errors
+    ///
+    /// The first check that fails. [`SyncError::ParentUnknown`] means the
+    /// parent is simply not here yet.
+    pub fn screened(&self, bytes: &[u8], now: u64) -> Result<bool, SyncError> {
+        if bytes.len() != HEADER_LEN {
+            return Err(SyncError::Size(bytes.len()));
+        }
+        let header = BlockHeader::decode(bytes)?;
+        if header.encode().as_slice() != bytes {
+            return Err(SyncError::NonCanonical);
+        }
+        if header.version != DEVNET_HEADER_VERSION {
+            return Err(SyncError::Version(header.version));
+        }
+        let id = block_id(bytes);
+        if self.tree.contains(&id) {
+            return Ok(false);
+        }
+        if self.tree.invalid.contains(&id) || self.tree.invalid.contains(&header.prev_id) {
+            return Err(SyncError::InvalidBranch);
+        }
+        let Some(parent) = self.tree.nodes.get(&header.prev_id) else {
+            return Err(SyncError::ParentUnknown);
+        };
+        let expected = parent
+            .header
+            .height
+            .checked_add(1)
+            .ok_or(SyncError::Height)?;
+        if header.height != expected {
+            return Err(SyncError::Height);
+        }
+        parent
+            .context
+            .check_next(
+                BlockTime {
+                    height: header.height,
+                    timestamp: header.timestamp,
+                },
+                now,
+            )
+            .map_err(|err| match err {
+                ContextError::Timestamp(inner) => SyncError::Timestamp(inner),
+                other => SyncError::Context(other),
+            })?;
+        if header.target != parent.context.required_target().to_be_bytes() {
+            return Err(SyncError::Target);
+        }
+        Ok(true)
+    }
+
+    /// Store a header whose proof-of-work hash was computed off the caller's lock.
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`Self::accept_header`].
+    pub fn commit_header(
+        &mut self,
+        bytes: &[u8],
+        pow_hash: [u8; 32],
         now: u64,
     ) -> Result<HeaderAdmit, SyncError> {
         if bytes.len() != HEADER_LEN {
@@ -897,7 +1006,6 @@ impl SyncEngine {
         if header.target != required.to_be_bytes() {
             return Err(SyncError::Target);
         }
-        let pow_hash = hasher.hash_header(bytes).map_err(SyncError::Hash)?;
         if !meets_target(&pow_hash, required) {
             return Err(SyncError::Pow);
         }
@@ -913,6 +1021,7 @@ impl SyncEngine {
         )?;
         let seen = self.tree.next_seen;
         self.tree.next_seen = self.tree.next_seen.saturating_add(1);
+        let prev = header.prev_id;
         self.tree.nodes.insert(
             id,
             HeaderNode {
@@ -923,10 +1032,45 @@ impl SyncEngine {
                 seen,
             },
         );
-        if work > self.tree.nodes[&self.tree.best].work {
+        self.tree.link_child(prev, id);
+        self.consider(id);
+        Ok(HeaderAdmit::New)
+    }
+
+    /// Move `best` only when `id` can be adopted from the connected tip.
+    ///
+    /// A heavier fork past [`Self::max_reorg`] sets [`Self::reorg_refused`]
+    /// and leaves `best` on the adoptable branch.
+    fn consider(&mut self, id: [u8; 32]) {
+        let Some(work) = self.tree.work_of(&id) else {
+            return;
+        };
+        let Some((down, _)) = self.tree.fork_blocks(self.active, id) else {
+            return;
+        };
+        let active_work = self.tree.work_of(&self.active).unwrap_or(U256::ZERO);
+        if down > self.max_reorg {
+            if work > active_work {
+                self.reorg_refused = true;
+            }
+            return;
+        }
+        let best_work = self.tree.work_of(&self.tree.best).unwrap_or(U256::ZERO);
+        let best_seen = self
+            .tree
+            .nodes
+            .get(&self.tree.best)
+            .map(|node| node.seen)
+            .unwrap_or(u64::MAX);
+        let seen = self
+            .tree
+            .nodes
+            .get(&id)
+            .map(|node| node.seen)
+            .unwrap_or(u64::MAX);
+        if work > best_work || (work == best_work && seen < best_seen) {
             self.tree.best = id;
         }
-        Ok(HeaderAdmit::New)
     }
 
     /// A block that extends `parent` at `now`, with those shielded transactions.
@@ -993,27 +1137,64 @@ impl SyncEngine {
         self.accept_header(&body.header().encode(), hasher, now)?;
         let id = chain.connect_body(&body, hasher, now)?;
         self.bodies.insert(id, body);
+        self.active = chain.tip_id();
+        self.prune();
         self.refresh(!self.missing_bodies(&chain.tip_id()).is_empty());
         Ok(id)
+    }
+
+    /// The body is the one `header` commits to: size, canonical tx root, and
+    /// coinbase height. A mismatch is the sender's fault, not the header's.
+    fn body_matches(&self, body: &BlockBody) -> bool {
+        if body.encode().len() > BLOCK_SIZE_CAP || body.check_for_connect().is_err() {
+            return false;
+        }
+        if tx_root_v2(&body.tx_ids()) != body.header().tx_root {
+            return false;
+        }
+        if body.coinbase().height() != body.header().height {
+            return false;
+        }
+        self.tree.bytes(&body.header().id()) == Some(body.header().encode().as_slice())
+    }
+
+    /// Store `body` once. A second different body for the same header is a fault.
+    fn remember_body(&mut self, body: BlockBody) -> Ingest {
+        if !self.body_matches(&body) {
+            return Ingest::Fault;
+        }
+        let id = body.header().id();
+        if let Some(existing) = self.bodies.get(&id) {
+            return if existing.encode() == body.encode() {
+                Ingest::Stored
+            } else {
+                Ingest::Fault
+            };
+        }
+        self.bodies.insert(id, body);
+        Ingest::Stored
     }
 
     /// Remember a body whose header is already in the tree.
     ///
     /// # Errors
     ///
-    /// The header is not in the tree, or the body's header bytes differ.
+    /// The header is not in the tree, or the body does not match it.
+    ///
+    /// An already-stored body is kept. A different body for that header is
+    /// [`SyncError::NonCanonical`] and does not mark the header invalid.
     pub fn insert_body(&mut self, body: BlockBody) -> Result<(), SyncError> {
         let id = body.header().id();
         if self.tree.invalid.contains(&id) {
             return Err(SyncError::InvalidBranch);
         }
-        match self.tree.bytes(&id) {
-            Some(bytes) if bytes == body.header().encode() => {
-                self.bodies.insert(id, body);
-                Ok(())
-            }
-            Some(_) => Err(SyncError::NonCanonical),
-            None => Err(SyncError::ParentUnknown),
+        if !self.tree.contains(&id) {
+            return Err(SyncError::ParentUnknown);
+        }
+        match self.remember_body(body) {
+            Ingest::Stored => Ok(()),
+            Ingest::Fault => Err(SyncError::NonCanonical),
+            Ingest::Orphan | Ingest::Rejected => Err(SyncError::NonCanonical),
         }
     }
 
@@ -1023,24 +1204,32 @@ impl SyncEngine {
     /// to `peer`. The pool stays inside its caps.
     pub fn ingest_body(&mut self, peer: u64, bytes: &[u8]) -> Ingest {
         if bytes.len() > BLOCK_SIZE_CAP {
-            return Ingest::Rejected;
+            return Ingest::Fault;
         }
         let Ok(body) = BlockBody::decode(bytes) else {
-            return Ingest::Rejected;
+            return Ingest::Fault;
         };
         let id = body.header().id();
         if self.tree.invalid.contains(&id) || self.tree.invalid.contains(&body.header().prev_id) {
             return Ingest::Rejected;
         }
         if !self.tree.contains(&id) {
+            if !self.body_matches_unattached(&body) {
+                return Ingest::Fault;
+            }
             self.orphans.insert(peer, id, bytes.to_vec());
             return Ingest::Orphan;
         }
-        if self.tree.bytes(&id) != Some(body.header().encode().as_slice()) {
-            return Ingest::Rejected;
+        self.remember_body(body)
+    }
+
+    /// Size, tx root, and coinbase, before the header is in the tree.
+    fn body_matches_unattached(&self, body: &BlockBody) -> bool {
+        if body.encode().len() > BLOCK_SIZE_CAP || body.check_for_connect().is_err() {
+            return false;
         }
-        self.bodies.insert(id, body);
-        Ingest::Stored
+        tx_root_v2(&body.tx_ids()) == body.header().tx_root
+            && body.coinbase().height() == body.header().height
     }
 
     /// Move orphans whose headers have arrived into the body map.
@@ -1050,10 +1239,7 @@ impl SyncEngine {
             let Ok(body) = BlockBody::decode(&bytes) else {
                 continue;
             };
-            let id = body.header().id();
-            if self.tree.bytes(&id) == Some(body.header().encode().as_slice()) {
-                self.bodies.insert(id, body);
-            }
+            let _ = self.remember_body(body);
         }
     }
 
@@ -1100,6 +1286,7 @@ impl SyncEngine {
         if !self.tree.contains(&active) {
             return Err(SyncError::UnknownTip);
         }
+        self.active = active;
         match self.tree.plan(active, self.max_reorg) {
             Plan::TooDeep { depth, max } => {
                 if !self.reorg_refused {
@@ -1114,9 +1301,75 @@ impl SyncEngine {
             }
             Plan::Keep | Plan::Switch { .. } => {}
         }
+        self.active = chain.tip_id();
+        self.prune();
         let missing = !self.missing_bodies(&chain.tip_id()).is_empty();
         self.refresh(missing);
         Ok(())
+    }
+
+    /// Drop side branches that can no longer win, and cap what remains.
+    fn prune(&mut self) {
+        let active_height = self.tree.height_of(&self.active).unwrap_or(0);
+        let floor = active_height.saturating_sub(self.max_reorg);
+        let mut keep = HashSet::new();
+        for start in [self.active, self.tree.best] {
+            let mut cursor = start;
+            loop {
+                if !keep.insert(cursor) {
+                    break;
+                }
+                let Some(node) = self.tree.nodes.get(&cursor) else {
+                    break;
+                };
+                if node.header.height == 0 {
+                    break;
+                }
+                cursor = node.header.prev_id;
+            }
+        }
+        let stale: Vec<[u8; 32]> = self
+            .tree
+            .nodes
+            .keys()
+            .copied()
+            .filter(|id| {
+                if keep.contains(id) {
+                    return false;
+                }
+                self.tree.height_of(id).unwrap_or(0) <= floor
+            })
+            .collect();
+        for id in stale {
+            self.drop_header(id);
+        }
+        let mut side: Vec<[u8; 32]> = self
+            .tree
+            .nodes
+            .keys()
+            .copied()
+            .filter(|id| !keep.contains(id))
+            .collect();
+        if side.len() > SIDE_HEADER_CAP {
+            side.sort_by_key(|id| self.tree.height_of(id).unwrap_or(0));
+            let overflow = side.len() - SIDE_HEADER_CAP;
+            for id in side.into_iter().take(overflow) {
+                self.drop_header(id);
+            }
+        }
+    }
+
+    fn drop_header(&mut self, id: [u8; 32]) {
+        if id == self.active || id == self.tree.best {
+            return;
+        }
+        self.tree.nodes.remove(&id);
+        self.tree.children.remove(&id);
+        self.tree.invalid.remove(&id);
+        self.bodies.remove(&id);
+        for children in self.tree.children.values_mut() {
+            children.retain(|child| *child != id);
+        }
     }
 
     fn apply_switch<C: TipChain>(
@@ -1403,6 +1656,12 @@ mod tests {
                     .accept_header(&body.header().encode(), &mut hasher, NOW)
                     .expect("side header");
                 left_engine.insert_body(body.clone()).expect("side body");
+                right_engine
+                    .accept_header(&body.header().encode(), &mut hasher, NOW)
+                    .expect("side header on the peer");
+                right_engine
+                    .insert_body(body.clone())
+                    .expect("side body on the peer");
                 parent = body.header().id();
             }
             left_engine
@@ -1469,21 +1728,26 @@ mod tests {
         let fork = engine.ancestor(before.id, 2).expect("fork");
         let mut parent = fork;
         for index in 0..3 {
-            let distinct = diverge(engine.propose(parent, NOW, &[]).expect("side"));
+            let txs;
+            let distinct = if index == 1 {
+                let again = ShieldedTx::new(
+                    vec![Spend {
+                        nullifier: Nullifier::from_bytes([9; 32]),
+                        anchor,
+                    }],
+                    vec![NoteCommitment::from_bytes([4; 32])],
+                )
+                .expect("spent again");
+                txs = vec![again];
+                diverge(engine.propose(parent, NOW, &txs).expect("side"))
+            } else {
+                diverge(engine.propose(parent, NOW, &[]).expect("side"))
+            };
             engine
                 .accept_header(&distinct.header().encode(), &mut hasher, NOW)
                 .expect("side header");
-            let body = if index == 1 {
-                BlockBody::new(
-                    *distinct.header(),
-                    devnet_coinbase(0).expect("coinbase"),
-                    Vec::new(),
-                )
-            } else {
-                distinct
-            };
-            engine.insert_body(body.clone()).expect("store side");
-            parent = body.header().id();
+            engine.insert_body(distinct.clone()).expect("store side");
+            parent = distinct.header().id();
         }
         engine.drive(&mut disk, &mut hasher, NOW).expect("drive");
         assert_eq!(snapshot(&disk), before);
@@ -1506,6 +1770,100 @@ mod tests {
         )
         .expect("reopen");
         assert_eq!(snapshot(&disk), before);
+    }
+
+    #[test]
+    fn a_mismatched_body_does_not_poison_the_honest_header() {
+        let (mut engine, mut chain) = open_state(8);
+        let mut hasher = ZeroHash;
+        let honest = engine
+            .propose(chain.chain().tip_id(), NOW, &[])
+            .expect("honest");
+        engine
+            .accept_header(&honest.header().encode(), &mut hasher, NOW)
+            .expect("header");
+        let evil_tx = ShieldedTx::new(
+            vec![Spend {
+                nullifier: Nullifier::from_bytes([1; 32]),
+                anchor: chain.ledger().root(),
+            }],
+            vec![NoteCommitment::from_bytes([2; 32])],
+        )
+        .expect("tx");
+        let evil = BlockBody::new(*honest.header(), honest.coinbase().clone(), vec![evil_tx]);
+        assert_eq!(engine.ingest_body(9, &evil.encode()), Ingest::Fault);
+        engine.insert_body(honest.clone()).expect("honest body");
+        engine.drive(&mut chain, &mut hasher, NOW).expect("drive");
+        assert_eq!(chain.chain().tip_id(), honest.header().id());
+    }
+
+    #[test]
+    fn a_refused_deep_fork_does_not_stall_the_active_chain() {
+        let (mut engine, mut chain) = open_state(4);
+        let mut hasher = ZeroHash;
+        for _ in 0..6 {
+            engine
+                .extend(&mut chain, &mut hasher, NOW, &[])
+                .expect("stem");
+        }
+        let fork = engine.ancestor(chain.chain().tip_id(), 6).expect("fork");
+        let mut parent = fork;
+        for _ in 0..8 {
+            let body = diverge(engine.propose(parent, NOW, &[]).expect("side"));
+            engine
+                .accept_header(&body.header().encode(), &mut hasher, NOW)
+                .expect("side header");
+            engine.insert_body(body.clone()).expect("side body");
+            parent = body.header().id();
+        }
+        engine.drive(&mut chain, &mut hasher, NOW).expect("refuse");
+        assert!(engine.reorg_refused());
+        let tip = chain.chain().tip_height();
+        engine
+            .extend(&mut chain, &mut hasher, NOW, &[])
+            .expect("honest extension");
+        assert_eq!(chain.chain().tip_height(), tip + 1);
+        assert_eq!(engine.phase(), SyncPhase::Synced);
+    }
+
+    #[test]
+    fn side_headers_behind_the_reorg_window_are_pruned() {
+        let (mut engine, mut chain) = open_state(4);
+        let mut hasher = ZeroHash;
+        for _ in 0..12 {
+            engine
+                .extend(&mut chain, &mut hasher, NOW, &[])
+                .expect("main");
+        }
+        let genesis = engine
+            .ancestor(chain.chain().tip_id(), chain.chain().tip_height())
+            .expect("genesis");
+        for nonce in 1..40u32 {
+            let drafted = engine.propose(genesis, NOW, &[]).expect("side");
+            let mut header = *drafted.header();
+            header.nonce = nonce;
+            let body = BlockBody::new(header, drafted.coinbase().clone(), Vec::new());
+            engine
+                .accept_header(&body.header().encode(), &mut hasher, NOW)
+                .expect("side header");
+        }
+        let before = engine.header_len();
+        assert!(before > 20, "side headers stored: {before}");
+        engine.drive(&mut chain, &mut hasher, NOW).expect("prune");
+        assert!(engine.header_len() <= 13, "headers {}", engine.header_len());
+        assert!(engine.body_len() <= 13);
+    }
+
+    #[test]
+    fn a_max_height_claim_does_not_pin_headers_sync() {
+        let (mut engine, mut chain) = open_state(8);
+        let mut hasher = ZeroHash;
+        engine
+            .extend(&mut chain, &mut hasher, NOW, &[])
+            .expect("block");
+        engine.note_peer_height(u64::MAX);
+        assert_ne!(engine.phase(), SyncPhase::HeadersSync);
+        assert!(engine.credible_height(u64::MAX).is_none());
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]

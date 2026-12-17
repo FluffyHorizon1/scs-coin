@@ -9,7 +9,8 @@
 //! outstanding when its timeout passes is handed to another peer.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use scs_node::body::BlockBody;
@@ -43,6 +44,9 @@ pub trait SyncDrive: Send + Sync {
     /// One message from `peer`. Returns replies for that same peer.
     fn on_message(&self, peer: u64, message: Message) -> Vec<Message>;
 
+    /// The peer sent a bad or unsolicited batch. The runtime disconnects it.
+    fn take_fault(&self, peer: u64) -> bool;
+
     /// Requests to send now. `now` is the scheduler clock, so a test can
     /// move a stalled request past its timeout without sleeping.
     fn poll(&self, now: Instant) -> Vec<(u64, Message)>;
@@ -69,6 +73,9 @@ struct Inner<T> {
     inflight: HashMap<[u8; 32], Inflight>,
     failed: HashMap<[u8; 32], HashSet<u64>>,
     header_wait: HashMap<u64, Instant>,
+    /// Peers that sent a bad or unsolicited header batch, or a body that
+    /// does not match its header. The runtime disconnects them.
+    faults: HashSet<u64>,
 }
 
 /// One devnet node's header and block download.
@@ -76,7 +83,40 @@ struct Inner<T> {
 /// **PQC M2-2.** The phase is [`SyncPhase`]: `Idle`, then `HeadersSync`,
 /// then `BlocksSync`, then `Synced`.
 pub struct ChainSync<T> {
-    inner: Mutex<Inner<T>>,
+    /// Exclusion while `slot` is empty. Not held by a tokio worker: the
+    /// peer runtime calls in via `spawn_blocking`.
+    busy: Mutex<()>,
+    /// `None` only while `busy` is held and the owner is hashing or
+    /// connecting a block. Those steps do not run under this mutex.
+    slot: Mutex<Option<Inner<T>>>,
+}
+
+struct Held<'a, T> {
+    _busy: MutexGuard<'a, ()>,
+    slot: &'a Mutex<Option<Inner<T>>>,
+    inner: Option<Inner<T>>,
+}
+
+impl<T> Deref for Held<'_, T> {
+    type Target = Inner<T>;
+
+    fn deref(&self) -> &Inner<T> {
+        self.inner.as_ref().expect("sync")
+    }
+}
+
+impl<T> DerefMut for Held<'_, T> {
+    fn deref_mut(&mut self) -> &mut Inner<T> {
+        self.inner.as_mut().expect("sync")
+    }
+}
+
+impl<T> Drop for Held<'_, T> {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.take() {
+            *self.slot.lock().expect("sync") = Some(inner);
+        }
+    }
 }
 
 impl<T: TreeHasher + Clone + Send> ChainSync<T> {
@@ -96,7 +136,8 @@ impl<T: TreeHasher + Clone + Send> ChainSync<T> {
     ) -> Result<Self, SyncError> {
         let engine = SyncEngine::open(state.chain())?;
         Ok(Self {
-            inner: Mutex::new(Inner {
+            busy: Mutex::new(()),
+            slot: Mutex::new(Some(Inner {
                 engine,
                 state,
                 hasher,
@@ -107,8 +148,19 @@ impl<T: TreeHasher + Clone + Send> ChainSync<T> {
                 inflight: HashMap::new(),
                 failed: HashMap::new(),
                 header_wait: HashMap::new(),
-            }),
+                faults: HashSet::new(),
+            })),
         })
+    }
+
+    fn hold(&self) -> Held<'_, T> {
+        let busy = self.busy.lock().expect("sync");
+        let inner = self.slot.lock().expect("sync").take().expect("sync");
+        Held {
+            _busy: busy,
+            slot: &self.slot,
+            inner: Some(inner),
+        }
     }
 
     /// Append one empty block on the connected tip.
@@ -126,7 +178,7 @@ impl<T: TreeHasher + Clone + Send> ChainSync<T> {
     ///
     /// The header, the transactions, or the chain refuses the block.
     pub fn extend_txs(&self, txs: &[scs_node::ShieldedTx]) -> Result<[u8; 32], SyncError> {
-        let mut inner = self.inner.lock().expect("sync");
+        let mut inner = self.hold();
         let now = inner.now;
         let Inner {
             engine,
@@ -140,37 +192,25 @@ impl<T: TreeHasher + Clone + Send> ChainSync<T> {
     /// Connected tip id.
     #[must_use]
     pub fn tip_id(&self) -> [u8; 32] {
-        self.inner.lock().expect("sync").state.chain().tip_id()
+        self.hold().state.chain().tip_id()
     }
 
     /// Connected height.
     #[must_use]
     pub fn height(&self) -> u64 {
-        self.inner.lock().expect("sync").state.chain().tip_height()
+        self.hold().state.chain().tip_height()
     }
 
     /// Ledger tree root.
     #[must_use]
     pub fn root(&self) -> [u8; 32] {
-        *self
-            .inner
-            .lock()
-            .expect("sync")
-            .state
-            .ledger()
-            .root()
-            .as_bytes()
+        *self.hold().state.ledger().root().as_bytes()
     }
 
     /// Spent nullifiers, in byte order.
     #[must_use]
     pub fn nullifiers(&self) -> Vec<scs_node::Nullifier> {
-        self.inner
-            .lock()
-            .expect("sync")
-            .state
-            .ledger()
-            .spent_nullifiers()
+        self.hold().state.ledger().spent_nullifiers()
     }
 
     /// Run `f` against the header tree and the connected chain.
@@ -180,7 +220,7 @@ impl<T: TreeHasher + Clone + Send> ChainSync<T> {
         &self,
         f: impl FnOnce(&mut SyncEngine, &mut DevnetState<T>, &mut dyn HeaderHasher, u64) -> R,
     ) -> R {
-        let mut inner = self.inner.lock().expect("sync");
+        let mut inner = self.hold();
         let now = inner.now;
         let Inner {
             engine,
@@ -196,13 +236,13 @@ impl<T: TreeHasher + Clone + Send> ChainSync<T> {
     /// **PROVISIONAL B-N18.**
     #[must_use]
     pub fn best_work(&self) -> [u8; 32] {
-        self.inner.lock().expect("sync").engine.best_work_bytes()
+        self.hold().engine.best_work_bytes()
     }
 
     /// `GET /status` for this node.
     #[must_use]
     pub fn status_line(&self) -> StatusLine {
-        let inner = self.inner.lock().expect("sync");
+        let inner = self.hold();
         let tip = inner.state.chain().tip_id();
         StatusLine {
             phase: inner.engine.phase().as_str(),
@@ -226,17 +266,22 @@ impl<T: TreeHasher + Clone + Send> StatusSource for ChainSync<T> {
 
 impl<T: TreeHasher + Clone + Send> SyncDrive for ChainSync<T> {
     fn on_peer_ready(&self, peer: u64, height: u64, work: [u8; 32]) -> Vec<Message> {
-        let mut inner = self.inner.lock().expect("sync");
+        let mut inner = self.hold();
+        let credible = inner
+            .engine
+            .credible_height(height)
+            .unwrap_or_else(|| inner.engine.best_height());
+        let work = U256::from_be_bytes(work);
         inner.peers.insert(
             peer,
             PeerTip {
-                height,
-                work: U256::from_be_bytes(work),
+                height: credible,
+                work,
             },
         );
-        inner.engine.note_peer_height(height);
+        inner.engine.note_peer_height(credible);
         let mut out = Vec::new();
-        if inner.peer_ahead(height, U256::from_be_bytes(work)) {
+        if inner.peer_ahead(credible, work) {
             out.push(inner.get_headers());
             let clock = inner.clock;
             inner.header_wait.insert(peer, clock);
@@ -245,7 +290,7 @@ impl<T: TreeHasher + Clone + Send> SyncDrive for ChainSync<T> {
     }
 
     fn on_peer_gone(&self, peer: u64) {
-        let mut inner = self.inner.lock().expect("sync");
+        let mut inner = self.hold();
         inner.peers.remove(&peer);
         inner.header_wait.remove(&peer);
         let stale: Vec<[u8; 32]> = inner
@@ -261,13 +306,17 @@ impl<T: TreeHasher + Clone + Send> SyncDrive for ChainSync<T> {
     }
 
     fn on_message(&self, peer: u64, message: Message) -> Vec<Message> {
-        let mut inner = self.inner.lock().expect("sync");
+        let mut inner = self.hold();
         inner.on_message(peer, message)
     }
 
     fn poll(&self, now: Instant) -> Vec<(u64, Message)> {
-        let mut inner = self.inner.lock().expect("sync");
+        let mut inner = self.hold();
         inner.poll(now)
+    }
+
+    fn take_fault(&self, peer: u64) -> bool {
+        self.hold().faults.remove(&peer)
     }
 }
 
@@ -294,13 +343,21 @@ impl<T: TreeHasher + Clone> Inner<T> {
                 out.push(Message::Headers(self.engine.headers_from(&locators, stop)));
             }
             Message::Headers(headers) => {
+                let solicited = self.header_wait.contains_key(&peer);
                 self.header_wait.remove(&peer);
+                if !solicited && !headers.is_empty() {
+                    self.faults.insert(peer);
+                    return out;
+                }
                 let now = self.now;
                 for header in &headers {
                     match self.engine.accept_header(header, &mut self.hasher, now) {
                         Ok(HeaderAdmit::New | HeaderAdmit::Duplicate) => {}
-                        Err(SyncError::ParentUnknown | SyncError::InvalidBranch) => break,
-                        Err(_) => break,
+                        Err(SyncError::ParentUnknown) => break,
+                        Err(_) => {
+                            self.faults.insert(peer);
+                            break;
+                        }
                     }
                 }
                 self.engine.adopt_orphans();
@@ -336,6 +393,9 @@ impl<T: TreeHasher + Clone> Inner<T> {
                         let _ = self.engine.drive(&mut self.state, &mut self.hasher, now);
                     }
                     Ingest::Rejected => {}
+                    Ingest::Fault => {
+                        self.faults.insert(peer);
+                    }
                 }
             }
             Message::NotFound(items) => {

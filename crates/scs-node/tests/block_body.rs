@@ -11,7 +11,7 @@ use scs_ledger::{
 };
 use scs_node::header::tx_root_v2;
 use scs_node::rpc::HeaderHasher;
-use scs_node::{BlockBody, BodyError, DevnetState, ShieldedTx, BLOCK_SIZE_CAP};
+use scs_node::{BlockBody, BodyError, DevnetState, DevnetStateError, ShieldedTx, BLOCK_SIZE_CAP};
 
 const GENESIS: u64 = 1_700_000_000;
 
@@ -83,6 +83,12 @@ fn body_with(spec: &[(u8, u8)]) -> (DevnetState<TestHash>, BlockBody, u64) {
 }
 
 #[test]
+fn a_shielded_txid_is_not_the_coinbase_domain() {
+    let tx = ShieldedTx::new(Vec::new(), vec![NoteCommitment::from_bytes([1; 32])]).expect("tx");
+    assert_ne!(tx.txid(), scs_node::tx::txid(&tx.encode()));
+}
+
+#[test]
 fn encode_and_decode_round_trip() {
     let (_state, body, _) = body_with(&[(1, 1), (0, 2), (2, 0)]);
     let bytes = body.encode();
@@ -135,6 +141,69 @@ fn a_rejected_spend_does_not_move_the_tip() {
 }
 
 #[test]
+fn connect_rejects_an_oversized_body_and_a_repeated_txid() {
+    let (mut state, _, now) = body_with(&[(1, 0)]);
+    let tip = state.chain().tip_id();
+    let digest = state.ledger().state_digest();
+    let anchor = state.ledger().root();
+    let template = state.chain().template(now).expect("template");
+    let coinbase = template.coinbase().clone();
+    let txs: Vec<ShieldedTx> = (0..1_100u16)
+        .map(|index| shielded(index, 64, 0, anchor))
+        .collect();
+    let mut header = *template.header();
+    let provisional = BlockBody::new(header, coinbase.clone(), txs.clone());
+    header.tx_root = tx_root_v2(&provisional.tx_ids());
+    let huge = BlockBody::new(header, coinbase, txs);
+    assert!(huge.encode().len() > BLOCK_SIZE_CAP);
+    assert!(matches!(
+        BlockBody::decode(&huge.encode()),
+        Err(BodyError::TooLarge { .. })
+    ));
+    assert!(matches!(
+        state.connect_block(&huge, &mut ZeroHash, now),
+        Err(DevnetStateError::Body(BodyError::TooLarge { .. }))
+    ));
+    assert_eq!(state.chain().tip_id(), tip);
+    assert_eq!(state.ledger().state_digest(), digest);
+
+    let (mut state, body, now) = body_with(&[(1, 1)]);
+    let tx = body.txs()[0].clone();
+    let template = state.chain().template(now).expect("template");
+    let coinbase = template.coinbase().clone();
+    let mut header = *template.header();
+    let provisional = BlockBody::new(header, coinbase.clone(), vec![tx.clone(), tx.clone()]);
+    header.tx_root = tx_root_v2(&provisional.tx_ids());
+    let dup = BlockBody::new(header, coinbase, vec![tx.clone(), tx]);
+    assert!(matches!(
+        state.connect_block(&dup, &mut ZeroHash, now),
+        Err(DevnetStateError::Body(BodyError::DuplicateTxid))
+    ));
+
+    let empty = ShieldedTx::new(Vec::new(), Vec::new()).expect("empty");
+    let template = state.chain().template(now).expect("template");
+    let coinbase = template.coinbase().clone();
+    let mut header = *template.header();
+    let provisional = BlockBody::new(header, coinbase.clone(), vec![empty.clone()]);
+    header.tx_root = tx_root_v2(&provisional.tx_ids());
+    let blank = BlockBody::new(header, coinbase, vec![empty]);
+    assert!(matches!(
+        state.connect_block(&blank, &mut ZeroHash, now),
+        Err(DevnetStateError::Body(BodyError::EmptyTx))
+    ));
+    assert_eq!(state.chain().tip_id(), tip);
+}
+
+#[test]
+fn a_transaction_count_above_the_cap_does_not_allocate() {
+    let (_state, body, _) = body_with(&[(1, 0)]);
+    let mut bytes = body.encode();
+    let count_at = scs_node::HEADER_LEN + 4 + body.coinbase().encode().len();
+    bytes[count_at..count_at + 4].copy_from_slice(&100_000u32.to_le_bytes());
+    assert_eq!(BlockBody::decode(&bytes), Err(BodyError::Overlong));
+}
+
+#[test]
 fn connect_then_disconnect_restores_one_block() {
     let (mut state, body, now) = body_with(&[(1, 1), (1, 0), (0, 1)]);
     let before = snapshot(&state);
@@ -167,7 +236,12 @@ proptest! {
 
     #[test]
     fn connect_then_disconnect_restores_the_chain_and_the_ledger(
-        spec in proptest::collection::vec((0u8..=2, 0u8..=2), 0..=8)
+        spec in proptest::collection::vec(
+            (0u8..=2, 0u8..=2).prop_filter("needs a spend or a commitment", |(spends, notes)| {
+                *spends > 0 || *notes > 0
+            }),
+            0..=8,
+        )
     ) {
         let (mut state, body, now) = body_with(&spec);
         let before = snapshot(&state);

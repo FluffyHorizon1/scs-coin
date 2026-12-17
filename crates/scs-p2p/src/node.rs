@@ -4,7 +4,7 @@
 //! another peer's ping or the devnet RPC. **PROVISIONAL B-N14, PQC M2.**
 //! Private testnet only. There is no `Addr` relay (**B-N17**).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -17,14 +17,17 @@ use tokio::time::{sleep, timeout};
 use tokio_util::codec::{Decoder, Encoder};
 
 use crate::config::{check_addr, P2pConfig, P2pError};
-use crate::frame::{Frame, FrameCodec};
+use crate::frame::{Frame, FrameCodec, MAX_FRAME};
 use crate::msg::{Message, Version, PROTOCOL_VERSION};
 use crate::sync::SyncDrive;
 use crate::transport::{Plaintext, Transport};
 
 const QUEUE_MESSAGES: usize = 256;
 const QUEUE_BYTES: usize = 16 * 1024 * 1024;
-const RATE_BYTES: usize = 1024 * 1024;
+/// One full frame fits in the bucket. A smaller cap disconnects a normal block.
+const RATE_BYTES: usize = MAX_FRAME;
+const DISCONNECT_LOG: usize = 256;
+const HANDSHAKE_PAYLOAD: usize = 256;
 const RATE_MESSAGES: u32 = 64;
 
 /// A peer the RPC may show.
@@ -65,7 +68,7 @@ struct Table {
     peers: HashMap<u64, PeerSlot>,
     inbound: usize,
     outbound: usize,
-    disconnects: Vec<Disconnect>,
+    disconnects: VecDeque<Disconnect>,
     next_id: u64,
 }
 
@@ -136,11 +139,7 @@ impl Node {
             .map_err(|err| P2pError::Bind(err.to_string()))?;
         check_addr(local, config.allow_private_lan)?;
         let nonce = if config.nonce == 0 {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(1)
-                | 1
+            fresh_nonce()
         } else {
             config.nonce
         };
@@ -148,7 +147,7 @@ impl Node {
             peers: HashMap::new(),
             inbound: 0,
             outbound: 0,
-            disconnects: Vec::new(),
+            disconnects: VecDeque::new(),
             next_id: 1,
         }));
         let (shutdown, shutdown_rx) = watch::channel(false);
@@ -229,7 +228,14 @@ impl Node {
     }
 
     /// Queue a block for the peer at `address`. A full queue disconnects it.
+    ///
+    /// A payload over the frame cap is not queued. The disconnect reason is
+    /// `frame`, not a write timeout.
     pub fn send_block_to(&self, address: &str, bytes: Vec<u8>) {
+        if bytes.len() > Frame::max_payload() {
+            note(&self.table, address.to_string(), "frame");
+            return;
+        }
         let message = Message::Block(bytes);
         let table = self.table.lock().expect("peer table");
         if let Some(peer) = table.peers.values().find(|peer| peer.address == address) {
@@ -237,10 +243,16 @@ impl Node {
         }
     }
 
-    /// Disconnects recorded since start, oldest first.
+    /// Disconnects recorded since start, oldest first. At most 256 are kept.
     #[must_use]
     pub fn disconnects(&self) -> Vec<Disconnect> {
-        self.table.lock().expect("peer table").disconnects.clone()
+        self.table
+            .lock()
+            .expect("peer table")
+            .disconnects
+            .iter()
+            .cloned()
+            .collect()
     }
 }
 
@@ -277,16 +289,31 @@ struct Shared {
     drive: Option<Arc<dyn SyncDrive>>,
 }
 
+fn fresh_nonce() -> u64 {
+    let mut bytes = [0u8; 8];
+    if getrandom::fill(&mut bytes).is_ok() {
+        let nonce = u64::from_le_bytes(bytes) | 1;
+        if nonce != 0 {
+            return nonce;
+        }
+    }
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1)
+        | 1
+}
+
 fn note(table: &Arc<Mutex<Table>>, address: String, reason: &str) {
     eprintln!("p2p disconnect {address}: {reason}");
-    table
-        .lock()
-        .expect("peer table")
-        .disconnects
-        .push(Disconnect {
-            address,
-            reason: reason.to_string(),
-        });
+    let mut table = table.lock().expect("peer table");
+    if table.disconnects.len() == DISCONNECT_LOG {
+        table.disconnects.pop_front();
+    }
+    table.disconnects.push_back(Disconnect {
+        address,
+        reason: reason.to_string(),
+    });
 }
 
 async fn accept_loop(listener: TcpListener, shared: Shared) {
@@ -361,6 +388,7 @@ async fn dial_loop(shared: Shared) {
                 let mut table = shared.table.lock().expect("peer table");
                 table.outbound += 1;
             }
+            delay = shared.config.reconnect_base;
             let shared = shared.clone();
             tokio::spawn(async move {
                 run_peer(stream, peer, false, shared).await;
@@ -400,7 +428,7 @@ async fn run_peer(
         }
     };
     let (mut read, mut write) = stream.into_split();
-    let mut codec = FrameCodec::new();
+    let mut codec = FrameCodec::with_max_payload(HANDSHAKE_PAYLOAD);
     let mut buf = bytes::BytesMut::new();
     let version = Message::Version(Version {
         magic: TESTNET_MAGIC,
@@ -410,6 +438,7 @@ async fn run_peer(
         best_height: shared.config.best_height,
         best_work: shared.config.best_work,
         nonce: shared.nonce,
+        params_digest: shared.config.params_digest,
     });
     if send_message(&mut write, &version, shared.config.write_timeout)
         .await
@@ -429,6 +458,11 @@ async fn run_peer(
     {
         Ok(message) => message,
         Err(reason) => {
+            let reason = if reason == "idle read" {
+                "handshake deadline"
+            } else {
+                reason
+            };
             note(&shared.table, remote.to_string(), reason);
             release(&mut inbound_held, &mut outbound_held);
             return;
@@ -462,6 +496,11 @@ async fn run_peer(
     {
         Ok(message) => message,
         Err(reason) => {
+            let reason = if reason == "idle read" {
+                "handshake deadline"
+            } else {
+                reason
+            };
             note(&shared.table, remote.to_string(), reason);
             release(&mut inbound_held, &mut outbound_held);
             return;
@@ -472,6 +511,7 @@ async fn run_peer(
         release(&mut inbound_held, &mut outbound_held);
         return;
     }
+    codec = FrameCodec::new();
     let (tx, mut rx) = mpsc::channel::<Message>(QUEUE_MESSAGES);
     let queued = Arc::new(AtomicUsize::new(0));
     let id = {
@@ -503,11 +543,31 @@ async fn run_peer(
             }
         }
     }
-    let dead = shared.config.ping_interval + shared.config.read_idle;
+    let mut last_rx = Instant::now();
     let mut since_ping = Instant::now();
+    let mut frame_at: Option<Instant> = None;
+    let mut awaiting_pong = false;
     let mut bucket = Bucket::new();
     loop {
         if *shared.shutdown.borrow() {
+            break;
+        }
+        if buf.is_empty() {
+            frame_at = None;
+        } else {
+            let started = *frame_at.get_or_insert_with(Instant::now);
+            if started.elapsed() >= shared.config.read_idle {
+                note(&shared.table, remote.to_string(), "frame");
+                break;
+            }
+        }
+        if awaiting_pong && since_ping.elapsed() >= shared.config.read_idle {
+            note(&shared.table, remote.to_string(), "idle read");
+            break;
+        }
+        let idle_left = shared.config.read_idle.saturating_sub(last_rx.elapsed());
+        if idle_left.is_zero() {
+            note(&shared.table, remote.to_string(), "idle read");
             break;
         }
         let until_ping = shared
@@ -522,14 +582,16 @@ async fn run_peer(
             }
             _ = sleep(until_ping) => {
                 since_ping = Instant::now();
+                awaiting_pong = true;
                 if enqueue(&tx, &queued, &Message::Ping(shared.nonce)).is_err() {
                     note(&shared.table, remote.to_string(), "outbound queue");
                     break;
                 }
             }
-            incoming = read_message(&mut read, &mut buf, &mut codec, dead) => {
+            incoming = read_message(&mut read, &mut buf, &mut codec, idle_left) => {
                 match incoming {
                     Ok(message) => {
+                        last_rx = Instant::now();
                         if !bucket.allow(message_len(&message)) {
                             note(&shared.table, remote.to_string(), "rate");
                             break;
@@ -541,10 +603,22 @@ async fn run_peer(
                                     break;
                                 }
                             }
+                            Message::Pong(_) => awaiting_pong = false,
                             other => {
                                 if let Some(drive) = &shared.drive {
+                                    let drive = Arc::clone(drive);
+                                    let replies = tokio::task::spawn_blocking(move || {
+                                        drive.on_message(id, other)
+                                    })
+                                    .await
+                                    .unwrap_or_default();
+                                    let drive = shared.drive.as_ref().expect("drive");
+                                    if drive.take_fault(id) {
+                                        note(&shared.table, remote.to_string(), "headers");
+                                        break;
+                                    }
                                     let mut queued_full = false;
-                                    for reply in drive.on_message(id, other) {
+                                    for reply in replies {
                                         if enqueue(&tx, &queued, &reply).is_err() {
                                             queued_full = true;
                                             break;
@@ -572,8 +646,10 @@ async fn run_peer(
                 let Some(message) = outgoing else { break };
                 let weight = message_len(&message).saturating_add(9);
                 queued.fetch_sub(weight, Ordering::Relaxed);
-                if send_message(&mut write, &message, shared.config.write_timeout).await.is_err() {
-                    note(&shared.table, remote.to_string(), "write timeout");
+                if let Err(reason) =
+                    send_message(&mut write, &message, shared.config.write_timeout).await
+                {
+                    note(&shared.table, remote.to_string(), reason);
                     break;
                 }
             }
@@ -598,7 +674,10 @@ async fn sync_loop(shared: Shared) {
         let Some(drive) = &shared.drive else {
             break;
         };
-        let batch = drive.poll(Instant::now());
+        let drive = Arc::clone(drive);
+        let batch = tokio::task::spawn_blocking(move || drive.poll(Instant::now()))
+            .await
+            .unwrap_or_default();
         for (id, message) in batch {
             let table = shared.table.lock().expect("peer table");
             if let Some(peer) = table.peers.get(&id) {
@@ -624,11 +703,14 @@ fn version_reason(their: &Version, shared: &Shared) -> Option<&'static str> {
     if their.nonce == shared.nonce {
         return Some("self");
     }
+    if their.params_digest != shared.config.params_digest {
+        return Some("params");
+    }
     None
 }
 
 fn message_len(message: &Message) -> usize {
-    message.encode().len()
+    message.wire_len()
 }
 
 fn enqueue(tx: &mpsc::Sender<Message>, queued: &AtomicUsize, message: &Message) -> Result<(), ()> {
@@ -645,7 +727,11 @@ fn enqueue(tx: &mpsc::Sender<Message>, queued: &AtomicUsize, message: &Message) 
     Ok(())
 }
 
-async fn send_message<W>(write: &mut W, message: &Message, limit: Duration) -> Result<(), ()>
+async fn send_message<W>(
+    write: &mut W,
+    message: &Message,
+    limit: Duration,
+) -> Result<(), &'static str>
 where
     W: AsyncWriteExt + Unpin,
 {
@@ -655,15 +741,15 @@ where
     };
     let mut codec = FrameCodec::new();
     let mut bytes = bytes::BytesMut::new();
-    Encoder::encode(&mut codec, frame, &mut bytes).map_err(|_| ())?;
+    Encoder::encode(&mut codec, frame, &mut bytes).map_err(|_| "frame")?;
     timeout(limit, write.write_all(&bytes))
         .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?;
+        .map_err(|_| "write timeout")?
+        .map_err(|_| "write timeout")?;
     timeout(limit, write.flush())
         .await
-        .map_err(|_| ())?
-        .map_err(|_| ())
+        .map_err(|_| "write timeout")?
+        .map_err(|_| "write timeout")
 }
 
 async fn read_message<R>(
@@ -686,24 +772,14 @@ where
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(if limit >= Duration::from_secs(20) {
-                "idle read"
-            } else {
-                "handshake deadline"
-            });
+            return Err("idle read");
         }
         let mut tmp = [0u8; 4096];
         match timeout(left, read.read(&mut tmp)).await {
             Ok(Ok(0)) => return Err("eof"),
             Ok(Ok(n)) => buf.extend_from_slice(&tmp[..n]),
             Ok(Err(_)) => return Err("read"),
-            Err(_) => {
-                return Err(if limit >= Duration::from_secs(20) {
-                    "idle read"
-                } else {
-                    "handshake deadline"
-                })
-            }
+            Err(_) => return Err("idle read"),
         }
     }
 }
@@ -738,7 +814,8 @@ impl Bucket {
             )
             .unwrap_or(RATE_MESSAGES);
             self.messages = self.messages.saturating_add(added).min(RATE_MESSAGES);
-            self.at = Instant::now();
+            // Keep the sub-millisecond remainder instead of dropping it.
+            self.at += Duration::from_millis(elapsed as u64);
         }
         if self.messages == 0 || self.bytes < payload {
             return false;

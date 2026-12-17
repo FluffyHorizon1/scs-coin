@@ -23,6 +23,9 @@ use scs_p2p::{Node, P2pConfig};
 /// Prototype circuit depth. **PROVISIONAL, pending Finnian's decision on B-N6.**
 const PROVISIONAL_TREE_DEPTH: u8 = 32;
 
+/// How far a devnet node will roll back. **B-N6 PROVISIONAL.**
+const PROVISIONAL_REORG_DEPTH: u64 = 10;
+
 struct RandomXHeaderHasher {
     inner: Hasher,
 }
@@ -163,19 +166,19 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
             ));
         }
     };
-    // Reorg depth 0 matches ChainParams::devnet_only: nothing rolls back until
-    // a depth is named. The same number is the ledger's limit.
-    // **PROVISIONAL, pending Finnian's decision on B-N6.**
+    // **B-N6 PROVISIONAL.** Ten blocks, pending Finnian's decision, so two
+    // racing miners do not permanently split the devnet. Not a consensus
+    // constant. `ChainParams::devnet_only` still leaves the depth unnamed.
     let mut state = DevnetState::open(
         genesis_timestamp,
         ProvisionalDevnetTree,
         LedgerParams {
             tree_depth: PROVISIONAL_TREE_DEPTH,
             anchors: AnchorRule { max_age: None },
-            max_reorg_depth: 0,
+            max_reorg_depth: PROVISIONAL_REORG_DEPTH,
             coinbase_maturity: PROVISIONAL_COINBASE_MATURITY_BLOCKS,
         },
-        0,
+        PROVISIONAL_REORG_DEPTH,
     )
     .map_err(|err| RunError::Run(err.to_string()))?;
     state
@@ -201,6 +204,15 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
                 .map(|cfg| cfg.p2p_peers().to_vec())
                 .unwrap_or_default();
             peer_config.best_height = height;
+            peer_config.params_digest = scs_node::devnet_params_digest(&scs_node::DevnetParamsId {
+                genesis_id: state.chain().genesis_id(),
+                reorg_depth: PROVISIONAL_REORG_DEPTH,
+                tree_depth: PROVISIONAL_TREE_DEPTH,
+                coinbase_maturity: PROVISIONAL_COINBASE_MATURITY_BLOCKS,
+                anchor_max_age: None,
+                fee_rule: scs_node::CoinbaseFeeRule::SubsidyPlusFees,
+                pow_key_id: TESTNET_KEY,
+            });
             let node = Node::start(peer_config).map_err(|err| RunError::Run(err.to_string()))?;
             Some(std::sync::Arc::new(node))
         }
@@ -225,7 +237,7 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
     println!("hash_compare {hash_compare} (devnet-only; B-N5 is open)");
     println!("tip height {height}");
     println!(
-        "ledger next {ledger_next} (tree depth {PROVISIONAL_TREE_DEPTH}, reorg depth 0; B-N6 is open)"
+        "ledger next {ledger_next} (tree depth {PROVISIONAL_TREE_DEPTH}, reorg depth {PROVISIONAL_REORG_DEPTH}; B-N6 PROVISIONAL)"
     );
     println!("GET /template   POST /submit   GET /tip   GET /peers   GET /status");
     loop {

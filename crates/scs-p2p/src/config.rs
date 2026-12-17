@@ -66,6 +66,8 @@ pub struct P2pConfig {
     pub best_work: [u8; 32],
     /// Process nonce. Zero asks the node to pick one.
     pub nonce: u64,
+    /// [`scs_node::devnet_params_digest`]. Peers must send the same bytes.
+    pub params_digest: [u8; 32],
 }
 
 impl P2pConfig {
@@ -93,6 +95,7 @@ impl P2pConfig {
             best_height: 0,
             best_work: [0; 32],
             nonce: 0,
+            params_digest: [0; 32],
         })
     }
 
