@@ -190,7 +190,9 @@ fn a_peer_that_stops_reading_is_dropped_while_another_still_pings() {
     let slow_addr = slow.local_addr().unwrap().to_string();
     // Larger than the kernel's TCP window, so the write waits on a peer
     // that has stopped reading.
-    left.send_block_to(&slow_addr, vec![0xab; 8 * 1024 * 1024]);
+    // Under the frame cap, with a 1 KiB receive buffer, so the write blocks
+    // on a peer that has stopped reading.
+    left.send_block_to(&slow_addr, vec![0xab; 3 * 1024 * 1024]);
     assert!(
         wait_for(|| {
             left.disconnects()

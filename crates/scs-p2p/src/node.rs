@@ -4,7 +4,8 @@
 //! another peer's ping or the devnet RPC. **PROVISIONAL B-N14, PQC M2.**
 //! Private testnet only. There is no `Addr` relay (**B-N17**).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -17,13 +18,16 @@ use tokio::time::{sleep, timeout};
 use tokio_util::codec::{Decoder, Encoder};
 
 use crate::config::{check_addr, P2pConfig, P2pError};
-use crate::frame::{Frame, FrameCodec};
+use crate::frame::{Frame, FrameCodec, MAX_FRAME};
 use crate::msg::{Message, Version, PROTOCOL_VERSION};
 use crate::transport::{Plaintext, Transport};
 
 const QUEUE_MESSAGES: usize = 256;
 const QUEUE_BYTES: usize = 16 * 1024 * 1024;
-const RATE_BYTES: usize = 1024 * 1024;
+/// One full frame fits in the bucket. A smaller cap disconnects a normal block.
+const RATE_BYTES: usize = MAX_FRAME;
+const DISCONNECT_LOG: usize = 256;
+const HANDSHAKE_PAYLOAD: usize = 256;
 const RATE_MESSAGES: u32 = 64;
 
 /// A peer the RPC may show.
@@ -64,7 +68,7 @@ struct Table {
     peers: HashMap<u64, PeerSlot>,
     inbound: usize,
     outbound: usize,
-    disconnects: Vec<Disconnect>,
+    disconnects: VecDeque<Disconnect>,
     next_id: u64,
 }
 
@@ -120,11 +124,7 @@ impl Node {
             .map_err(|err| P2pError::Bind(err.to_string()))?;
         check_addr(local, config.allow_private_lan)?;
         let nonce = if config.nonce == 0 {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(1)
-                | 1
+            fresh_nonce()
         } else {
             config.nonce
         };
@@ -132,7 +132,7 @@ impl Node {
             peers: HashMap::new(),
             inbound: 0,
             outbound: 0,
-            disconnects: Vec::new(),
+            disconnects: VecDeque::new(),
             next_id: 1,
         }));
         let (shutdown, shutdown_rx) = watch::channel(false);
@@ -209,7 +209,14 @@ impl Node {
     }
 
     /// Queue a block for the peer at `address`. A full queue disconnects it.
+    ///
+    /// A payload over the frame cap is not queued. The disconnect reason is
+    /// `frame`, not a write timeout.
     pub fn send_block_to(&self, address: &str, bytes: Vec<u8>) {
+        if bytes.len() > Frame::max_payload() {
+            note(&self.table, address.to_string(), "frame");
+            return;
+        }
         let message = Message::Block(bytes);
         let table = self.table.lock().expect("peer table");
         if let Some(peer) = table.peers.values().find(|peer| peer.address == address) {
@@ -217,10 +224,16 @@ impl Node {
         }
     }
 
-    /// Disconnects recorded since start, oldest first.
+    /// Disconnects recorded since start, oldest first. At most 256 are kept.
     #[must_use]
     pub fn disconnects(&self) -> Vec<Disconnect> {
-        self.table.lock().expect("peer table").disconnects.clone()
+        self.table
+            .lock()
+            .expect("peer table")
+            .disconnects
+            .iter()
+            .cloned()
+            .collect()
     }
 }
 
@@ -256,16 +269,33 @@ struct Shared {
     transport: Arc<Plaintext>,
 }
 
+fn fresh_nonce() -> u64 {
+    let mut bytes = [0u8; 8];
+    let from_os =
+        std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes));
+    if from_os.is_ok() {
+        let nonce = u64::from_le_bytes(bytes) | 1;
+        if nonce != 0 {
+            return nonce;
+        }
+    }
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1)
+        | 1
+}
+
 fn note(table: &Arc<Mutex<Table>>, address: String, reason: &str) {
     eprintln!("p2p disconnect {address}: {reason}");
-    table
-        .lock()
-        .expect("peer table")
-        .disconnects
-        .push(Disconnect {
-            address,
-            reason: reason.to_string(),
-        });
+    let mut table = table.lock().expect("peer table");
+    if table.disconnects.len() == DISCONNECT_LOG {
+        table.disconnects.pop_front();
+    }
+    table.disconnects.push_back(Disconnect {
+        address,
+        reason: reason.to_string(),
+    });
 }
 
 async fn accept_loop(listener: TcpListener, shared: Shared) {
@@ -379,7 +409,7 @@ async fn run_peer(
         }
     };
     let (mut read, mut write) = stream.into_split();
-    let mut codec = FrameCodec::new();
+    let mut codec = FrameCodec::with_max_payload(HANDSHAKE_PAYLOAD);
     let mut buf = bytes::BytesMut::new();
     let version = Message::Version(Version {
         magic: TESTNET_MAGIC,
@@ -451,6 +481,7 @@ async fn run_peer(
         release(&mut inbound_held, &mut outbound_held);
         return;
     }
+    codec = FrameCodec::new();
     let (tx, mut rx) = mpsc::channel::<Message>(QUEUE_MESSAGES);
     let queued = Arc::new(AtomicUsize::new(0));
     let id = {
@@ -471,11 +502,16 @@ async fn run_peer(
         );
         id
     };
-    let dead = shared.config.ping_interval + shared.config.read_idle;
+    let mut last_rx = Instant::now();
     let mut since_ping = Instant::now();
     let mut bucket = Bucket::new();
     loop {
         if *shared.shutdown.borrow() {
+            break;
+        }
+        let idle_left = shared.config.read_idle.saturating_sub(last_rx.elapsed());
+        if idle_left.is_zero() {
+            note(&shared.table, remote.to_string(), "idle read");
             break;
         }
         let until_ping = shared
@@ -495,9 +531,10 @@ async fn run_peer(
                     break;
                 }
             }
-            incoming = read_message(&mut read, &mut buf, &mut codec, dead) => {
+            incoming = read_message(&mut read, &mut buf, &mut codec, idle_left) => {
                 match incoming {
                     Ok(message) => {
+                        last_rx = Instant::now();
                         if !bucket.allow(message_len(&message)) {
                             note(&shared.table, remote.to_string(), "rate");
                             break;
@@ -523,8 +560,10 @@ async fn run_peer(
                 let Some(message) = outgoing else { break };
                 let weight = message_len(&message).saturating_add(9);
                 queued.fetch_sub(weight, Ordering::Relaxed);
-                if send_message(&mut write, &message, shared.config.write_timeout).await.is_err() {
-                    note(&shared.table, remote.to_string(), "write timeout");
+                if let Err(reason) =
+                    send_message(&mut write, &message, shared.config.write_timeout).await
+                {
+                    note(&shared.table, remote.to_string(), reason);
                     break;
                 }
             }
@@ -571,7 +610,11 @@ fn enqueue(tx: &mpsc::Sender<Message>, queued: &AtomicUsize, message: &Message) 
     Ok(())
 }
 
-async fn send_message<W>(write: &mut W, message: &Message, limit: Duration) -> Result<(), ()>
+async fn send_message<W>(
+    write: &mut W,
+    message: &Message,
+    limit: Duration,
+) -> Result<(), &'static str>
 where
     W: AsyncWriteExt + Unpin,
 {
@@ -581,15 +624,15 @@ where
     };
     let mut codec = FrameCodec::new();
     let mut bytes = bytes::BytesMut::new();
-    Encoder::encode(&mut codec, frame, &mut bytes).map_err(|_| ())?;
+    Encoder::encode(&mut codec, frame, &mut bytes).map_err(|_| "frame")?;
     timeout(limit, write.write_all(&bytes))
         .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?;
+        .map_err(|_| "write timeout")?
+        .map_err(|_| "write timeout")?;
     timeout(limit, write.flush())
         .await
-        .map_err(|_| ())?
-        .map_err(|_| ())
+        .map_err(|_| "write timeout")?
+        .map_err(|_| "write timeout")
 }
 
 async fn read_message<R>(
