@@ -31,9 +31,14 @@ pub trait TreeHasher {
     ///
     /// A hash whose digest is the raw 32 bytes returns `Some(*bytes)` for
     /// every input: there is only one encoding. A hash whose digest is
-    /// field elements returns the canonical limb encoding, which may be a
-    /// different byte string. The ledger stores and looks up that form, and
-    /// rejects a block that carries any other encoding.
+    /// field elements must return the one canonical limb encoding, which
+    /// may be a different byte string, and `canonicalize` of that result
+    /// must be the result again. Returning `Some(*bytes)` for every input
+    /// on a field-element hash would turn the nullifier check off. A
+    /// production hasher of that kind must pass the same checks as
+    /// `field_limb_aliases_collapse_and_canonicalize_is_idempotent`.
+    /// The ledger stores and looks up the canonical form, and rejects a
+    /// block that carries any other encoding.
     fn canonicalize(&self, bytes: &[u8; 32]) -> Option<[u8; 32]>;
 
     /// Whether `bytes` is already the canonical encoding.
@@ -336,5 +341,60 @@ mod tests {
             .snapshot();
         assert_eq!(tree.restore(other), Err(TreeError::SnapshotDepth));
         assert_eq!(tree.root(), root);
+    }
+
+    /// KoalaBear prime. A production field hasher must collapse the same way.
+    const KOALABEAR_P: u32 = (1 << 31) - (1 << 24) + 1;
+
+    #[derive(Clone, Debug)]
+    struct LimbHash;
+
+    impl TreeHasher for LimbHash {
+        const ID: &'static [u8] = b"test/limbs";
+        fn empty_leaf(&self) -> [u8; 32] {
+            [0; 32]
+        }
+        fn combine(&self, _level: u8, left: &[u8; 32], _right: &[u8; 32]) -> [u8; 32] {
+            *left
+        }
+        fn canonicalize(&self, bytes: &[u8; 32]) -> Option<[u8; 32]> {
+            let mut out = [0u8; 32];
+            for limb in 0..8 {
+                let value = u32::from_le_bytes(bytes[4 * limb..4 * limb + 4].try_into().unwrap());
+                let reduced = value % KOALABEAR_P;
+                out[4 * limb..4 * limb + 4].copy_from_slice(&reduced.to_le_bytes());
+            }
+            Some(out)
+        }
+    }
+
+    #[test]
+    fn field_limb_aliases_collapse_and_canonicalize_is_idempotent() {
+        let hasher = LimbHash;
+        let mut canonical = [0u8; 32];
+        for limb in 0..8 {
+            canonical[4 * limb] = 3;
+        }
+        let once = hasher.canonicalize(&canonical).expect("encoding");
+        assert_eq!(hasher.canonicalize(&once), Some(once));
+        assert!(hasher.is_canonical(&once));
+
+        for limb in 0..8 {
+            let mut alias = once;
+            let value = u32::from_le_bytes(alias[4 * limb..4 * limb + 4].try_into().unwrap());
+            alias[4 * limb..4 * limb + 4].copy_from_slice(&(value + KOALABEAR_P).to_le_bytes());
+            assert!(!hasher.is_canonical(&alias));
+            assert_eq!(hasher.canonicalize(&alias), Some(once));
+            let twice = value + 2 * KOALABEAR_P;
+            alias[4 * limb..4 * limb + 4].copy_from_slice(&twice.to_le_bytes());
+            assert_eq!(hasher.canonicalize(&alias), Some(once));
+        }
+
+        let mut saturated = once;
+        saturated[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let reduced = hasher.canonicalize(&saturated).expect("max limb");
+        assert_eq!(hasher.canonicalize(&reduced), Some(reduced));
+        assert!(hasher.is_canonical(&reduced));
+        assert_ne!(reduced, saturated);
     }
 }

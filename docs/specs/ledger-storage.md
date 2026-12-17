@@ -46,6 +46,8 @@ link        = SHA3-ds(".../journal/record/v1", prev_link | len | kind | payload)
 
 Kind `1` is a block (delta encoding, then the 32-byte state digest after it). Kind `2` is an undo (height, then the state digest after it). On open the journal is replayed through the same rules, and each stored digest must equal the recomputed one.
 
+A version-1 block record still stores a nullifier list and an anchor list. Replay zips them by index into spends. Equal lengths are paired. Unequal lengths are rejected and are not applied. A journal written before that pairing, with the same number of nullifiers and anchors, is read as if each nullifier named the anchor at the same index. Private testnet journals are not carried across this change.
+
 | Situation | Result |
 | --- | --- |
 | File ends mid-record, or the final record fails its link, or the tail is all zeros | Torn write from a crash. Cut off, flushed, and reported in `OpenReport::tail`. |
