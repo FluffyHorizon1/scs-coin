@@ -144,9 +144,7 @@ impl Message {
     #[must_use]
     pub fn wire_len(&self) -> usize {
         match self {
-            Self::Version(version) => {
-                4 + 1 + version.network_id.len() + 2 + 32 + 8 + 32 + 8 + 32
-            }
+            Self::Version(version) => 4 + 1 + version.network_id.len() + 2 + 32 + 8 + 32 + 8 + 32,
             Self::Verack => 0,
             Self::Ping(_) | Self::Pong(_) => 8,
             Self::GetHeaders { locators, .. } => 4 + locators.len() * 32 + 32,
