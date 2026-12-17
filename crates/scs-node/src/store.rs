@@ -62,6 +62,13 @@ pub enum ChainStoreError {
     Work,
     /// A filesystem error.
     Io(std::io::ErrorKind),
+    /// The body is over the cap or repeats a transaction id.
+    ///
+    /// **PROVISIONAL B-N19.** Nothing was written.
+    Body(crate::body::BodyError),
+    /// An I/O error happened after a durable write. Further calls are refused
+    /// until the directory is opened again, which recovers the journal tip.
+    Closed,
 }
 
 impl std::fmt::Display for ChainStoreError {
@@ -77,6 +84,8 @@ impl std::fmt::Display for ChainStoreError {
             Self::Header => f.write_str("chain store belongs to another devnet"),
             Self::Work => f.write_str("cumulative work does not match the chain"),
             Self::Io(kind) => write!(f, "I/O error: {kind}"),
+            Self::Body(err) => write!(f, "{err}"),
+            Self::Closed => f.write_str("the chain store is closed after a failed durable write"),
         }
     }
 }
@@ -124,6 +133,8 @@ pub struct DevnetDisk<H> {
     files: ChainFile,
     work: U256,
     chain_params: ChainParams,
+    /// Set after an I/O error that may have left the chain file behind the journal.
+    closed: bool,
 }
 
 impl<H: TreeHasher + Clone> DevnetDisk<H> {
@@ -171,6 +182,7 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
             files,
             work: U256::ZERO,
             chain_params,
+            closed: false,
         };
         if disk.ledger.state().next_height() == 0 && disk.files.records.is_empty() {
             disk.commit_genesis(genesis)?;
@@ -223,14 +235,24 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
         pow: &mut R,
         now: u64,
     ) -> Result<[u8; 32], ChainStoreError> {
-        let (digest, work, id) = self.prepare_block(body, pow, now)?;
+        self.ensure_open()?;
+        let (digest, work, id, trial) = self.prepare_block(body, pow, now)?;
         let mark = self.files.len;
-        self.files.append_block(&body.encode(), digest, work)?;
+        if let Err(err) = self.files.append_block(&body.encode(), digest, work) {
+            self.closed = true;
+            return Err(err);
+        }
         if let Err(err) = self.ledger.commit_block(body.ledger_delta()) {
-            let _ = self.files.truncate(mark);
+            if self.files.truncate(mark).is_err() {
+                self.closed = true;
+            }
             return Err(err.into());
         }
-        self.install_block(body, pow, now, work)?;
+        // The trial chain already passed proof of work. Installing it here
+        // is not a second hash: a hasher failure after the journal commit
+        // would leave the files ahead of memory.
+        self.chain = trial;
+        self.work = work;
         Ok(id)
     }
 
@@ -245,16 +267,28 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
     ///
     /// The shared reorg limit refuses `depth`. Nothing is written in that case.
     pub fn disconnect(&mut self, depth: u64) -> Result<(), ChainStoreError> {
+        self.ensure_open()?;
         if depth == 0 {
             return Ok(());
         }
         let plan = self.plan_undo(depth)?;
         rollback_together_with_store(&mut self.chain, &mut self.ledger, depth)?;
         for step in &plan {
-            self.files.append_undo(step.height, step.post, step.work)?;
+            if let Err(err) = self.files.append_undo(step.height, step.post, step.work) {
+                self.closed = true;
+                return Err(err);
+            }
         }
         self.work = plan[plan.len() - 1].work;
         Ok(())
+    }
+
+    fn ensure_open(&self) -> Result<(), ChainStoreError> {
+        if self.closed {
+            Err(ChainStoreError::Closed)
+        } else {
+            Ok(())
+        }
     }
 
     fn commit_genesis(&mut self, genesis: BlockDelta) -> Result<(), ChainStoreError> {
@@ -267,7 +301,9 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
         let mark = self.files.len;
         self.files.append_block(&body.encode(), digest, work)?;
         if let Err(err) = self.ledger.commit_block(genesis) {
-            let _ = self.files.truncate(mark);
+            if self.files.truncate(mark).is_err() {
+                self.closed = true;
+            }
             return Err(err.into());
         }
         self.work = work;
@@ -279,7 +315,8 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
         body: &BlockBody,
         pow: &mut R,
         now: u64,
-    ) -> Result<([u8; 32], U256, [u8; 32]), ChainStoreError> {
+    ) -> Result<([u8; 32], U256, [u8; 32], Chain), ChainStoreError> {
+        body.check_for_connect().map_err(ChainStoreError::Body)?;
         let expected = self
             .chain
             .tip_height()
@@ -303,21 +340,7 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
             .ok_or(ChainStoreError::Work)?;
         let mut trial = self.chain.clone();
         let id = trial.accept_with_root(&body.header().encode(), pow, now, root)?;
-        Ok((digest, work, id))
-    }
-
-    fn install_block<R: HeaderHasher>(
-        &mut self,
-        body: &BlockBody,
-        pow: &mut R,
-        now: u64,
-        work: U256,
-    ) -> Result<(), ChainStoreError> {
-        let root = tx_root_v2(&body.tx_ids());
-        self.chain
-            .accept_with_root(&body.header().encode(), pow, now, root)?;
-        self.work = work;
-        Ok(())
+        Ok((digest, work, id, trial))
     }
 
     fn plan_undo(&self, depth: u64) -> Result<Vec<UndoStep>, ChainStoreError> {
@@ -438,7 +461,7 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
         pow: &mut R,
         now: u64,
     ) -> Result<(), ChainStoreError> {
-        let (digest, work, _) = self.prepare_block(body, pow, now)?;
+        let (digest, work, _, _) = self.prepare_block(body, pow, now)?;
         self.files.append_block(&body.encode(), digest, work)?;
         Ok(())
     }
@@ -904,6 +927,14 @@ mod tests {
         }
     }
 
+    struct FailHash;
+
+    impl HeaderHasher for FailHash {
+        fn hash_header(&mut self, _header: &[u8]) -> Result<[u8; 32], String> {
+            Err("pow".to_string())
+        }
+    }
+
     struct Temp {
         path: PathBuf,
     }
@@ -995,6 +1026,25 @@ mod tests {
             nullifiers: disk.ledger().spent_nullifiers(),
             anchors: disk.ledger().anchor_roots(),
         }
+    }
+
+    #[test]
+    fn a_hash_failure_writes_nothing_and_the_next_block_still_connects() {
+        let dir = Temp::new("hash-fail");
+        let mut pow = ZeroHash;
+        let mut disk = open_at(&dir.path, &mut pow);
+        let before = disk.chain().tip_id();
+        let now = GENESIS + 30;
+        let template = disk.chain().template(now).expect("template");
+        let body = BlockBody::new(*template.header(), template.coinbase().clone(), Vec::new());
+        let err = disk
+            .connect_block(&body, &mut FailHash, now)
+            .expect_err("hash");
+        assert!(matches!(err, ChainStoreError::Chain(ChainError::Hash(_))));
+        assert_eq!(disk.chain().tip_id(), before);
+        assert_eq!(disk.ledger().next_height(), 1);
+        push(&mut disk, &mut pow, false);
+        assert_ne!(disk.chain().tip_id(), before);
     }
 
     #[test]
