@@ -34,7 +34,7 @@ These are local values so one node can run. They are not consensus parameters an
 
 4. **Genesis is not mined.** The process builds it. Its target is `U256::MAX`, the existing testnet trivial target.
 
-5. **Listen address.** `127.0.0.1:18332` when the config omits `listen`. Any address that is not loopback is refused. Each request's `Host` must be `127.0.0.1`, `localhost`, or `::1`. A port on that header, when present, must be the bound port. A public name is refused, including one that rebinds to loopback.
+5. **Listen address.** `127.0.0.1:18332` when the config omits `listen`. Any address that is not loopback is refused. Each request's `Host` must be `127.0.0.1`, `localhost`, or `[::1]`. A bare `::1` is refused. A port on that header, when present, must be the bound port. A public name is refused, including one that rebinds to loopback.
 
 6. **Genesis timestamp.** The process clock when the config omits `genesis_timestamp`. Two processes started at different times do not share a chain. Nothing is stored yet.
 

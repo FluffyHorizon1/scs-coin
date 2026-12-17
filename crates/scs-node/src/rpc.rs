@@ -8,8 +8,9 @@
 //! - `GET /tip` reports the tip height and block id.
 //!
 //! The listener must be a loopback address. Each request's `Host` header
-//! must name a loopback host as well, so a public DNS name that rebinds to
-//! `127.0.0.1` is refused. A request has five seconds in total. `/submit`
+//! must be `127.0.0.1`, `localhost`, or `[::1]`. IPv6 has to be in brackets;
+//! a bare `::1` is refused. A public DNS name that rebinds to `127.0.0.1`
+//! is refused. A request has five seconds in total. `/submit`
 //! runs the cheap header checks before it asks for a RandomX hash, and it
 //! does not hash after that deadline. This is not a peer-to-peer protocol
 //! and not Stratum. How a miner gets work is still open (`docs/mining.md`);
@@ -150,6 +151,10 @@ fn handle<H: HeaderHasher>(
     listen_port: u16,
 ) {
     let deadline = Instant::now() + REQUEST_BUDGET;
+    // The write timeout is a fresh budget, not the time left on `deadline`.
+    // A slow client can hold this single-threaded loop for about two request
+    // budgets, plus one RandomX hash on `/submit`. That is acceptable on
+    // loopback.
     let _ = stream.set_write_timeout(Some(REQUEST_BUDGET));
     let request = match read_request(&mut stream, deadline, listen_port) {
         Ok(request) => request,
@@ -447,8 +452,10 @@ fn read_within(
     }
 }
 
-/// `Host` must be a loopback name. A port, when present, must be the port
-/// this process bound. A public name that happens to resolve here is refused.
+/// `Host` must be a loopback name: `127.0.0.1`, `localhost`, or `[::1]`.
+/// IPv6 must be in brackets. A bare `::1` is refused. A port, when present,
+/// must be the port this process bound. A public name that happens to
+/// resolve here is refused.
 fn loopback_host(value: &str, listen_port: u16) -> Result<(), String> {
     let value = value.trim();
     if value.is_empty() || value.len() > 253 || value.bytes().any(|byte| byte.is_ascii_whitespace())
@@ -488,8 +495,9 @@ fn split_host(value: &str) -> Result<(&str, Option<u16>), String> {
             .map_err(|_| "host is not loopback".to_string())?;
         return Ok((host, Some(port)));
     }
+    // RFC 7230 puts IPv6 in brackets. A bare `::1` is not a host here.
     if value.matches(':').count() > 1 {
-        return Ok((value, None));
+        return Err("host is not loopback".to_string());
     }
     if let Some((host, port)) = value.split_once(':') {
         if host.is_empty() || port.is_empty() {
@@ -643,7 +651,7 @@ mod tests {
         );
         let rejected = exchange(server.addr(), &request);
         assert!(rejected.starts_with("HTTP/1.1 400"), "{rejected}");
-        let tip = exchange(server.addr(), "GET /tip HTTP/1.1\r\nHost: ::1\r\n\r\n");
+        let tip = exchange(server.addr(), "GET /tip HTTP/1.1\r\nHost: [::1]\r\n\r\n");
         assert!(body_of(&tip).contains("height=0"));
     }
 
@@ -679,7 +687,8 @@ mod tests {
         assert!(loopback_host("localhost", 18332).is_ok());
         assert!(loopback_host("LOCALHOST", 18332).is_ok());
         assert!(loopback_host("[::1]", 18332).is_ok());
-        assert!(loopback_host("::1", 18332).is_ok());
+        assert!(loopback_host("::1", 18332).is_err());
+        assert!(loopback_host("::1:18332", 18332).is_err());
         assert!(loopback_host("127.0.0.1:18332", 18332).is_ok());
         assert!(loopback_host("[::1]:18332", 18332).is_ok());
         assert!(loopback_host("localhost:18332", 18332).is_ok());
