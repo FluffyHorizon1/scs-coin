@@ -842,4 +842,40 @@ impl Bucket {
         self.bytes -= payload;
         true
     }
+
+    #[cfg(test)]
+    fn rewind(&mut self, ms: u64) {
+        self.at = Instant::now() - Duration::from_millis(ms);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Bucket;
+
+    #[test]
+    fn uneven_message_gaps_keep_the_fractional_tokens() {
+        let mut bucket = Bucket::new();
+        // Spend the opening burst so only the refill is under test.
+        let mut spent = 0;
+        while bucket.allow(1) {
+            spent += 1;
+        }
+        assert!(spent > 0);
+        // 50 messages a second, alternating 10ms and 30ms. Flooring each
+        // gap on its own credits one token per 40ms (25 in a second).
+        // Keeping the spare milliseconds credits both.
+        let mut accepted = 0;
+        for step in 0..50 {
+            let gap = if step % 2 == 0 { 10 } else { 30 };
+            bucket.rewind(gap);
+            if bucket.allow(1) {
+                accepted += 1;
+            }
+        }
+        assert!(
+            accepted > 40,
+            "accepted {accepted} of 50; fractional tokens were dropped"
+        );
+    }
 }
