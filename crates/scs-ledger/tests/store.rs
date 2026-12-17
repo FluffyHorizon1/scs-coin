@@ -149,8 +149,7 @@ fn damage_before_the_final_record_is_a_hard_error() {
     }
     let original = std::fs::read(&path).expect("read");
     let len = original.len();
-    // Flip one byte at a time across the middle of the file (skipping the
-    // final record, whose damage reads as a torn write).
+    // Flip one byte at a time across the middle of the file.
     let mut hard = 0;
     for at in (64..len - 400).step_by(37) {
         let mut b = original.clone();
@@ -169,6 +168,89 @@ fn damage_before_the_final_record_is_a_hard_error() {
         assert_eq!(std::fs::read(&path).expect("read").len(), len);
     }
     assert!(hard > 10);
+}
+
+#[test]
+fn a_full_length_final_record_with_a_bad_link_is_not_truncated() {
+    let dir = TempDir::new("full-link");
+    let path = dir.file("ledger.journal");
+    {
+        let (mut s, _) = open(&path);
+        build(&mut s, 3);
+    }
+    let original = std::fs::read(&path).expect("read");
+    let mut damaged = original.clone();
+    let at = damaged.len() - 40;
+    damaged[at] ^= 0x20;
+    std::fs::write(&path, &damaged).expect("write");
+    match LedgerStore::open(&path, TestHash, params(None, 8)) {
+        Err(StoreError::Corrupt {
+            reason: "record link",
+            ..
+        }) => {}
+        other => panic!("expected a hard error, got {other:?}"),
+    }
+    assert_eq!(std::fs::read(&path).expect("read"), damaged);
+}
+
+fn last_record_start(bytes: &[u8]) -> usize {
+    let body_len = u32::from_le_bytes(bytes[10..14].try_into().unwrap()) as usize;
+    let mut at = 14 + body_len + 32;
+    let mut last = at;
+    while at + 13 <= bytes.len() {
+        let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let next = at + 13 + len + 32;
+        if next > bytes.len() {
+            break;
+        }
+        last = at;
+        if next == bytes.len() {
+            break;
+        }
+        at = next;
+    }
+    last
+}
+
+#[test]
+fn a_flipped_byte_in_the_final_link_is_not_truncated() {
+    let dir = TempDir::new("link-flip");
+    let path = dir.file("ledger.journal");
+    {
+        let (mut s, _) = open(&path);
+        build(&mut s, 2);
+    }
+    let original = std::fs::read(&path).expect("read");
+    let mut damaged = original.clone();
+    let end = damaged.len() - 1;
+    damaged[end] ^= 0xff;
+    std::fs::write(&path, &damaged).expect("write");
+    match LedgerStore::open(&path, TestHash, params(None, 8)) {
+        Err(StoreError::Corrupt {
+            reason: "record link",
+            ..
+        }) => {}
+        other => panic!("expected a hard error, got {other:?}"),
+    }
+    assert_eq!(std::fs::read(&path).expect("read"), damaged);
+}
+
+#[test]
+fn a_full_length_zero_body_is_a_torn_tail() {
+    let dir = TempDir::new("zero-body");
+    let path = dir.file("ledger.journal");
+    {
+        let (mut s, _) = open(&path);
+        build(&mut s, 2);
+    }
+    let original = std::fs::read(&path).expect("read");
+    let start = last_record_start(&original);
+    let mut damaged = original.clone();
+    damaged[start + 13..].fill(0);
+    std::fs::write(&path, &damaged).expect("write");
+    let (_store, report) = LedgerStore::open(&path, TestHash, params(None, 8)).expect("torn");
+    assert!(matches!(report.tail, Tail::Torn { .. }));
+    assert_eq!(std::fs::read(&path).expect("read").len(), start);
 }
 
 #[test]
