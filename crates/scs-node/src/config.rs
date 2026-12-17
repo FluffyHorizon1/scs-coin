@@ -225,9 +225,14 @@ fn unquote(value: &str) -> Result<String, ConfigError> {
 }
 
 fn parse_bool(value: &str) -> Result<bool, ConfigError> {
-    match value {
-        "true" | "\"true\"" => Ok(true),
-        "false" | "\"false\"" => Ok(false),
+    let value = if value.starts_with('"') {
+        unquote(value)?
+    } else {
+        value.to_string()
+    };
+    match value.as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
         _ => Err(ConfigError::SingleNode),
     }
 }

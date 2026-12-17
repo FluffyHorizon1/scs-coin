@@ -23,6 +23,12 @@ use scs_ledger::{BlockDelta, NoteCommitment, Nullifier, Root, Spend};
 use crate::header::{BlockHeader, HeaderError, DEVNET_HEADER_VERSION, HEADER_LEN};
 use crate::tx::{txid, CoinbaseTx, TxError};
 
+/// Most shielded transactions in one block.
+///
+/// **PROVISIONAL B-N19.** This bounds the vector `decode` allocates. A block
+/// that needs more transactions is a new version, not a silent raise.
+pub const MAX_TXS_PER_BLOCK: usize = 4_096;
+
 /// Largest encoded block body, in bytes.
 ///
 /// **PROVISIONAL B-N19.** `4_194_304` is the devnet cap until Finnian decides.
@@ -193,6 +199,44 @@ impl BlockBody {
         ids
     }
 
+    /// Reject a body no peer could decode, or that repeats a transaction id.
+    ///
+    /// `connect` calls this so a locally built body cannot enter the chain
+    /// when its encoding is over [`BLOCK_SIZE_CAP`]. An empty shielded
+    /// transaction (no spends and no commitments) is rejected, and so is a
+    /// second copy of any transaction id in the block, including the coinbase.
+    /// **PROVISIONAL B-N19.**
+    ///
+    /// # Errors
+    ///
+    /// [`BodyError::TooLarge`], [`BodyError::Overlong`], [`BodyError::EmptyTx`],
+    /// or [`BodyError::DuplicateTxid`].
+    pub fn check_for_connect(&self) -> Result<(), BodyError> {
+        if self.txs.len() > MAX_TXS_PER_BLOCK {
+            return Err(BodyError::Overlong);
+        }
+        let len = self.encode().len();
+        if len > BLOCK_SIZE_CAP {
+            return Err(BodyError::TooLarge {
+                len,
+                cap: BLOCK_SIZE_CAP,
+            });
+        }
+        let mut seen = std::collections::HashSet::with_capacity(1 + self.txs.len());
+        if !seen.insert(self.coinbase.txid()) {
+            return Err(BodyError::DuplicateTxid);
+        }
+        for tx in &self.txs {
+            if tx.spends.is_empty() && tx.commitments.is_empty() {
+                return Err(BodyError::EmptyTx);
+            }
+            if !seen.insert(tx.txid()) {
+                return Err(BodyError::DuplicateTxid);
+            }
+        }
+        Ok(())
+    }
+
     /// Ledger effect of the shielded transactions.
     ///
     /// The devnet coinbase placeholder is not a note, so `coinbase` on the
@@ -275,7 +319,7 @@ impl BlockBody {
             return Err(BodyError::NonCanonical);
         }
         rest = after;
-        let tx_cap = rest.len() / MIN_TX_RECORD;
+        let tx_cap = (rest.len() / MIN_TX_RECORD).min(MAX_TXS_PER_BLOCK);
         let tx_count = read_count(&mut rest, MIN_TX_RECORD, tx_cap)?;
         let mut txs = Vec::with_capacity(tx_count);
         for _ in 0..tx_count {
@@ -333,6 +377,10 @@ pub enum BodyError {
     TxVersion(u16),
     /// The bytes are not the canonical encoding of the value they decode to.
     NonCanonical,
+    /// A shielded transaction has no spends and no commitments.
+    EmptyTx,
+    /// The same transaction id appears twice in the block.
+    DuplicateTxid,
 }
 
 impl fmt::Display for BodyError {
@@ -356,6 +404,8 @@ impl fmt::Display for BodyError {
                 write!(f, "shielded transaction version {version} is not 1")
             }
             Self::NonCanonical => f.write_str("the block body is not canonical"),
+            Self::EmptyTx => f.write_str("a shielded transaction has no spends and no commitments"),
+            Self::DuplicateTxid => f.write_str("a transaction id is repeated in the block"),
         }
     }
 }
