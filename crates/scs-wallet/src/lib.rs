@@ -7,7 +7,8 @@
 //!
 //! - [`seed`]: the 32-byte master seed, and derivation of every key from it.
 //! - [`keys`]: the ML-KEM-768 receive keys, ML-DSA-65 approval keys and the
-//!   in-pool spend seed that ADR 0010 names, and a wallet fingerprint.
+//!   in-pool spend seed that ADR 0010 names, a cold-device approval of a
+//!   32-byte spend sighash, and a wallet fingerprint.
 //! - [`keystore`]: the seed sealed under a passphrase (Argon2id and
 //!   XChaCha20-Poly1305), with a strict, versioned byte format.
 //! - [`fs`]: atomic, owner-only keystore files.
@@ -42,6 +43,6 @@ pub mod keystore;
 pub mod seed;
 
 pub use error::WalletError;
-pub use keys::{Fingerprint, WalletKeys};
+pub use keys::{verify_approval, Fingerprint, WalletKeys, COLD_APPROVAL_CONTEXT, SIGHASH_LEN};
 pub use keystore::{KdfParams, Keystore, Passphrase};
 pub use seed::MasterSeed;

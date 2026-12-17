@@ -229,7 +229,8 @@ impl Keystore {
         buf[0] = PAYLOAD_KIND_SEED;
         buf[1..].copy_from_slice(seed.expose());
 
-        let cipher = XChaCha20Poly1305::new(&(*key).into());
+        let cipher =
+            XChaCha20Poly1305::new_from_slice(key.as_slice()).expect("the derived key is 32 bytes");
         let tag = cipher
             .encrypt_inout_detached(&XNonce::from(nonce), &header, buf.as_mut_slice().into())
             .map_err(|_| WalletError::Decrypt)?;
@@ -263,7 +264,8 @@ impl Keystore {
         let tag =
             Tag::try_from(&self.ciphertext[PAYLOAD_LEN..]).map_err(|_| WalletError::Decrypt)?;
 
-        let cipher = XChaCha20Poly1305::new(&(*key).into());
+        let cipher =
+            XChaCha20Poly1305::new_from_slice(key.as_slice()).expect("the derived key is 32 bytes");
         cipher
             .decrypt_inout_detached(
                 &XNonce::from(self.nonce),

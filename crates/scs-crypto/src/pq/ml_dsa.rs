@@ -19,6 +19,13 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::{check_context, random_bytes, to_array, Algorithm, PqError};
 
+/// FIPS 204 context for a node identity signature. Out of the shielded pool.
+pub const CONTEXT_NODE_IDENTITY: &[u8] = b"scs-coin/testnet/ml-dsa-65/node-identity/v1";
+/// FIPS 204 context for release signing. Out of the shielded pool.
+pub const CONTEXT_RELEASE: &[u8] = b"scs-coin/testnet/ml-dsa-65/release/v1";
+/// FIPS 204 context for cold-device approval of a spend sighash.
+pub const CONTEXT_COLD_APPROVAL: &[u8] = b"scs-coin/testnet/cold-approval/v1";
+
 /// Public-key length in bytes, FIPS 204 Table 2.
 pub const PUBLIC_KEY_LEN: usize = 1952;
 /// Expanded secret-key length in bytes, FIPS 204 Table 2.
@@ -73,6 +80,7 @@ impl PublicKey {
     ///
     /// # Errors
     ///
+    /// [`PqError::ContextEmpty`] for an empty context,
     /// [`PqError::ContextTooLong`] for a context over 255 bytes, and
     /// [`PqError::Verification`] for any signature that does not verify,
     /// including a malformed one.
@@ -82,7 +90,7 @@ impl PublicKey {
         context: &[u8],
         signature: &Signature,
     ) -> Result<(), PqError> {
-        check_context(context)?;
+        require_context(context)?;
         ml_dsa_65::verify(&self.0, message, context, &signature.0)
             .map_err(|_| PqError::Verification)
     }
@@ -115,18 +123,22 @@ impl SecretKey {
     #[must_use]
     pub fn generate() -> Self {
         let seed = random_bytes::<SEED_LEN>();
-        Self::from_seed(*seed)
+        Self::from_seed(&seed)
     }
 
     /// Derive a key from a 32-byte seed `ξ` (FIPS 204
     /// `ML-DSA.KeyGen_internal`). The same seed always gives the same key.
     ///
-    /// The seed is zeroized before this function returns. Store the seed, not
-    /// the expanded key.
+    /// The seed is borrowed. This function copies it into a local array
+    /// for the backend call and zeroizes that local array before returning.
+    /// `[u8; N]` is `Copy`, so the backend holds another copy. This function
+    /// does not clear that copy, and it does not claim that the backend does.
+    /// Store the seed, not the expanded key.
     #[must_use]
-    pub fn from_seed(mut seed: [u8; SEED_LEN]) -> Self {
-        let pair = ml_dsa_65::generate_key_pair(seed);
-        seed.zeroize();
+    pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
+        let mut owned = *seed;
+        let pair = ml_dsa_65::generate_key_pair(owned);
+        owned.zeroize();
         Self {
             sk: pair.signing_key,
             pk: PublicKey(pair.verification_key),
@@ -175,26 +187,44 @@ impl SecretKey {
     ///
     /// # Errors
     ///
+    /// [`PqError::ContextEmpty`] for an empty context,
     /// [`PqError::ContextTooLong`] for a context over 255 bytes, and
     /// [`PqError::Signing`] if the backend's rejection-sampling loop gives up,
     /// which FIPS 204 makes vanishingly unlikely.
     pub fn sign(&self, message: &[u8], context: &[u8]) -> Result<Signature, PqError> {
+        // Reject the context before sampling, so a bad context does not
+        // leave signing randomness on the stack.
+        require_context(context)?;
         let rnd = random_bytes::<SIGNING_RANDOMNESS_SIZE>();
-        self.sign_with(message, context, *rnd)
+        self.sign_with(message, context, &rnd)
     }
 
     /// Signing with caller-supplied `rnd`. Test vectors only.
+    ///
+    /// `rnd` stays in [`Zeroizing`] for the whole call. The context is
+    /// checked before the backend is invoked. `libcrux-ml-dsa` takes the
+    /// 32 bytes by value, so that library holds its own copy; this wrapper
+    /// does not keep a second plain array.
     pub(crate) fn sign_with(
         &self,
         message: &[u8],
         context: &[u8],
-        mut rnd: [u8; SIGNING_RANDOMNESS_SIZE],
+        rnd: &Zeroizing<[u8; SIGNING_RANDOMNESS_SIZE]>,
     ) -> Result<Signature, PqError> {
-        check_context(context)?;
-        let sig = ml_dsa_65::sign(&self.sk, message, context, rnd).map_err(|_| PqError::Signing);
-        rnd.zeroize();
-        sig.map(Signature)
+        require_context(context)?;
+        let bytes: &[u8; SIGNING_RANDOMNESS_SIZE] = rnd;
+        ml_dsa_65::sign(&self.sk, message, context, *bytes)
+            .map(Signature)
+            .map_err(|_| PqError::Signing)
     }
+}
+
+/// ML-DSA contexts in this crate are non-empty and at most 255 bytes.
+fn require_context(context: &[u8]) -> Result<(), PqError> {
+    if context.is_empty() {
+        return Err(PqError::ContextEmpty);
+    }
+    check_context(context)
 }
 
 impl Drop for SecretKey {
@@ -255,6 +285,7 @@ impl fmt::Debug for Signature {
 mod tests {
     use super::*;
     use crate::pq::acvp::{hex, Vectors};
+    use zeroize::Zeroizing;
 
     const CTX: &[u8] = b"scs-coin/test/v1";
 
@@ -264,6 +295,37 @@ mod tests {
         assert_eq!(sk.public_key().as_bytes().len(), 1952);
         assert_eq!(sk.to_expanded_bytes().len(), 4032);
         assert_eq!(sk.sign(b"m", CTX).unwrap().as_bytes().len(), 3309);
+    }
+
+    #[test]
+    fn signing_contexts_are_distinct() {
+        let contexts = [
+            CONTEXT_NODE_IDENTITY,
+            CONTEXT_RELEASE,
+            CONTEXT_COLD_APPROVAL,
+        ];
+        for (i, left) in contexts.iter().enumerate() {
+            for right in contexts.iter().skip(i + 1) {
+                assert_ne!(left, right);
+            }
+        }
+        let sk = SecretKey::from_seed(&[4; SEED_LEN]);
+        let message = [9u8; 32];
+        for context in contexts {
+            let signature = sk.sign(&message, context).expect("sign");
+            sk.public_key()
+                .verify(&message, context, &signature)
+                .expect("same context");
+            for other in contexts {
+                if other == context {
+                    continue;
+                }
+                assert_eq!(
+                    sk.public_key().verify(&message, other, &signature),
+                    Err(PqError::Verification)
+                );
+            }
+        }
     }
 
     #[test]
@@ -302,12 +364,17 @@ mod tests {
     #[test]
     fn context_length_is_limited() {
         let sk = SecretKey::generate();
+        assert_eq!(sk.sign(b"m", b"").unwrap_err(), PqError::ContextEmpty);
         assert!(sk.sign(b"m", &[0; 255]).is_ok());
         assert_eq!(
             sk.sign(b"m", &[0; 256]).unwrap_err(),
             PqError::ContextTooLong
         );
         let sig = sk.sign(b"m", CTX).unwrap();
+        assert_eq!(
+            sk.public_key().verify(b"m", b"", &sig),
+            Err(PqError::ContextEmpty)
+        );
         assert_eq!(
             sk.public_key().verify(b"m", &[0; 256], &sig),
             Err(PqError::ContextTooLong)
@@ -316,8 +383,8 @@ mod tests {
 
     #[test]
     fn seed_and_expanded_bytes_round_trip() {
-        let a = SecretKey::from_seed([9; SEED_LEN]);
-        let b = SecretKey::from_seed([9; SEED_LEN]);
+        let a = SecretKey::from_seed(&[9; SEED_LEN]);
+        let b = SecretKey::from_seed(&[9; SEED_LEN]);
         assert_eq!(a.public_key(), b.public_key());
         let c = SecretKey::from_expanded_bytes(&*a.to_expanded_bytes(), a.public_key().clone())
             .unwrap();
@@ -346,7 +413,8 @@ mod tests {
         let v = Vectors::load(include_str!("../../tests/data/acvp/ml_dsa_65_keygen.txt"));
         assert_eq!(v.len(), 25);
         for t in v.iter() {
-            let sk = SecretKey::from_seed(hex(t.get("seed")).try_into().unwrap());
+            let seed: [u8; SEED_LEN] = hex(t.get("seed")).try_into().unwrap();
+            let sk = SecretKey::from_seed(&seed);
             assert_eq!(
                 sk.public_key().as_bytes()[..],
                 hex(t.get("pk"))[..],
@@ -372,9 +440,9 @@ mod tests {
                 sk: ml_dsa_65::MLDSA65SigningKey::new(hex(t.get("sk")).try_into().unwrap()),
                 pk: PublicKey::from_bytes(&[0; PUBLIC_KEY_LEN]).unwrap(),
             };
-            let rnd = hex(t.get("rnd")).try_into().unwrap();
+            let rnd = Zeroizing::new(hex(t.get("rnd")).try_into().unwrap());
             let sig = sk
-                .sign_with(&hex(t.get("message")), &hex(t.get("context")), rnd)
+                .sign_with(&hex(t.get("message")), &hex(t.get("context")), &rnd)
                 .unwrap();
             assert_eq!(
                 sig.as_bytes()[..],
