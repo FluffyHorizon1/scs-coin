@@ -16,6 +16,7 @@ The tail rate, the 18,000,000 target, the 1,600,000 pre-mine, and 15-decimal `u1
 | [0008](0008-two-limb-range-proofs.md) | Provisional two-limb split of a `u128` amount. The Bulletproofs+ plan is superseded in part by [ADR 0010](0010-pq-transaction-model.md). The limb split remains. |
 | [0010](0010-pq-transaction-model.md) | Post-quantum transaction model. Hash-based STARK shielded pool, private from day one. Not built. Not audited. Finnian, relayed by Han, 5 Dec 2026. Legal Counsel review pending. |
 | [0011](0011-plonky3-prover.md) | Prover: Plonky3 uni-STARK with hiding FRI at 128 proven bits (KoalaBear, degree-5 extension). Testnet parameters. Orchard-style notes and nullifiers. Decided by Finnian, 10 Dec 2026. |
+| [0012](0012-p2p-transport.md) | Devnet peer transport. Tokio, plaintext, loopback. **PROVISIONAL B-N14 through B-N23.** PQC M2. Not a mainnet network. |
 
 There is no ADR 0009. That number was used on a draft that was not merged and is not a decision of this repository. ADR 0010 is the next record after ADR 0008.
 

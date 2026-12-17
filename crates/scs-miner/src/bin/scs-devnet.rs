@@ -18,6 +18,7 @@ use scs_miner::pow::{Hasher, HasherOptions, Mode, PowError, TESTNET_KEY};
 use scs_node::config::{DevnetConfig, DEFAULT_LISTEN};
 use scs_node::rpc::{DevnetServer, HeaderHasher};
 use scs_node::{DevnetState, ProvisionalDevnetTree, HASH_ORDER};
+use scs_p2p::{Node, P2pConfig};
 
 /// Prototype circuit depth. **PROVISIONAL, pending Finnian's decision on B-N6.**
 const PROVISIONAL_TREE_DEPTH: u8 = 32;
@@ -188,10 +189,44 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
     let height = state.chain().tip_height();
     let ledger_next = state.ledger().next_height();
     let genesis_id = hex_id(&state.chain().genesis_id());
+    let peers = match file.as_ref().and_then(DevnetConfig::p2p_listen) {
+        Some(p2p_listen) => {
+            let mut peer_config = P2pConfig::devnet(0, state.chain().genesis_id())
+                .map_err(|err| RunError::Run(err.to_string()))?;
+            peer_config.listen = p2p_listen;
+            peer_config.allow_private_lan =
+                file.as_ref().is_some_and(DevnetConfig::allow_private_lan);
+            peer_config.peers = file
+                .as_ref()
+                .map(|cfg| cfg.p2p_peers().to_vec())
+                .unwrap_or_default();
+            peer_config.best_height = height;
+            peer_config.params_digest = scs_node::devnet_params_digest(&scs_node::DevnetParamsId {
+                genesis_id: state.chain().genesis_id(),
+                reorg_depth: 0,
+                tree_depth: PROVISIONAL_TREE_DEPTH,
+                coinbase_maturity: PROVISIONAL_COINBASE_MATURITY_BLOCKS,
+                anchor_max_age: None,
+                fee_rule: scs_node::CoinbaseFeeRule::SubsidyPlusFees,
+                pow_key_id: TESTNET_KEY,
+            });
+            let node = Node::start(peer_config).map_err(|err| RunError::Run(err.to_string()))?;
+            Some(std::sync::Arc::new(node))
+        }
+        None => None,
+    };
     eprintln!("building the RandomX light-mode cache (256 MiB)");
-    let server = DevnetServer::start_with_ledger(listen, state, || {
-        RandomXHeaderHasher::open().map_err(|err| err.to_string())
-    })
+    let server = match peers {
+        Some(peers) => DevnetServer::start_with_ledger_and_peers(
+            listen,
+            state,
+            || RandomXHeaderHasher::open().map_err(|err| err.to_string()),
+            peers,
+        ),
+        None => DevnetServer::start_with_ledger(listen, state, || {
+            RandomXHeaderHasher::open().map_err(|err| err.to_string())
+        }),
+    }
     .map_err(|err| RunError::Run(err.to_string()))?;
     println!("listening {}", server.addr());
     println!("network scs-testnet-1");
@@ -201,7 +236,7 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
     println!(
         "ledger next {ledger_next} (tree depth {PROVISIONAL_TREE_DEPTH}, reorg depth 0; B-N6 is open)"
     );
-    println!("GET /template   POST /submit   GET /tip");
+    println!("GET /template   POST /submit   GET /tip   GET /peers");
     loop {
         thread::park();
     }

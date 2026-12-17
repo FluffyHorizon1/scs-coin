@@ -32,6 +32,12 @@ pub struct DevnetConfig {
     genesis_timestamp: Option<u64>,
     /// Process-clock genesis is allowed only when this is set.
     single_node: bool,
+    /// Optional devnet peer listener. **PROVISIONAL B-N16 / B-N22.**
+    p2p_listen: Option<SocketAddr>,
+    /// Static peers. **PROVISIONAL B-N17.** No address gossip.
+    p2p_peers: Vec<SocketAddr>,
+    /// RFC 1918 and IPv6 ULA. **PROVISIONAL B-N16.**
+    allow_private_lan: bool,
 }
 
 /// Why a configuration could not be used.
@@ -108,6 +114,9 @@ impl DevnetConfig {
         let mut listen = None;
         let mut genesis_timestamp = None;
         let mut single_node = None;
+        let mut p2p_listen = None;
+        let mut p2p_peers = Vec::new();
+        let mut allow_private_lan = None;
         for raw in text.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -130,6 +139,17 @@ impl DevnetConfig {
                 "single_node" => {
                     assign(&mut single_node, "single_node", parse_bool(value)?)?;
                 }
+                "allow_private_lan" => {
+                    assign(
+                        &mut allow_private_lan,
+                        "allow_private_lan",
+                        parse_bool(value)?,
+                    )?;
+                }
+                "p2p_listen" => {
+                    assign(&mut p2p_listen, "p2p_listen", parse_p2p(value)?)?;
+                }
+                "p2p_peer" => p2p_peers.push(parse_p2p(value)?),
                 _ => return Err(ConfigError::UnknownKey),
             }
         }
@@ -149,10 +169,23 @@ impl DevnetConfig {
         if genesis_timestamp.is_none() && !single_node {
             return Err(ConfigError::MissingGenesisTimestamp);
         }
+        let allow_private_lan = allow_private_lan.unwrap_or(false);
+        if let Some(addr) = p2p_listen {
+            check_p2p(addr, allow_private_lan)?;
+        }
+        for addr in &p2p_peers {
+            check_p2p(*addr, allow_private_lan)?;
+        }
+        if genesis_timestamp.is_none() && (p2p_listen.is_some() || !p2p_peers.is_empty()) {
+            return Err(ConfigError::MissingGenesisTimestamp);
+        }
         Ok(Self {
             listen,
             genesis_timestamp,
             single_node,
+            p2p_listen,
+            p2p_peers,
+            allow_private_lan,
         })
     }
 
@@ -196,6 +229,27 @@ impl DevnetConfig {
     /// # Errors
     ///
     /// The devnet chain refuses the timestamp.
+    /// Devnet peer listener, if the file named `p2p_listen`.
+    ///
+    /// **PROVISIONAL B-N16 / B-N22.** Absent means this process does not
+    /// open a peer port. The RPC `GET /peers` is still served.
+    #[must_use]
+    pub fn p2p_listen(&self) -> Option<SocketAddr> {
+        self.p2p_listen
+    }
+
+    /// Static peers from repeated `p2p_peer` lines. **PROVISIONAL B-N17.**
+    #[must_use]
+    pub fn p2p_peers(&self) -> &[SocketAddr] {
+        &self.p2p_peers
+    }
+
+    /// Whether RFC 1918 and IPv6 ULA addresses are allowed. **PROVISIONAL B-N16.**
+    #[must_use]
+    pub fn allow_private_lan(&self) -> bool {
+        self.allow_private_lan
+    }
+
     pub fn genesis_id(&self) -> Result<Option<[u8; 32]>, crate::ChainError> {
         self.genesis_timestamp
             .map(crate::chain::genesis_block_id)
@@ -222,6 +276,23 @@ fn unquote(value: &str) -> Result<String, ConfigError> {
         return Err(ConfigError::NotAKey);
     }
     Ok(inner.to_string())
+}
+
+fn parse_p2p(value: &str) -> Result<SocketAddr, ConfigError> {
+    let text = if value.starts_with('"') {
+        unquote(value)?
+    } else {
+        value.to_string()
+    };
+    text.parse().map_err(|_| ConfigError::Listen)
+}
+
+fn check_p2p(addr: SocketAddr, allow_private_lan: bool) -> Result<(), ConfigError> {
+    if crate::devnet_p2p_may_use(addr.ip(), allow_private_lan) {
+        Ok(())
+    } else {
+        Err(ConfigError::Listen)
+    }
 }
 
 fn parse_bool(value: &str) -> Result<bool, ConfigError> {
@@ -274,6 +345,34 @@ single_node = true
         assert!(cfg.single_node());
         assert_eq!(cfg.genesis_timestamp(), None);
         assert_eq!(cfg.genesis_id().unwrap(), None);
+    }
+
+    #[test]
+    fn a_public_peer_address_is_refused_even_with_private_lan_allowed() {
+        let text = "\
+network = \"scs-testnet-1\"
+hash_compare = \"le-at-most\"
+single_node = true
+allow_private_lan = true
+p2p_listen = \"8.8.8.8:18340\"
+";
+        assert_eq!(DevnetConfig::parse(text), Err(ConfigError::Listen));
+        let lan = "\
+network = \"scs-testnet-1\"
+hash_compare = \"le-at-most\"
+single_node = true
+allow_private_lan = true
+p2p_listen = \"10.0.0.8:18340\"
+p2p_peer = \"192.168.1.9:18341\"
+";
+        let cfg = DevnetConfig::parse(&format!("genesis_timestamp = 1700000000\n{lan}")).unwrap();
+        assert_eq!(
+            DevnetConfig::parse(lan),
+            Err(ConfigError::MissingGenesisTimestamp)
+        );
+        assert!(cfg.allow_private_lan());
+        assert_eq!(cfg.p2p_listen().unwrap().to_string(), "10.0.0.8:18340");
+        assert_eq!(cfg.p2p_peers().len(), 1);
     }
 
     #[test]
