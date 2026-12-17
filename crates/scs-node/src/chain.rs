@@ -25,7 +25,7 @@ use scs_emission::{Atomic, EmissionError, Schedule};
 
 use crate::context::{BlockTime, ChainContext, ContextError};
 use crate::header::{block_id, tx_root_v2, BlockHeader, HeaderError, DEVNET_HEADER_VERSION};
-use crate::pow::{meets_target, HeaderHasher};
+use crate::pow::{meets_target, HeaderHasher, HASH_ORDER};
 use crate::supply::{BlockSupply, SupplyError, SupplyLedger};
 use crate::tx::{CoinbaseOutput, CoinbaseTx, Extra, TxError};
 use crate::uint256::U256;
@@ -442,6 +442,60 @@ pub fn genesis_block_id(timestamp: u64) -> Result<[u8; 32], ChainError> {
     Ok(Chain::open(ChainParams::devnet_only(timestamp))?.genesis_id())
 }
 
+/// Inputs to [`devnet_params_digest`].
+///
+/// **PROVISIONAL.** This is the devnet chain identity beside the genesis
+/// block id. It is not a mainnet commitment. `pow_key_id` is the RandomX
+/// key's public label, not the key schedule.
+#[derive(Clone, Copy)]
+pub struct DevnetParamsId<'a> {
+    /// Unix seconds of genesis.
+    pub genesis_timestamp: u64,
+    /// Genesis target, big-endian.
+    pub genesis_target: [u8; 32],
+    /// Shared reorg limit. **PROVISIONAL B-N6.**
+    pub reorg_depth: u64,
+    /// Note-tree depth. **PROVISIONAL B-N6.**
+    pub tree_depth: u8,
+    /// Coinbase maturity in blocks.
+    pub coinbase_maturity: u64,
+    /// Anchor age limit, when one is set.
+    pub anchor_max_age: Option<u64>,
+    /// Public label of the proof-of-work key.
+    pub pow_key_id: &'a [u8],
+}
+
+const PARAMS_DOMAIN: &[u8] = b"scs-coin/testnet/devnet-params/v1";
+
+/// Domain-separated digest of the devnet parameters a handshake must share.
+///
+/// `genesis_id` binds the genesis header. This binds the compare rule, the
+/// reorg limit, the tree, maturity, anchor age, and the proof-of-work key
+/// label. Two nodes with different values must not treat each other as the
+/// same chain. **PROVISIONAL.**
+#[must_use]
+pub fn devnet_params_digest(params: &DevnetParamsId<'_>) -> [u8; 32] {
+    let mut message = Vec::new();
+    message.extend_from_slice(HASH_ORDER.as_bytes());
+    message.push(0);
+    message.extend_from_slice(&params.genesis_timestamp.to_le_bytes());
+    message.extend_from_slice(&params.genesis_target);
+    message.extend_from_slice(&params.reorg_depth.to_le_bytes());
+    message.push(params.tree_depth);
+    message.extend_from_slice(&params.coinbase_maturity.to_le_bytes());
+    match params.anchor_max_age {
+        None => message.push(0),
+        Some(age) => {
+            message.push(1);
+            message.extend_from_slice(&age.to_le_bytes());
+        }
+    }
+    let key_len = u16::try_from(params.pow_key_id.len()).unwrap_or(u16::MAX);
+    message.extend_from_slice(&key_len.to_le_bytes());
+    message.extend_from_slice(params.pow_key_id);
+    scs_crypto::hash::domain_separated_sha3_256(PARAMS_DOMAIN, &message)
+}
+
 /// The devnet coinbase at `height`.
 ///
 /// The public amount is the scheduled issuance (the pre-mine at height 0).
@@ -586,6 +640,37 @@ mod tests {
     use crate::pow::{meets_target, HeaderHasher};
     use scs_emission::network::TESTNET_TRIVIAL_TARGET_HEX;
     use scs_emission::params::PREMINE;
+
+    #[test]
+    fn genesis_at_1_700_000_000_is_pinned() {
+        let id = genesis_block_id(1_700_000_000).expect("genesis");
+        assert_eq!(
+            id,
+            [
+                180, 191, 124, 235, 127, 167, 38, 253, 243, 64, 201, 106, 40, 242, 108, 141, 222,
+                205, 18, 27, 19, 127, 212, 7, 117, 10, 230, 189, 159, 67, 183, 184,
+            ]
+        );
+    }
+
+    #[test]
+    fn params_digest_changes_when_the_reorg_depth_changes() {
+        let target = ChainParams::devnet_only(1_700_000_000).genesis_target();
+        let base = DevnetParamsId {
+            genesis_timestamp: 1_700_000_000,
+            genesis_target: target.to_be_bytes(),
+            reorg_depth: 0,
+            tree_depth: 32,
+            coinbase_maturity: 60,
+            anchor_max_age: None,
+            pow_key_id: b"scs-testnet-v1",
+        };
+        let other = DevnetParamsId {
+            reorg_depth: 8,
+            ..base
+        };
+        assert_ne!(devnet_params_digest(&base), devnet_params_digest(&other));
+    }
 
     struct FixedHash([u8; 32]);
 

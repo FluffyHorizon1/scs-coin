@@ -55,7 +55,10 @@ pub mod tx;
 pub mod uint256;
 
 pub use body::{BlockBody, BodyError, ShieldedTx, BLOCK_SIZE_CAP, MAX_TXS_PER_BLOCK};
-pub use chain::{BlockTemplate, Chain, ChainError, ChainParams};
+pub use chain::{
+    devnet_params_digest, genesis_block_id, BlockTemplate, Chain, ChainError, ChainParams,
+    DevnetParamsId,
+};
 pub use config::{ConfigError, DevnetConfig};
 pub use header::{
     BlockHeader, HeaderError, DEVNET_HEADER_VERSION, HEADER_LEN, NONCE_OFFSET, TX_ROOT_V2_DOMAIN,
