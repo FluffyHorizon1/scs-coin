@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use scs_node::body::BlockBody;
@@ -32,6 +32,9 @@ pub const DOWNLOAD_WINDOW: usize = 16;
 ///
 /// **PROVISIONAL, PQC M2-2.**
 pub const DOWNLOAD_PER_PEER: usize = 4;
+
+/// Block bytes one `GetData` may answer. Under the 16 MiB outbound queue.
+const GETDATA_REPLY_CAP: usize = 8 * 1024 * 1024;
 
 /// What the peer runtime calls when a frame arrives.
 pub trait SyncDrive: Send + Sync {
@@ -89,6 +92,12 @@ pub struct ChainSync<T> {
     /// `None` only while `busy` is held and the owner is hashing or
     /// connecting a block. Those steps do not run under this mutex.
     slot: Mutex<Option<Inner<T>>>,
+    /// Faults the runtime must see without waiting on [`Self::busy`].
+    fault_set: Mutex<HashSet<u64>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 struct Held<'a, T> {
@@ -114,7 +123,7 @@ impl<T> DerefMut for Held<'_, T> {
 impl<T> Drop for Held<'_, T> {
     fn drop(&mut self) {
         if let Some(inner) = self.inner.take() {
-            *self.slot.lock().expect("sync") = Some(inner);
+            *lock(self.slot) = Some(inner);
         }
     }
 }
@@ -137,6 +146,7 @@ impl<T: TreeHasher + Clone + Send> ChainSync<T> {
         let engine = SyncEngine::open(state.chain())?;
         Ok(Self {
             busy: Mutex::new(()),
+            fault_set: Mutex::new(HashSet::new()),
             slot: Mutex::new(Some(Inner {
                 engine,
                 state,
@@ -154,8 +164,8 @@ impl<T: TreeHasher + Clone + Send> ChainSync<T> {
     }
 
     fn hold(&self) -> Held<'_, T> {
-        let busy = self.busy.lock().expect("sync");
-        let inner = self.slot.lock().expect("sync").take().expect("sync");
+        let busy = lock(&self.busy);
+        let inner = lock(&self.slot).take().expect("sync");
         Held {
             _busy: busy,
             slot: &self.slot,
@@ -280,6 +290,8 @@ impl<T: TreeHasher + Clone + Send> SyncDrive for ChainSync<T> {
             },
         );
         inner.engine.note_peer_height(credible);
+        let heights: Vec<u64> = inner.peers.values().map(|tip| tip.height).collect();
+        inner.engine.set_live_heights(&heights);
         let mut out = Vec::new();
         if inner.peer_ahead(credible, work) {
             out.push(inner.get_headers());
@@ -303,11 +315,21 @@ impl<T: TreeHasher + Clone + Send> SyncDrive for ChainSync<T> {
             inner.inflight.remove(&id);
             inner.failed.entry(id).or_default().insert(peer);
         }
+        let heights: Vec<u64> = inner.peers.values().map(|tip| tip.height).collect();
+        inner.engine.set_live_heights(&heights);
     }
 
     fn on_message(&self, peer: u64, message: Message) -> Vec<Message> {
-        let mut inner = self.hold();
-        inner.on_message(peer, message)
+        let (replies, fault) = {
+            let mut inner = self.hold();
+            let replies = inner.on_message(peer, message);
+            let fault = inner.faults.remove(&peer);
+            (replies, fault)
+        };
+        if fault {
+            lock(&self.fault_set).insert(peer);
+        }
+        replies
     }
 
     fn poll(&self, now: Instant) -> Vec<(u64, Message)> {
@@ -316,7 +338,7 @@ impl<T: TreeHasher + Clone + Send> SyncDrive for ChainSync<T> {
     }
 
     fn take_fault(&self, peer: u64) -> bool {
-        self.hold().faults.remove(&peer)
+        lock(&self.fault_set).remove(&peer)
     }
 }
 
@@ -365,12 +387,21 @@ impl<T: TreeHasher + Clone> Inner<T> {
             }
             Message::GetData(items) => {
                 let mut missing = Vec::new();
+                let mut seen = HashSet::new();
+                let mut used = 0usize;
                 for item in items {
                     if item.kind != INV_BLOCK {
                         continue;
                     }
+                    if !seen.insert(item.hash) {
+                        continue;
+                    }
                     if let Some(bytes) = self.engine.body_bytes(&item.hash) {
-                        out.push(Message::Block(bytes));
+                        if used.saturating_add(bytes.len()) > GETDATA_REPLY_CAP {
+                            break;
+                        }
+                        used = used.saturating_add(bytes.len());
+                        out.push(Message::Block(Arc::clone(&bytes)));
                     } else {
                         missing.push(item);
                     }
@@ -417,6 +448,8 @@ impl<T: TreeHasher + Clone> Inner<T> {
 
     fn poll(&mut self, now: Instant) -> Vec<(u64, Message)> {
         self.clock = now;
+        let heights: Vec<u64> = self.peers.values().map(|tip| tip.height).collect();
+        self.engine.set_live_heights(&heights);
         self.expire(now);
         let unix = self.now;
         let _ = self.engine.drive(&mut self.state, &mut self.hasher, unix);

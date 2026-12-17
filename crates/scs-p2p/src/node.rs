@@ -236,7 +236,7 @@ impl Node {
             note(&self.table, address.to_string(), "frame");
             return;
         }
-        let message = Message::Block(bytes);
+        let message = Message::Block(Arc::new(bytes));
         let table = self.table.lock().expect("peer table");
         if let Some(peer) = table.peers.values().find(|peer| peer.address == address) {
             let _ = enqueue(&peer.sender, &peer.queued_bytes, &message);
@@ -546,15 +546,33 @@ async fn run_peer(
         id
     };
     if let Some(drive) = &shared.drive {
-        for reply in drive.on_peer_ready(id, their.best_height, their.best_work) {
-            if enqueue(&tx, &queued, &reply).is_err() {
-                note(&shared.table, remote.to_string(), "outbound queue");
-                shared.table.lock().expect("peer table").peers.remove(&id);
-                drive.on_peer_gone(id);
-                release(&mut inbound_held, &mut outbound_held);
-                return;
+        let drive = Arc::clone(drive);
+        let tx_ready = tx.clone();
+        let queued_ready = Arc::clone(&queued);
+        let table = Arc::clone(&shared.table);
+        let remote_label = remote.to_string();
+        let height = their.best_height;
+        let work = their.best_work;
+        // The read loop starts without waiting. A slow sync must not hold
+        // this task, or an honest ping sits unanswered for the whole hash.
+        tokio::spawn(async move {
+            let replies =
+                match tokio::task::spawn_blocking(move || drive.on_peer_ready(id, height, work))
+                    .await
+                {
+                    Ok(replies) => replies,
+                    Err(_) => {
+                        note(&table, remote_label, "sync task");
+                        return;
+                    }
+                };
+            for reply in replies {
+                if enqueue(&tx_ready, &queued_ready, &reply).is_err() {
+                    note(&table, remote_label, "outbound queue");
+                    return;
+                }
             }
-        }
+        });
     }
     let mut last_rx = Instant::now();
     let mut since_ping = Instant::now();
@@ -620,11 +638,21 @@ async fn run_peer(
                             other => {
                                 if let Some(drive) = &shared.drive {
                                     let drive = Arc::clone(drive);
-                                    let replies = tokio::task::spawn_blocking(move || {
+                                    let replies = match tokio::task::spawn_blocking(move || {
                                         drive.on_message(id, other)
                                     })
                                     .await
-                                    .unwrap_or_default();
+                                    {
+                                        Ok(replies) => replies,
+                                        Err(_) => {
+                                            note(
+                                                &shared.table,
+                                                remote.to_string(),
+                                                "sync task",
+                                            );
+                                            break;
+                                        }
+                                    };
                                     let drive = shared.drive.as_ref().expect("drive");
                                     if drive.take_fault(id) {
                                         note(&shared.table, remote.to_string(), "headers");
@@ -670,7 +698,13 @@ async fn run_peer(
     }
     shared.table.lock().expect("peer table").peers.remove(&id);
     if let Some(drive) = &shared.drive {
-        drive.on_peer_gone(id);
+        let drive = Arc::clone(drive);
+        if tokio::task::spawn_blocking(move || drive.on_peer_gone(id))
+            .await
+            .is_err()
+        {
+            note(&shared.table, remote.to_string(), "sync task");
+        }
     }
     release(&mut inbound_held, &mut outbound_held);
 }
@@ -688,9 +722,13 @@ async fn sync_loop(shared: Shared) {
             break;
         };
         let drive = Arc::clone(drive);
-        let batch = tokio::task::spawn_blocking(move || drive.poll(Instant::now()))
-            .await
-            .unwrap_or_default();
+        let batch = match tokio::task::spawn_blocking(move || drive.poll(Instant::now())).await {
+            Ok(batch) => batch,
+            Err(_) => {
+                note(&shared.table, "sync".to_string(), "sync task");
+                continue;
+            }
+        };
         for (id, message) in batch {
             let table = shared.table.lock().expect("peer table");
             if let Some(peer) = table.peers.get(&id) {
