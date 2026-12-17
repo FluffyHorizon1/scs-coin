@@ -13,3 +13,6 @@ scs-emission = { path = "../scs-emission", version = "0.0.0" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }

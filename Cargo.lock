@@ -942,6 +942,7 @@ dependencies = [
 name = "scs-ledger"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "scs-crypto",
  "scs-emission",
 ]
@@ -960,6 +961,7 @@ dependencies = [
 name = "scs-node"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "scs-crypto",
  "scs-emission",
  "sha2",
