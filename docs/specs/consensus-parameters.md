@@ -12,6 +12,8 @@ Blocks are targeted every **120 seconds**. The halving interval is **689,040 blo
 
 Each block's coinbase equals that height's scheduled issuance plus fees. Block 0's issuance is the public 1,600,000 pre-mine and its PoW subsidy is zero; see [genesis-premine.md](genesis-premine.md). Later blocks pay the halving subsidy or the tail, as `Schedule::proposed` defines.
 
+**PROVISIONAL, pending Finnian's decision.** `tx-format.md` and ADR 0005 say the public coinbase is the subsidy alone, and that how fees reach the miner is open. `SupplyLedger` takes `CoinbaseFeeRule`: `SubsidyPlusFees` (this section) or `SubsidyOnly` (the other reading). `SupplyLedger::resume` is given that same rule, so a restart does not switch readings. Under `SubsidyOnly` the fees are not minted and they are not burned. Where they go is the open question of how fees reach the miner. Neither reading is frozen.
+
 The node recomputes `pre-mine + Σ subsidies` and requires equality with `Schedule::cumulative_issued(height)`. 18,000,000 coins is the curve target. The check does not treat it as a maximum: the tail carries supply past it at height 4,988,407.
 
 The tail is 0.3 coins per block (`TAIL_EMISSION_ATOMIC` = 300,000,000,000,000). Finnian decided that value on 29 Nov 2026 at 22:03 GMT. It is the only tail constant. The schedule does not offer a way to turn it off.
@@ -136,7 +138,7 @@ Trivial difficulty (the easiest target above) is acceptable on the private testn
 - The coinbase amount is public cleartext, so issuance is auditable from the chain.
 - A non-genesis coinbase output pays a one-time stealth key.
 - Spend maturity defaults to **60 blocks** (`network::COINBASE_MATURITY_BLOCKS`). **60 is PROVISIONAL, pending Finnian's decision.** A coinbase mined at height `h` enters the tree in block `h + maturity - 1` and is first spendable at `h + maturity` (not at `h+59` when maturity is 60). The ledger enforces that as `LedgerParams::coinbase_maturity`. The node must put those notes in `BlockDelta.coinbase`. `tx-format.md` still says the window is pending. The code follows this 60 until Finnian decides. The journal header records the parameter.
-- The amount equals `scheduled_issuance(height) + fees`, with fees in atomic units.
+- The amount equals `scheduled_issuance(height) + fees`, with fees in atomic units. **That sum is PROVISIONAL, pending Finnian's decision.** The subsidy-only reading is the other `CoinbaseFeeRule`, described under Emission check.
 
 Genesis is the exception: one public 1,600,000 output and no PoW subsidy. Details are in [genesis-premine.md](genesis-premine.md).
 
@@ -164,6 +166,6 @@ The address tags are 16-bit version integers. They sit above Monero's single-byt
 - Before any public phase: merge-mining with Monero, or a RandomX variant. The private testnet uses RandomX with `scs-testnet-v1`.
 - The block header layout and the fork-choice rule. Neither is specified. A proof-of-work hash is a little-endian integer and must be at most the target (`scs-node::pow`, `le-at-most`). **That little-endian comparison is PROVISIONAL, pending Finnian's decision on B-N5.** RandomX stays in `scs-miner`, pinned to `randomx-rs` 1.6.0.
 - **RandomX key schedule. Open item for Finnian.** The private-testnet key is the fixed string `scs-testnet-v1`. The code does not rotate it. No block interval for a key change is chosen.
-- Whether a coinbase's public amount includes the block's fees. [emission.md](emission.md) and the Coinbase section above say it does, and `SupplyLedger` enforces that. [tx-format.md](tx-format.md) (§9, its coinbase rules, and its open questions) and [ADR 0005](../adr/0005-tail-emission.md) say the public amount is the subsidy and that how fees combine with it is open for #4. Nodes built from the two readings would split on the first block with a fee.
+- Whether a coinbase's public amount includes the block's fees. **PROVISIONAL, pending Finnian's decision.** [emission.md](emission.md) and the Coinbase section above say it does. [tx-format.md](tx-format.md) (§9, its coinbase rules, and its open questions) and [ADR 0005](../adr/0005-tail-emission.md) say the public amount is the subsidy and that how fees combine with it is open for #4. `SupplyLedger` takes `CoinbaseFeeRule` and `SupplyLedger::resume` is given the same rule, so a restart does not switch readings. Nodes that pick different readings still split on the first block with a fee.
 - Whether this document's half-life, 11-block median window, and 7,200-second future limit settle those points of #5. [architecture.md](../architecture.md), [ADR 0005](../adr/0005-tail-emission.md), and [TECH-INPUT.md](../TECH-INPUT.md) still call the difficulty function and the timestamp rules open. The code uses the values here.
 - Sign-off on the points the code fixed on 3 Dec 2026: the list under "How the rule is computed", the timestamp list, and the supply ledger's bound on fees and burns. Each follows the aserti3-2d specification or Bitcoin's practice where one exists. The exception is the anchor form: the specification does not allow a genesis anchor, Bitcoin Cash Node's code handles one differently, and the form here is SCS's choice.
