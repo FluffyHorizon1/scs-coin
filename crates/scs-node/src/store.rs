@@ -987,7 +987,10 @@ fn align<H: TreeHasher + Clone>(
     matched.ok_or(ChainStoreError::Mismatch("tip digest"))
 }
 
-fn record_parent_is_empty(record: &Record, empty_digest: [u8; 32]) -> Result<bool, ChainStoreError> {
+fn record_parent_is_empty(
+    record: &Record,
+    empty_digest: [u8; 32],
+) -> Result<bool, ChainStoreError> {
     // A height-0 block's parent state is the empty ledger. Its own digest is
     // the state after genesis, so it must differ from `empty_digest`.
     Ok(record.kind == KIND_BLOCK && record.height == 0 && record.digest != empty_digest)
