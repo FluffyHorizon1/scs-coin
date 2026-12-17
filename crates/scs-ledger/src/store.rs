@@ -167,15 +167,15 @@ impl<H: TreeHasher + Clone> LedgerStore<H> {
 
     /// Roll back the tip block, durably. Returns the new state digest.
     ///
-    /// `proof` is minted only inside [`crate::rollback_together`]. Another
-    /// crate cannot build one, so it cannot append a journal undo on its own.
+    /// Crate-private. Outside this crate the public path is
+    /// [`crate::rollback_together_with_store`], which moves the chain and
+    /// this journal together.
     ///
     /// # Errors
     ///
     /// [`StoreError::Ledger`] with [`crate::LedgerError::NothingToUndo`] if
     /// no block can be rolled back, or a journal error.
-    pub fn undo_tip(&mut self, proof: &crate::ReorgProof) -> Result<[u8; 32], StoreError> {
-        let _capability = proof;
+    pub(crate) fn undo_tip(&mut self) -> Result<[u8; 32], StoreError> {
         let (height, post) = self.state.preview_undo()?;
         let mut payload = Vec::with_capacity(8 + 32);
         payload.extend_from_slice(&height.to_le_bytes());
@@ -184,6 +184,29 @@ impl<H: TreeHasher + Clone> LedgerStore<H> {
         let got = self.state.undo_tip()?;
         debug_assert_eq!(got, post);
         Ok(got)
+    }
+
+    /// Roll back `depth` blocks. On failure the memory state and the journal
+    /// length return to where this call started.
+    pub(crate) fn rollback_depth(&mut self, depth: u64) -> Result<(), StoreError> {
+        if depth == 0 {
+            return Ok(());
+        }
+        let saved_state = self.state.clone();
+        let saved_len = self.journal.byte_len();
+        let saved_head = self.journal.head();
+        for _ in 0..depth {
+            if let Err(err) = self.undo_tip() {
+                self.state = saved_state;
+                if self.journal.byte_len() != saved_len
+                    && self.journal.rewind(saved_len, saved_head).is_err()
+                {
+                    return Err(StoreError::Poisoned);
+                }
+                return Err(err);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -405,7 +428,6 @@ mod migrate {
 
     #[test]
     fn undo_records_replay() {
-        use crate::reorg::ReorgProof;
         use crate::{BlockDelta, NoteCommitment};
 
         let path = temp_journal("undo");
@@ -427,9 +449,8 @@ mod migrate {
                         .expect("block"),
                 );
             }
-            let proof = ReorgProof::mint();
-            assert_eq!(store.undo_tip(&proof).expect("undo"), digests[3]);
-            assert_eq!(store.undo_tip(&proof).expect("undo"), digests[2]);
+            assert_eq!(store.undo_tip().expect("undo"), digests[3]);
+            assert_eq!(store.undo_tip().expect("undo"), digests[2]);
             store
                 .commit_block(BlockDelta {
                     height: 3,

@@ -22,7 +22,8 @@ fn undo_one(ledger: &mut LedgerState<TestHash>) -> Result<[u8; 32], LedgerError>
             self.limit
         }
 
-        fn rollback(&mut self, depth: u64, _proof: &ReorgProof) -> Result<(), Self::Error> {
+        fn rollback(&mut self, depth: u64, proof: ReorgProof) -> Result<(), Self::Error> {
+            let _consumed = proof;
             if depth > self.limit {
                 return Err("past the chain limit");
             }
