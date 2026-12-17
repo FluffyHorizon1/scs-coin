@@ -25,7 +25,9 @@
 //! The node is responsible for checking each spend's proof against the
 //! nullifier and anchor it publishes. This crate checks the ledger side:
 //! canonical encodings for the tree hash, no double spend, each spend's
-//! own anchor, room in the tree, consecutive heights.
+//! own anchor, room in the tree, consecutive heights, and the provisional
+//! coinbase-maturity delay. The node fills `BlockDelta::coinbase`; this
+//! crate cannot tell a coinbase note from an ordinary commitment.
 
 #![forbid(unsafe_code)]
 
@@ -40,7 +42,9 @@ mod types;
 use core::fmt;
 
 pub use anchors::AnchorRule;
-pub use state::{BlockDelta, LedgerParams, LedgerState, Spend};
+pub use state::{
+    BlockDelta, LedgerParams, LedgerState, Spend, PROVISIONAL_COINBASE_MATURITY_BLOCKS,
+};
 pub use store::{LedgerStore, OpenReport};
 pub use tree::{CommitmentTree, TreeHasher};
 pub use types::{NoteCommitment, Nullifier, Root};

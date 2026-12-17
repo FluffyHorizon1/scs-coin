@@ -54,6 +54,8 @@ pub fn params(max_age: Option<u64>, max_reorg_depth: u64) -> LedgerParams {
         tree_depth: 32,
         anchors: AnchorRule { max_age },
         max_reorg_depth,
+        // PROVISIONAL, pending Finnian's decision.
+        coinbase_maturity: scs_ledger::PROVISIONAL_COINBASE_MATURITY_BLOCKS,
     }
 }
 
@@ -96,6 +98,7 @@ pub fn delta(height: u64, nfs: &[u64], cms: &[u64], anchors: &[Root]) -> BlockDe
         height,
         spends,
         commitments: cms.iter().map(|&i| cm(i)).collect(),
+        coinbase: Vec::new(),
     }
 }
 
