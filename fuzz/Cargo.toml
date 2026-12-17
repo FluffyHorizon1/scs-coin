@@ -1,0 +1,109 @@
+[package]
+name = "scs-coin-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "BSD-3-Clause"
+publish = false
+description = "cargo-fuzz targets for SCS Coin decoders that take untrusted bytes. Test-only. Testnet only. Not part of the main workspace."
+
+[package.metadata]
+cargo-fuzz = true
+
+# This crate is its own workspace root on purpose. It needs the nightly
+# toolchain and libFuzzer, so it must not be built by `cargo test --workspace`,
+# clippy, or cargo-deny on the main workspace.
+#
+# LICENCE NOTE (QA): libfuzzer-sys is `(MIT OR Apache-2.0) AND NCSA`. NCSA is
+# not on the root deny.toml allow-list, and the root `cargo deny check` does
+# not scan this separate workspace. fuzz/deny.toml mirrors the root policy and
+# additionally allows NCSA for this workspace only, and the Fuzz workflow runs
+# `cargo deny check` here, so this crate and fuzz/Cargo.lock are still checked
+# for advisories, bans, licences and sources. Nothing here ships.
+[workspace]
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+libc = "0.2"
+libfuzzer-sys = "0.4"
+zeroize = { version = "1.8", default-features = false }
+scs-crypto = { path = "../crates/scs-crypto", version = "0.0.0" }
+scs-emission = { path = "../crates/scs-emission", version = "0.0.0" }
+scs-ledger = { path = "../crates/scs-ledger", version = "0.0.0" }
+scs-miner = { path = "../crates/scs-miner", version = "0.0.0" }
+scs-node = { path = "../crates/scs-node", version = "0.0.0" }
+scs-wallet = { path = "../crates/scs-wallet", version = "0.0.0" }
+
+# RandomX is C++ built by randomx-rs. The fuzz targets never hash with it
+# (they use fixed test hashers), but scs-miner links it, so keep it optimised.
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "block_header"
+path = "fuzz_targets/block_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "coinbase_tx"
+path = "fuzz_targets/coinbase_tx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pq_codecs"
+path = "fuzz_targets/pq_codecs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "note_scan"
+path = "fuzz_targets/note_scan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ledger_journal"
+path = "fuzz_targets/ledger_journal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rpc_request"
+path = "fuzz_targets/rpc_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "miner_job"
+path = "fuzz_targets/miner_job.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wallet_keystore"
+path = "fuzz_targets/wallet_keystore.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "emission_schedule"
+path = "fuzz_targets/emission_schedule.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "genesis_record"
+path = "fuzz_targets/genesis_record.rs"
+test = false
+doc = false
+bench = false

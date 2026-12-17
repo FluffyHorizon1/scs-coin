@@ -1,0 +1,69 @@
+# Licence, advisory, ban, and source policy for the SCS Coin FUZZ workspace
+# (fuzz/, its own workspace root with its own Cargo.lock). Test-only.
+#
+# This mirrors the root deny.toml exactly, with ONE difference: "NCSA" is
+# allowed here. libfuzzer-sys is `(MIT OR Apache-2.0) AND NCSA` because it
+# bundles LLVM's libFuzzer. It is a fuzz-only tool that never ships in a
+# node, miner or wallet binary, and NCSA (University of Illinois/NCSA Open
+# Source License) is a permissive, OSI-approved, BSD-style licence. The root
+# deny.toml is deliberately unchanged, so NCSA stays disallowed for anything
+# that ships. Keep the rest of this file in step with the root policy.
+#
+# The allow-list is permissive and compatible with a BSD-3-Clause project.
+# GPL, AGPL, and LGPL are absent from the allow-list, so a dependency that
+# can only be satisfied by those licences fails `cargo deny check`.
+# `xmr-btc-swap` and eigenwallet are GPL-3.0 and are not dependencies.
+
+[graph]
+all-features = false
+no-default-features = false
+
+[advisories]
+version = 2
+yanked = "deny"
+# Empty on purpose. Do not ignore RUSTSEC-2026-0387 (`crypto-bigint` before
+# 0.7.6) or RUSTSEC-2026-0620 (`curve25519-dalek` 4.x on x86_64, patched in
+# >= 5.1.0). A dependency that pulls either affected release must fail
+# `cargo deny check`.
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+# Kept at "allow" so the policy list can name permissive licences before a
+# dependency uses them. `cargo deny check` still fails a crate whose licence
+# expression cannot be satisfied from `allow`.
+unused-allowed-license = "allow"
+# GPL-*, AGPL-*, and LGPL-* are rejected because they are not listed here.
+# A crate whose licence expression cannot be satisfied from this list fails CI.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-DFS-2016",
+    "Unicode-3.0",
+    "Zlib",
+    "CC0-1.0",
+    # Fuzz workspace only: libfuzzer-sys (bundled LLVM libFuzzer). See header.
+    "NCSA",
+]
+
+[licenses.private]
+ignore = false
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "simplest-path"
+deny = [
+    { name = "openssl", reason = "the crypto wrapper does not use OpenSSL" },
+    { name = "openssl-sys", reason = "the crypto wrapper does not use OpenSSL" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
