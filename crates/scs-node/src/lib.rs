@@ -71,5 +71,5 @@ pub use context::{BlockTime, ChainContext, ContextError};
 pub use pow::{meets_target, HASH_ORDER};
 pub use supply::{BlockSupply, CoinbaseFeeRule, SupplyError, SupplyLedger};
 pub use timestamp::TimestampError;
-pub use tx::{CoinbaseOutput, CoinbaseTx, Extra, TxError, TxType};
+pub use tx::{shielded_txid, CoinbaseOutput, CoinbaseTx, Extra, TxError, TxType};
 pub use uint256::U256;
