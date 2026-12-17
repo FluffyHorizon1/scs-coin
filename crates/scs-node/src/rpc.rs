@@ -86,6 +86,38 @@ pub struct StatusLine {
     pub cumulative_work: [u8; 32],
 }
 
+/// Chain calls for the loopback RPC when `scs-p2p` owns the devnet state.
+///
+/// `scs-node` formats nothing here. The implementor returns the response body.
+pub trait DevnetChain: Send + Sync {
+    /// `GET /template` body.
+    ///
+    /// # Errors
+    ///
+    /// The chain cannot build a template.
+    fn template(&self) -> Result<String, String>;
+
+    /// `POST /submit` body in, response body out.
+    ///
+    /// # Errors
+    ///
+    /// The submission is refused.
+    fn submit(&self, body: &[u8]) -> Result<String, String>;
+
+    /// `POST /spend` body.
+    ///
+    /// # Errors
+    ///
+    /// The spend is refused.
+    fn spend(&self, body: &[u8]) -> Result<String, String>;
+
+    /// `GET /tip` body.
+    fn tip(&self) -> String;
+
+    /// `GET /status` body.
+    fn status(&self) -> String;
+}
+
 /// Optional sync overlay for `GET /status`.
 ///
 /// `None` means the HTTP thread should describe the chain it is serving.
@@ -353,6 +385,107 @@ impl DevnetServer {
             }
         }
     }
+
+    /// Serve `chain` on loopback. `scs-p2p` uses this so `POST /submit` and
+    /// block relay share one chain.
+    ///
+    /// # Errors
+    ///
+    /// `addr` is not loopback, or the socket cannot be bound.
+    pub fn start_with_chain<C, P>(
+        addr: SocketAddr,
+        chain: Arc<C>,
+        peers: Arc<P>,
+    ) -> std::io::Result<Self>
+    where
+        C: DevnetChain + 'static,
+        P: PeerSource + 'static,
+    {
+        if !addr.ip().is_loopback() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "listen address is not a loopback address",
+            ));
+        }
+        let listener = TcpListener::bind(addr)?;
+        listener.set_nonblocking(true)?;
+        let bound = listener.local_addr()?;
+        if !bound.ip().is_loopback() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "listen address is not a loopback address",
+            ));
+        }
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&shutdown);
+        let listen_port = bound.port();
+        let thread = thread::Builder::new()
+            .name("scs-node".to_string())
+            .spawn(move || {
+                while !flag.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            handle_chain(stream, chain.as_ref(), peers.as_ref(), listen_port);
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(20));
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(err) => {
+                            eprintln!("error: accept: {err}");
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
+        Ok(Self {
+            addr: bound,
+            shutdown,
+            thread: Some(thread),
+        })
+    }
+}
+
+fn handle_chain(
+    mut stream: TcpStream,
+    chain: &dyn DevnetChain,
+    peers: &dyn PeerSource,
+    listen_port: u16,
+) {
+    let deadline = Instant::now() + REQUEST_BUDGET;
+    let _ = stream.set_write_timeout(Some(REQUEST_BUDGET));
+    let request = match read_request(&mut stream, deadline, listen_port) {
+        Ok(request) => request,
+        Err(err) => {
+            let _ = write_response(&mut stream, 400, "Bad Request", &err);
+            return;
+        }
+    };
+    let (status, reason, body) = match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/template") => match chain.template() {
+            Ok(body) => (200, "OK", body),
+            Err(err) => rejected(err),
+        },
+        ("POST", "/submit") => match chain.submit(&request.body) {
+            Ok(body) => (200, "OK", body),
+            Err(err) => rejected(err),
+        },
+        ("POST", "/spend") => match chain.spend(&request.body) {
+            Ok(body) => (200, "OK", body),
+            Err(err) => rejected(err),
+        },
+        ("GET", "/tip") => (200, "OK", chain.tip()),
+        ("GET", "/status") => (200, "OK", chain.status()),
+        ("GET", "/peers") => (200, "OK", peer_body(peers)),
+        (_, "/template" | "/submit" | "/tip" | "/spend" | "/peers" | "/status") => (
+            405,
+            "Method Not Allowed",
+            "method not allowed\n".to_string(),
+        ),
+        _ => (404, "Not Found", "not found\n".to_string()),
+    };
+    let _ = write_response(&mut stream, status, reason, &body);
 }
 
 fn handle_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
@@ -393,7 +526,7 @@ fn respond_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
             Ok(body) => (200, "OK", body),
             Err(err) => rejected(err),
         },
-        ("POST", "/spend") => match spend_shielded(state, &request.body) {
+        ("POST", "/spend") => match spend_shielded(state.ledger(), &request.body) {
             Ok(body) => (200, "OK", body),
             Err(err) => rejected(err),
         },
@@ -560,13 +693,25 @@ fn spend_without_ledger(body: &[u8]) -> Result<String, String> {
 /// Validate a spend against the wired ledger. Nothing is applied: a devnet
 /// block still carries only the coinbase, so accepting the spend here would
 /// move the ledger without the chain.
+/// `POST /spend` against `state`. Nothing is appended.
+///
+/// # Errors
+///
+/// The body is malformed or the ledger refuses the spend.
+pub fn spend_reply<T: TreeHasher + Clone>(
+    ledger: &scs_ledger::LedgerState<T>,
+    body: &[u8],
+) -> Result<String, String> {
+    spend_shielded(ledger, body)
+}
+
 fn spend_shielded<T: TreeHasher + Clone>(
-    state: &DevnetState<T>,
+    ledger: &scs_ledger::LedgerState<T>,
     body: &[u8],
 ) -> Result<String, String> {
     let (nullifier, anchor) = spend_fields(body)?;
     let delta = BlockDelta {
-        height: state.ledger().next_height(),
+        height: ledger.next_height(),
         spends: vec![Spend {
             nullifier: Nullifier::from_bytes(nullifier),
             anchor: Root::from_bytes(anchor),
@@ -576,7 +721,7 @@ fn spend_shielded<T: TreeHasher + Clone>(
     };
     // `check` does not apply. A refused or accepted validation leaves the
     // chain tip and the ledger digest where they were.
-    state.ledger().check(&delta).map_err(spend_ledger_error)?;
+    ledger.check(&delta).map_err(spend_ledger_error)?;
     // Maturity is the ledger rule: a coinbase note is not in the tree, and
     // so has no anchor, until `h + maturity - 1`. `check` refuses that spend.
     Ok("validated\nnot-appended\n".to_string())
@@ -662,6 +807,16 @@ fn submit<H: HeaderHasher>(
         }
         Err(err) => Err(err.to_string()),
     }
+}
+
+/// Header bytes from a `POST /submit` body.
+///
+/// # Errors
+///
+/// The body is not UTF-8 or does not carry one header.
+pub fn parse_solved_submission(body: &[u8]) -> Result<Vec<u8>, String> {
+    let text = std::str::from_utf8(body).map_err(|_| "body is not utf-8".to_string())?;
+    parse_submission(text)
 }
 
 fn parse_submission(body: &str) -> Result<Vec<u8>, String> {

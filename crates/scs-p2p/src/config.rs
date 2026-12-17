@@ -68,6 +68,12 @@ pub struct P2pConfig {
     pub nonce: u64,
     /// [`scs_node::devnet_params_digest`]. Peers must send the same bytes.
     pub params_digest: [u8; 32],
+    /// Proof-of-work hashes one peer may cause before it is disconnected.
+    ///
+    /// **PROVISIONAL.** Not a consensus parameter. The relay path spends one
+    /// token before `HeaderHasher` and refills [`crate::POW_REFILL_PER_SEC`]
+    /// tokens per second, up to this burst.
+    pub pow_verify_budget: u32,
 }
 
 impl P2pConfig {
@@ -96,6 +102,7 @@ impl P2pConfig {
             best_work: [0; 32],
             nonce: 0,
             params_digest: [0; 32],
+            pow_verify_budget: crate::POW_BUDGET,
         })
     }
 

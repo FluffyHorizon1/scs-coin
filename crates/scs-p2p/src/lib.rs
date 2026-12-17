@@ -19,10 +19,12 @@ pub mod config;
 pub mod frame;
 pub mod msg;
 pub mod node;
+pub mod relay;
 pub mod sync;
 pub mod transport;
 
 pub use config::{P2pConfig, P2pError};
 pub use node::{Disconnect, Node, PeerView};
+pub use relay::{KNOWN_CAP, POW_BUDGET, POW_REFILL_PER_SEC, REJECTED_CAP};
 pub use sync::{ChainSync, SyncDrive, DOWNLOAD_PER_PEER, DOWNLOAD_WINDOW};
 pub use transport::{Plaintext, Transport};

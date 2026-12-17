@@ -2,7 +2,9 @@
 
 **Private testnet and local development only. Not audited.** No mainnet exists. Testnet coins have no value. This note does not authorise a launch, a tag, a release, or a change to repository settings.
 
-The single-node process is `scs-devnet`. It listens on loopback, keeps the chain in memory, and drops it on exit. RandomX stays in that binary. `scs-node` does not link RandomX, `randomx-rs`, or CMake.
+The single-node process is `scs-devnet`. It listens on loopback. Without `--data-dir` the chain stays in memory and is dropped on exit. `--data-dir` (or `data_dir` in the config) writes the chain file and the ledger journal from PQC M2-0c. RandomX stays in that binary. `scs-node` does not link RandomX, `randomx-rs`, or CMake.
+
+When `p2p_listen` is set, `scs-devnet` attaches `ChainSync`. `POST /submit` and inbound blocks connect through that sync, persist when a data directory is set, and a new best tip is announced as `Inv(Block, id)`. The version handshake checks `genesis_id` and `devnet_params_digest`. The digest complements the genesis id: it binds the provisional devnet parameters, and it does not replace `genesis_id`. A peer must match both.
 
 ## Memory
 
@@ -43,6 +45,7 @@ Flags (`scs-devnet --help`):
 | `--hash-compare le-at-most` | Required, on the command line or in the config. There is no other order and no default. |
 | `--listen ADDR` | Loopback only. Defaults to `127.0.0.1:18332`. |
 | `--genesis-timestamp SECONDS` | Unix time of the genesis header. Omitted, the process clock is used. Two starts at different times do not share a chain. |
+| `--data-dir PATH` | Chain file and ledger journal. Also `data_dir` in the config. Absent, the chain is only in memory. |
 
 Routes: `GET /template`, `POST /submit`, `POST /spend`, `GET /tip`. The listener is one thread and takes one connection at a time. A client that connects and stalls holds that thread until the request budget ends, so every other request waits. The budget is 5 seconds, the same deadline `/submit` uses before it refuses to hash.
 
@@ -72,7 +75,7 @@ None of these is a mainnet parameter. Finnian has not signed them. `docs/follow-
 | --- | --- | --- |
 | Coinbase maturity | `PROVISIONAL_COINBASE_MATURITY_BLOCKS` is 60. A note created at height `h` is first spendable at `h + 60`. Tests may pass 2. | Finnian, tracked from #28 |
 | Hash-target compare | Little-endian integer compare, `le-at-most`. A hash equal to the target meets it. `be-at-most` is refused. | **B-N5** |
-| Tree hash, depth, anchor, reorg depth | Header-chain and shielded-ledger rollback share one depth. `devnet_only` and `devnet/scs-devnet.toml` set none, so the sample process does not roll back. The binary's note tree is depth 32 (the prototype circuit's depth) with `ProvisionalDevnetTree`, a SHA3 stand-in, not the circuit hash. Anchor age has no default. | **B-N6** |
+| Tree hash, depth, anchor, reorg depth | Header-chain and shielded-ledger rollback share one depth. `ChainParams::devnet_only` leaves the depth unnamed. The `scs-devnet` process uses depth 10 (**B-N6 PROVISIONAL**) so two racing miners can reconverge. The note tree is depth 32 with `ProvisionalDevnetTree`, a SHA3 stand-in. Anchor age has no default. | **B-N6** |
 | Keystore and spend-seed expansion | Keystore is Argon2id and XChaCha20-Poly1305 (Finnian, 10 Dec 2026). `expand` samples `sk` with SHAKE256. `nk` is Poseidon2 `H(sk ‖ TAG_NK ‖ 0^7)`. The incoming ML-KEM-768 seed is the only receive key. | **B-N7** |
 | Coinbase fee rule | `emission.md` says subsidy plus fees. `tx-format.md` and ADR 0005 say subsidy alone. `SupplyLedger::new` uses subsidy plus fees. `resume` is given the rule the node started with. | #42 |
 | ML-KEM note encryption | ML-KEM-768 establishes the shared secret. The KDF is SHAKE256, the AEAD is XChaCha20-Poly1305, and the associated data is the ciphertext, the note commitment, a `u16le` length, the network id, and the version byte. `scan_outputs` returns each hit with its output index. | #45 |

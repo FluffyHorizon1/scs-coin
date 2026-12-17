@@ -4,8 +4,10 @@
 //! the hash after its cheap checks, and does not link RandomX.
 //!
 //! It serves a block template as a job file on a loopback address, checks a
-//! solved header, and appends it. The chain is in memory. There is no
-//! mainnet, no peer-to-peer network, and no wallet.
+//! solved header, and appends it. `--data-dir` keeps the chain file and the
+//! ledger journal. With `p2p_listen`, the same chain is `ChainSync`: submit
+//! and inbound blocks connect, persist, and relay. There is no mainnet and
+//! no wallet.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -59,11 +61,13 @@ impl HeaderHasher for RandomXHeaderHasher {
 const USAGE: &str = "\
 scs-devnet: single-node devnet for the SCS Coin private testnet (scs-testnet-1).
 Private testnet only. No mainnet exists and testnet coins have no value.
-The chain is kept in memory and is gone when this process exits.
+Without --data-dir the chain is kept in memory and is gone when this
+process exits. --data-dir writes the chain file and the ledger journal.
 
 Usage:
   scs-devnet [--config PATH] [--hash-compare le-at-most]
              [--listen ADDR] [--genesis-timestamp SECONDS]
+             [--data-dir PATH]
   scs-devnet --help
   scs-devnet --version
 
@@ -91,6 +95,7 @@ struct Flags {
     hash_compare: Option<String>,
     listen: Option<SocketAddr>,
     genesis_timestamp: Option<u64>,
+    data_dir: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -192,10 +197,23 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
     let height = state.chain().tip_height();
     let ledger_next = state.ledger().next_height();
     let genesis_id = hex_id(&state.chain().genesis_id());
-    let peers = match file.as_ref().and_then(DevnetConfig::p2p_listen) {
-        Some(p2p_listen) => {
-            let mut peer_config = P2pConfig::devnet(0, state.chain().genesis_id())
-                .map_err(|err| RunError::Run(err.to_string()))?;
+    let data_dir = flags.data_dir.clone().or_else(|| {
+        file.as_ref()
+            .and_then(DevnetConfig::data_dir)
+            .map(|path| path.to_path_buf())
+    });
+    let p2p_listen = file.as_ref().and_then(DevnetConfig::p2p_listen);
+    if data_dir.is_some() || p2p_listen.is_some() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|err| RunError::Run(err.to_string()))?
+            .as_secs();
+        let genesis = state.chain().genesis_id();
+        let sync = open_synced(data_dir.as_deref(), state, now)?;
+        let height = sync.height();
+        let server = if let Some(p2p_listen) = p2p_listen {
+            let mut peer_config =
+                P2pConfig::devnet(0, genesis).map_err(|err| RunError::Run(err.to_string()))?;
             peer_config.listen = p2p_listen;
             peer_config.allow_private_lan =
                 file.as_ref().is_some_and(DevnetConfig::allow_private_lan);
@@ -203,9 +221,10 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
                 .as_ref()
                 .map(|cfg| cfg.p2p_peers().to_vec())
                 .unwrap_or_default();
-            peer_config.best_height = height;
+            peer_config.best_height = sync.height();
+            peer_config.best_work = sync.best_work();
             peer_config.params_digest = scs_node::devnet_params_digest(&scs_node::DevnetParamsId {
-                genesis_id: state.chain().genesis_id(),
+                genesis_id: genesis,
                 reorg_depth: PROVISIONAL_REORG_DEPTH,
                 tree_depth: PROVISIONAL_TREE_DEPTH,
                 coinbase_maturity: PROVISIONAL_COINBASE_MATURITY_BLOCKS,
@@ -213,24 +232,141 @@ fn run(args: impl Iterator<Item = String>) -> Result<(), RunError> {
                 fee_rule: scs_node::CoinbaseFeeRule::SubsidyPlusFees,
                 pow_key_id: TESTNET_KEY,
             });
-            let node = Node::start(peer_config).map_err(|err| RunError::Run(err.to_string()))?;
-            Some(std::sync::Arc::new(node))
+            peer_config.pow_verify_budget = scs_p2p::POW_BUDGET;
+            sync.set_pow_budget(peer_config.pow_verify_budget);
+            let node = Node::start_with_drive(
+                peer_config,
+                Some(std::sync::Arc::clone(&sync) as std::sync::Arc<dyn scs_p2p::SyncDrive>),
+            )
+            .map_err(|err| RunError::Run(err.to_string()))?;
+            DevnetServer::start_with_chain(listen, sync, std::sync::Arc::new(node))
+        } else {
+            DevnetServer::start_with_chain(
+                listen,
+                sync,
+                std::sync::Arc::new(scs_node::rpc::NoPeers),
+            )
         }
-        None => None,
-    };
-    eprintln!("building the RandomX light-mode cache (256 MiB)");
-    let server = match peers {
-        Some(peers) => DevnetServer::start_with_ledger_and_peers(
-            listen,
-            state,
-            || RandomXHeaderHasher::open().map_err(|err| err.to_string()),
-            peers,
-        ),
-        None => DevnetServer::start_with_ledger(listen, state, || {
-            RandomXHeaderHasher::open().map_err(|err| err.to_string())
-        }),
+        .map_err(|err| RunError::Run(err.to_string()))?;
+        return serve(
+            server,
+            genesis_id,
+            height,
+            height.saturating_add(1),
+            &hash_compare,
+        );
     }
+    eprintln!("building the RandomX light-mode cache (256 MiB)");
+    let server = DevnetServer::start_with_ledger(listen, state, || {
+        RandomXHeaderHasher::open().map_err(|err| err.to_string())
+    })
     .map_err(|err| RunError::Run(err.to_string()))?;
+    serve(server, genesis_id, height, ledger_next, &hash_compare)
+}
+
+type SharedSync = std::sync::Arc<scs_p2p::ChainSync<ProvisionalDevnetTree>>;
+
+fn open_synced(
+    data_dir: Option<&std::path::Path>,
+    state: DevnetState<ProvisionalDevnetTree>,
+    now: u64,
+) -> Result<SharedSync, RunError> {
+    eprintln!("building the RandomX light-mode cache (256 MiB)");
+    let mut hasher = remote_randomx().map_err(RunError::Run)?;
+    let sync = if let Some(dir) = data_dir {
+        let stamp = state.chain().genesis_header().timestamp;
+        let chain_params =
+            scs_node::ChainParams::devnet_only(stamp).with_reorg_depth(PROVISIONAL_REORG_DEPTH);
+        let ledger_params = LedgerParams {
+            tree_depth: PROVISIONAL_TREE_DEPTH,
+            anchors: AnchorRule { max_age: None },
+            max_reorg_depth: PROVISIONAL_REORG_DEPTH,
+            coinbase_maturity: PROVISIONAL_COINBASE_MATURITY_BLOCKS,
+        };
+        let disk = scs_node::DevnetDisk::open(
+            dir,
+            ProvisionalDevnetTree,
+            ledger_params,
+            chain_params,
+            BlockDelta {
+                height: 0,
+                spends: Vec::new(),
+                commitments: Vec::new(),
+                coinbase: Vec::new(),
+            },
+            &mut hasher,
+        )
+        .map_err(|err| RunError::Run(err.to_string()))?;
+        scs_p2p::ChainSync::open_disk(
+            disk,
+            scs_node::BoxedHasher::new(Box::new(hasher)),
+            now,
+            std::time::Duration::from_secs(30),
+        )
+        .map_err(|err| RunError::Run(err.to_string()))?
+    } else {
+        scs_p2p::ChainSync::open(
+            state,
+            scs_node::BoxedHasher::new(Box::new(hasher)),
+            now,
+            std::time::Duration::from_secs(30),
+        )
+        .map_err(|err| RunError::Run(err.to_string()))?
+    };
+    Ok(std::sync::Arc::new(sync))
+}
+
+type HashReply = std::sync::mpsc::Sender<Result<[u8; 32], String>>;
+type HashJob = (Vec<u8>, HashReply);
+
+/// RandomX is not `Send`. One thread owns it. Callers block on a reply.
+struct RemoteRandomX {
+    jobs: std::sync::mpsc::Sender<HashJob>,
+}
+
+fn remote_randomx() -> Result<RemoteRandomX, String> {
+    let (jobs, rx) = std::sync::mpsc::channel::<HashJob>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut hasher = match RandomXHeaderHasher::open() {
+            Ok(hasher) => hasher,
+            Err(err) => {
+                let _ = ready_tx.send(Err(err.to_string()));
+                return;
+            }
+        };
+        if ready_tx.send(Ok(())).is_err() {
+            return;
+        }
+        while let Ok((bytes, reply)) = rx.recv() {
+            let _ = reply.send(hasher.hash_header(&bytes));
+        }
+    });
+    ready_rx
+        .recv()
+        .map_err(|err| err.to_string())?
+        .map(|()| RemoteRandomX { jobs })
+}
+
+impl scs_node::HeaderHasher for RemoteRandomX {
+    fn hash_header(&mut self, header: &[u8]) -> Result<[u8; 32], String> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        self.jobs
+            .send((header.to_vec(), reply_tx))
+            .map_err(|_| "randomx thread stopped".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "randomx thread stopped".to_string())?
+    }
+}
+
+fn serve(
+    server: DevnetServer,
+    genesis_id: String,
+    height: u64,
+    ledger_next: u64,
+    hash_compare: &str,
+) -> Result<(), RunError> {
     println!("listening {}", server.addr());
     println!("network scs-testnet-1");
     println!("genesis_id {genesis_id}");
@@ -254,6 +390,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Flags, RunError> {
         hash_compare: None,
         listen: None,
         genesis_timestamp: None,
+        data_dir: None,
     };
     let mut index = 0;
     while index < args.len() {
@@ -291,6 +428,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Flags, RunError> {
                 RunError::Usage("genesis-timestamp must be a non-negative integer".to_string())
             })?;
             flags.genesis_timestamp = Some(timestamp);
+        } else if let Some(value) = flag_value(&args, &mut index, arg, "--data-dir")? {
+            flags.data_dir = Some(PathBuf::from(value));
         } else {
             return Err(RunError::Usage(format!("unknown argument {arg}")));
         }

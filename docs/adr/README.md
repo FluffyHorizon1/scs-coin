@@ -18,6 +18,7 @@ The tail rate, the 18,000,000 target, the 1,600,000 pre-mine, and 15-decimal `u1
 | [0011](0011-plonky3-prover.md) | Prover: Plonky3 uni-STARK with hiding FRI at 128 proven bits (KoalaBear, degree-5 extension). Testnet parameters. Orchard-style notes and nullifiers. Decided by Finnian, 10 Dec 2026. |
 | [0012](0012-p2p-transport.md) | Devnet peer transport. Tokio, plaintext, loopback. **PROVISIONAL B-N14 through B-N23.** PQC M2. Not a mainnet network. |
 | [0013](0013-headers-first-sync.md) | Headers-first initial block download. **PROVISIONAL B-N18** fork choice, **B-N6** reorg limit, **B-N5** `le-at-most`. PQC M2-2. Private testnet only. |
+| [0014](0014-block-relay.md) | Block relay by `Inv(Block, id)`. **PROVISIONAL** inventory caps and proof-of-work budget. PQC M2-3. Private testnet only. Compact blocks are out of scope. |
 
 There is no ADR 0009. That number was used on a draft that was not merged and is not a decision of this repository. ADR 0010 is the next record after ADR 0008.
 

@@ -614,9 +614,25 @@ async fn run_peer(
                                     .unwrap_or_default();
                                     let drive = shared.drive.as_ref().expect("drive");
                                     if drive.take_fault(id) {
+                                        if let Some(slot) = shared
+                                            .table
+                                            .lock()
+                                            .expect("peer table")
+                                            .peers
+                                            .get_mut(&id)
+                                        {
+                                            slot.score = slot.score.saturating_sub(1);
+                                        }
                                         note(&shared.table, remote.to_string(), "headers");
                                         break;
                                     }
+                                    let drive = Arc::clone(drive);
+                                    let relayed = tokio::task::spawn_blocking(move || {
+                                        drive.take_relay()
+                                    })
+                                    .await
+                                    .unwrap_or_default();
+                                    send_relay(&shared, relayed);
                                     let mut queued_full = false;
                                     for reply in replies {
                                         if enqueue(&tx, &queued, &reply).is_err() {
@@ -678,11 +694,15 @@ async fn sync_loop(shared: Shared) {
         let batch = tokio::task::spawn_blocking(move || drive.poll(Instant::now()))
             .await
             .unwrap_or_default();
-        for (id, message) in batch {
-            let table = shared.table.lock().expect("peer table");
-            if let Some(peer) = table.peers.get(&id) {
-                let _ = enqueue(&peer.sender, &peer.queued_bytes, &message);
-            }
+        send_relay(&shared, batch);
+    }
+}
+
+fn send_relay(shared: &Shared, batch: Vec<(u64, Message)>) {
+    for (id, message) in batch {
+        let table = shared.table.lock().expect("peer table");
+        if let Some(peer) = table.peers.get(&id) {
+            let _ = enqueue(&peer.sender, &peer.queued_bytes, &message);
         }
     }
 }
@@ -694,6 +714,9 @@ fn version_reason(their: &Version, shared: &Shared) -> Option<&'static str> {
     if their.network_id != TESTNET_NETWORK_ID {
         return Some("network_id");
     }
+    // `genesis_id` identifies the chain. `params_digest` is a second check:
+    // it binds the provisional devnet parameters. It does not replace
+    // `genesis_id`. A peer must match both.
     if their.genesis_id != shared.config.genesis_id {
         return Some("genesis_id");
     }
