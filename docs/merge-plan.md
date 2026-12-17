@@ -66,8 +66,8 @@ After #49, and only once each branch has been refreshed onto that head:
 
 | | PR | Base now | Head | What to do |
 | --- | --- | --- | --- | --- |
-| | [#50](https://github.com/FluffyHorizon1/scs-coin/pull/50) | #49 | `qa/devnet-adversarial-and-vectors` | Test-only draft. Refresh onto current #49 before any merge. `Chain::rollback` and `undo_tip` are crate-private, and `ReorgProof` is not `Copy`. |
-| | [#54](https://github.com/FluffyHorizon1/scs-coin/pull/54) | #49 | `qa/fuzz-pqc-decoders` | Test-only draft. Adds `fuzz/` (including `fuzz/deny.toml`) and `.github/workflows/fuzz.yml`. Refresh onto current #49. It is not part of the pull-request `ci.yml` jobs. |
+| | [#50](https://github.com/FluffyHorizon1/scs-coin/pull/50) | #49 | `qa/devnet-adversarial-and-vectors` | Test-only draft at `e053c8c`. It already contains #49 `a951b79` and rolls back through `rollback_together` and `rollback_together_with_store`. |
+| | [#54](https://github.com/FluffyHorizon1/scs-coin/pull/54) | #49 | `qa/fuzz-pqc-decoders` | Test-only draft at `7c0119a`. It already contains #49 `a951b79`. It adds `fuzz/` (including `fuzz/deny.toml`) and `.github/workflows/fuzz.yml`, which stays out of this pull request's `ci.yml`. |
 
 #49's branch already merged #41, #42, #45, #46, and #48. After those are on `main`, merge `main` into #49 before merging #49, so the pull request diff is the devnet work.
 
@@ -75,7 +75,7 @@ After #49, and only once each branch has been refreshed onto that head:
 
 ## Do not merge #50 as it stands
 
-[#50](https://github.com/FluffyHorizon1/scs-coin/pull/50) (`qa/devnet-adversarial-and-vectors`) and [#54](https://github.com/FluffyHorizon1/scs-coin/pull/54) (`qa/fuzz-pqc-decoders`, `fuzz/deny.toml` and `.github/workflows/fuzz.yml`) are test-only drafts stacked on #49. Refresh both onto the current #49 head before anyone merges them. This plan does not modify those branches. #50's rollback test calls crate-private methods, and `ReorgProof` is not `Copy`. #54's fuzz workflow stays separate from the pull-request `ci.yml` jobs.
+[#50](https://github.com/FluffyHorizon1/scs-coin/pull/50) (`qa/devnet-adversarial-and-vectors`, `e053c8c`) and [#54](https://github.com/FluffyHorizon1/scs-coin/pull/54) (`qa/fuzz-pqc-decoders`, `7c0119a`) are test-only drafts. Both already contain #49 `a951b79`. #50 rolls the chain and the ledger back through `rollback_together` and `rollback_together_with_store`. #54 adds `fuzz/deny.toml` and `.github/workflows/fuzz.yml`, separate from the pull-request `ci.yml` jobs. This plan does not modify those branches.
 
 ## What is not redundant
 
