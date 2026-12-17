@@ -2,8 +2,10 @@
 //!
 //! Every change is validated in memory first, written to the journal and
 //! flushed, and only then applied. A rejected block never reaches the
-//! journal, and an acknowledged block survives a crash. On open, the journal
-//! is replayed through the same validation, and the state digest stored in
+//! journal, and an acknowledged block survives a crash. A multi-block
+//! rollback is one batch record, flushed once: reopen replays every step
+//! or, when the tail is torn, none of them. On open, the journal is
+//! replayed through the same validation, and the state digest stored in
 //! each record is compared with the recomputed one, so a record that
 //! replays to a different state is caught as [`StoreError::DigestMismatch`].
 //!
@@ -20,13 +22,17 @@ use crate::StoreError;
 
 const KIND_BLOCK: u8 = 1;
 const KIND_UNDO: u8 = 2;
+/// One record for a multi-block reorg. The journal's length and link cover
+/// the whole payload, and the record is fsynced once, so a torn tail drops
+/// every step in the batch.
+const KIND_UNDO_BATCH: u8 = 3;
 
 /// What [`LedgerStore::open`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OpenReport {
     /// Block records replayed.
     pub blocks: u64,
-    /// Undo records replayed.
+    /// Blocks rolled back. A multi-block batch counts once per step.
     pub undos: u64,
     /// Whether an incomplete final record was cut off.
     pub tail: Tail,
@@ -117,17 +123,11 @@ impl<H: TreeHasher + Clone> LedgerStore<H> {
                     report.blocks += 1;
                 }
                 KIND_UNDO => {
-                    let (height, stored) =
-                        decode_undo(&record.payload).ok_or(StoreError::BadRecord("undo"))?;
-                    let (tip, _) = state.preview_undo()?;
-                    if tip != height {
-                        return Err(StoreError::BadRecord("undo height"));
-                    }
-                    let got = state.undo_tip()?;
-                    if got != stored {
-                        return Err(StoreError::DigestMismatch { height });
-                    }
+                    replay_undo(&mut state, &record.payload)?;
                     report.undos += 1;
+                }
+                KIND_UNDO_BATCH => {
+                    report.undos += replay_batch(&mut state, &record.payload)?;
                 }
                 _ => return Err(StoreError::BadRecord("kind")),
             }
@@ -186,24 +186,40 @@ impl<H: TreeHasher + Clone> LedgerStore<H> {
         Ok(got)
     }
 
-    /// Roll back `depth` blocks. On failure the memory state and the journal
-    /// length return to where this call started.
+    /// Roll back `depth` blocks.
+    ///
+    /// One block is a single undo record. Two or more blocks are one
+    /// [`KIND_UNDO_BATCH`] record, flushed once. A crash while that record
+    /// is being written leaves a torn tail, and reopen drops the whole
+    /// batch. A returned error rewinds the journal to the length this call
+    /// started at.
     pub(crate) fn rollback_depth(&mut self, depth: u64) -> Result<(), StoreError> {
         if depth == 0 {
             return Ok(());
         }
+        if depth == 1 {
+            self.undo_tip()?;
+            return Ok(());
+        }
+        let mut probe = self.state.clone();
+        let mut steps = Vec::with_capacity(usize::try_from(depth).unwrap_or(0));
+        for _ in 0..depth {
+            let (height, _) = probe.preview_undo()?;
+            let digest = probe.undo_tip()?;
+            steps.push((height, digest));
+        }
+        let payload = encode_batch(&steps)?;
         let saved_state = self.state.clone();
         let saved_len = self.journal.byte_len();
         let saved_head = self.journal.head();
+        self.journal.append(KIND_UNDO_BATCH, &payload)?;
         for _ in 0..depth {
-            if let Err(err) = self.undo_tip() {
+            if let Err(err) = self.state.undo_tip() {
                 self.state = saved_state;
-                if self.journal.byte_len() != saved_len
-                    && self.journal.rewind(saved_len, saved_head).is_err()
-                {
+                if self.journal.rewind(saved_len, saved_head).is_err() {
                     return Err(StoreError::Poisoned);
                 }
-                return Err(err);
+                return Err(StoreError::Ledger(err));
             }
         }
         Ok(())
@@ -220,6 +236,76 @@ fn decode_undo(bytes: &[u8]) -> Option<(u64, [u8; 32])> {
     }
     let height = u64::from_le_bytes(bytes[..8].try_into().ok()?);
     Some((height, bytes[8..].try_into().ok()?))
+}
+
+fn replay_undo<H: TreeHasher + Clone>(
+    state: &mut LedgerState<H>,
+    payload: &[u8],
+) -> Result<(), StoreError> {
+    let (height, stored) = decode_undo(payload).ok_or(StoreError::BadRecord("undo"))?;
+    let (tip, _) = state.preview_undo()?;
+    if tip != height {
+        return Err(StoreError::BadRecord("undo height"));
+    }
+    let got = state.undo_tip()?;
+    if got != stored {
+        return Err(StoreError::DigestMismatch { height });
+    }
+    Ok(())
+}
+
+/// `u32` step count, then each undone tip: height and the digest after it.
+fn encode_batch(steps: &[(u64, [u8; 32])]) -> Result<Vec<u8>, StoreError> {
+    let n = u32::try_from(steps.len()).map_err(|_| StoreError::BadRecord("undo batch"))?;
+    if n < 2 {
+        return Err(StoreError::BadRecord("undo batch"));
+    }
+    let mut out = Vec::with_capacity(4 + steps.len() * 40);
+    out.extend_from_slice(&n.to_le_bytes());
+    for (height, digest) in steps {
+        out.extend_from_slice(&height.to_le_bytes());
+        out.extend_from_slice(digest);
+    }
+    Ok(out)
+}
+
+fn decode_batch(bytes: &[u8]) -> Option<Vec<(u64, [u8; 32])>> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    let n = u32::from_le_bytes(bytes[..4].try_into().ok()?) as usize;
+    if n < 2 || bytes.len() != 4 + n * 40 {
+        return None;
+    }
+    let mut steps = Vec::with_capacity(n);
+    let mut at = 4;
+    for _ in 0..n {
+        let height = u64::from_le_bytes(bytes[at..at + 8].try_into().ok()?);
+        let mut digest = [0u8; 32];
+        digest.copy_from_slice(&bytes[at + 8..at + 40]);
+        steps.push((height, digest));
+        at += 40;
+    }
+    Some(steps)
+}
+
+fn replay_batch<H: TreeHasher + Clone>(
+    state: &mut LedgerState<H>,
+    payload: &[u8],
+) -> Result<u64, StoreError> {
+    let steps = decode_batch(payload).ok_or(StoreError::BadRecord("undo batch"))?;
+    let count = steps.len() as u64;
+    for (height, stored) in steps {
+        let (tip, _) = state.preview_undo()?;
+        if tip != height {
+            return Err(StoreError::BadRecord("undo height"));
+        }
+        let got = state.undo_tip()?;
+        if got != stored {
+            return Err(StoreError::DigestMismatch { height });
+        }
+    }
+    Ok(count)
 }
 
 #[cfg(test)]
