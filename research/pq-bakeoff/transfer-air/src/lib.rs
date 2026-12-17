@@ -53,9 +53,14 @@ use std::borrow::Cow;
 use bakeoff_plonky3::{DIGEST, PERM_COLS, Perm, PermCols, WIDTH, perm_output, permute};
 pub use bakeoff_plonky3::{Params, Val};
 use p3_air::{Air, AirBuilder, BaseAir, WindowAccess};
+use p3_challenger::GrindingChallenger;
 use p3_field::{PrimeCharacteristicRing, PrimeField32};
 use p3_matrix::dense::RowMajorMatrix;
 use p3_uni_stark::SubAirBuilder;
+use p3_uni_stark::{
+    PcsError, Proof, StarkGenericConfig, SymbolicAirBuilder, VerificationError,
+    VerifierConstraintFolder,
+};
 use rand::RngExt;
 
 pub type Digest = [Val; DIGEST];
@@ -886,37 +891,60 @@ pub fn public_values(
 }
 
 /// Checks a verifier must make outside the proof: every fee limb is below
-/// 2^16, so the limbs denote a `u128`.
+/// 2^16, so the limbs denote a `u128`. A vector too short to hold those
+/// limbs is not canonical.
 pub fn fee_limbs_canonical(pv: &[Val], n_in: usize, n_out: usize) -> bool {
-    pv[pv_fee(n_in, n_out)..pv_binding(n_in, n_out)]
-        .iter()
-        .all(|l| l.as_canonical_u32() < 1 << LIMB_BITS)
+    let start = pv_fee(n_in, n_out);
+    let end = pv_binding(n_in, n_out);
+    let Some(limbs) = pv.get(start..end) else {
+        return false;
+    };
+    limbs.iter().all(|l| l.as_canonical_u32() < 1 << LIMB_BITS)
 }
 
 /// Why [`verify_transfer`] refused a proof.
 #[derive(Debug)]
-pub enum VerifyFailure<E> {
+pub enum VerifyFailure<SC: StarkGenericConfig> {
+    /// `pv` is not the public-value vector this AIR publishes.
+    PublicValues,
     /// A public fee limb is not a 16-bit value.
     NonCanonicalFee,
     /// The STARK verifier refused the proof.
-    Proof(E),
+    Proof(VerificationError<PcsError<SC>>),
 }
 
 /// Verify a transfer proof.
 ///
-/// Calls [`fee_limbs_canonical`] before the STARK verifier. A non-canonical
-/// fee limb is refused even when the caller would otherwise ask the STARK
-/// verifier to accept the public values.
-pub fn verify_transfer<E>(
-    pv: &[Val],
-    n_in: usize,
-    n_out: usize,
-    verify_proof: impl FnOnce() -> Result<(), E>,
-) -> Result<(), VerifyFailure<E>> {
-    if !fee_limbs_canonical(pv, n_in, n_out) {
+/// The fee check and the STARK check use this `pv` and this `air`. The
+/// input and output counts come from `air`. A short `pv` is
+/// [`VerifyFailure::PublicValues`] and is not passed to the STARK verifier.
+pub fn verify_transfer<SC>(
+    config: &SC,
+    air: &TransferAir,
+    proof: &Proof<SC>,
+    pv: &[p3_uni_stark::Val<SC>],
+) -> Result<(), VerifyFailure<SC>>
+where
+    SC: StarkGenericConfig,
+    p3_uni_stark::Val<SC>: PrimeField32,
+    SC::Challenger: GrindingChallenger<Witness = p3_uni_stark::Val<SC>>,
+    TransferAir: Air<SymbolicAirBuilder<p3_uni_stark::Val<SC>>>
+        + for<'a> Air<VerifierConstraintFolder<'a, SC>>,
+{
+    let n_in = air.input_count();
+    let n_out = air.output_count();
+    if pv.len() != pv_binding(n_in, n_out) + BINDING {
+        return Err(VerifyFailure::PublicValues);
+    }
+    let start = pv_fee(n_in, n_out);
+    let end = pv_binding(n_in, n_out);
+    let canonical = pv
+        .get(start..end)
+        .is_some_and(|limbs| limbs.iter().all(|limb| limb.as_canonical_u32() < 1 << LIMB_BITS));
+    if !canonical {
         return Err(VerifyFailure::NonCanonicalFee);
     }
-    verify_proof().map_err(VerifyFailure::Proof)
+    p3_uni_stark::verify(config, air, proof, pv).map_err(VerifyFailure::Proof)
 }
 
 fn signed(v: Val) -> i64 {
