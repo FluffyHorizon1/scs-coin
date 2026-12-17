@@ -7,8 +7,11 @@
 //! caller computed. This module does not hash. The compare is little-endian
 //! and **PROVISIONAL, pending Finnian's decision on B-N5.**
 //!
-//! Nothing here is stored. A restart builds a new genesis. Rollback is a
-//! later change; B-N6 (reorg depth) is open.
+//! Nothing here is stored. A restart builds a new genesis.
+//! [`Chain::rollback`] can move the tip, and only as far as the depth the
+//! caller passed to [`ChainParams::with_reorg_depth`]. **That depth is
+//! PROVISIONAL, pending Finnian's decision on B-N6.** [`ChainParams::devnet_only`]
+//! sets none.
 //!
 //! The coinbase key fields are placeholders. Amounts follow the emission
 //! schedule. They are not a shielded note and not an address
@@ -36,6 +39,10 @@ const COINBASE_MARK_DOMAIN: &[u8] = b"scs-coin/testnet/devnet-coinbase-placehold
 pub struct ChainParams {
     genesis_timestamp: u64,
     genesis_target: U256,
+    /// How many blocks [`Chain::rollback`] will move. **PROVISIONAL, pending
+    /// Finnian's decision on B-N6.** Zero means this chain was not given a
+    /// depth. It is not a consensus rule that reorgs are forbidden.
+    reorg_depth: u64,
 }
 
 impl ChainParams {
@@ -44,11 +51,15 @@ impl ChainParams {
     /// `genesis_target` is [`U256::MAX`], the existing testnet trivial
     /// target (`TESTNET_TRIVIAL_TARGET_HEX`). That constant was already
     /// specified for testnet iteration.
+    ///
+    /// The reorg depth is 0 until [`Self::with_reorg_depth`] names one.
+    /// **PROVISIONAL, pending Finnian's decision on B-N6.**
     #[must_use]
     pub fn devnet_only(genesis_timestamp: u64) -> Self {
         Self {
             genesis_timestamp,
             genesis_target: U256::MAX,
+            reorg_depth: 0,
         }
     }
 
@@ -71,6 +82,21 @@ impl ChainParams {
     #[must_use]
     pub fn genesis_target(self) -> U256 {
         self.genesis_target
+    }
+
+    /// How far [`Chain::rollback`] may move this chain.
+    ///
+    /// **PROVISIONAL, pending Finnian's decision on B-N6.**
+    #[must_use]
+    pub fn with_reorg_depth(mut self, reorg_depth: u64) -> Self {
+        self.reorg_depth = reorg_depth;
+        self
+    }
+
+    /// The depth [`Self::with_reorg_depth`] set, or 0 when it was not called.
+    #[must_use]
+    pub fn reorg_depth(self) -> u64 {
+        self.reorg_depth
     }
 }
 
@@ -103,17 +129,17 @@ impl BlockTemplate {
 
 #[derive(Debug)]
 struct StoredBlock {
-    /// Kept so a later rollback can restore the header. Nothing reads it yet.
-    #[allow(dead_code)]
     header: BlockHeader,
     id: [u8; 32],
+    /// Chain context after this block. Rollback restores it.
+    context: ChainContext,
+    /// Supply ledger after this block. Rollback restores it.
+    supply: SupplyLedger,
 }
 
 /// One node's view of the devnet chain, in memory.
 #[derive(Debug)]
 pub struct Chain {
-    /// Kept for a later rollback. Open uses it and nothing else reads it yet.
-    #[allow(dead_code)]
     params: ChainParams,
     context: ChainContext,
     supply: SupplyLedger,
@@ -140,9 +166,14 @@ impl Chain {
         let id = header.id();
         Ok(Self {
             params,
-            context,
-            supply,
-            blocks: vec![StoredBlock { header, id }],
+            context: context.clone(),
+            supply: supply.clone(),
+            blocks: vec![StoredBlock {
+                header,
+                id,
+                context,
+                supply,
+            }],
         })
     }
 
@@ -158,6 +189,20 @@ impl Chain {
     #[must_use]
     pub fn tip_id(&self) -> [u8; 32] {
         self.blocks[self.blocks.len() - 1].id
+    }
+
+    /// Header of the tip.
+    #[must_use]
+    pub fn tip_header(&self) -> &BlockHeader {
+        &self.blocks[self.blocks.len() - 1].header
+    }
+
+    /// The reorg depth this chain was given.
+    ///
+    /// **PROVISIONAL, pending Finnian's decision on B-N6.**
+    #[must_use]
+    pub fn reorg_depth(&self) -> u64 {
+        self.params.reorg_depth
     }
 
     /// Issued supply at the tip, in atomic units.
@@ -252,10 +297,57 @@ impl Chain {
         context.accept(block, now)?;
         supply.apply(totals)?;
         let id = block_id(bytes);
+        self.blocks.push(StoredBlock {
+            header,
+            id,
+            context: context.clone(),
+            supply: supply.clone(),
+        });
         self.context = context;
         self.supply = supply;
-        self.blocks.push(StoredBlock { header, id });
         Ok(id)
+    }
+
+    /// Move the tip back by `depth` blocks.
+    ///
+    /// **PROVISIONAL, pending Finnian's decision on B-N6.** The limit is
+    /// [`ChainParams::reorg_depth`]. [`ChainParams::devnet_only`] sets that
+    /// to 0, so a chain that was not given a depth does not move. Genesis
+    /// stays. A refused rollback leaves the chain as it was.
+    ///
+    /// # Errors
+    ///
+    /// [`ChainError::ReorgTooDeep`] when `depth` is above the configured
+    /// limit, and [`ChainError::NothingToUndo`] when it would remove genesis.
+    pub fn rollback(&mut self, depth: u64) -> Result<(), ChainError> {
+        if depth == 0 {
+            return Ok(());
+        }
+        if depth > self.params.reorg_depth {
+            return Err(ChainError::ReorgTooDeep {
+                depth,
+                max: self.params.reorg_depth,
+            });
+        }
+        let above_genesis = match (self.blocks.len() as u64).checked_sub(1) {
+            Some(above) => above,
+            None => return Err(ChainError::NothingToUndo),
+        };
+        if depth > above_genesis {
+            return Err(ChainError::NothingToUndo);
+        }
+        let Some(depth_us) = usize::try_from(depth).ok() else {
+            return Err(ChainError::NothingToUndo);
+        };
+        let keep = self.blocks.len() - depth_us;
+        self.blocks.truncate(keep);
+        let (context, supply) = match self.blocks.last() {
+            Some(tip) => (tip.context.clone(), tip.supply.clone()),
+            None => return Err(ChainError::NothingToUndo),
+        };
+        self.context = context;
+        self.supply = supply;
+        Ok(())
     }
 }
 
@@ -340,6 +432,17 @@ pub enum ChainError {
     PowMiss,
     /// A timestamp could not be represented.
     TimestampOverflow,
+    /// The rollback is deeper than [`ChainParams::reorg_depth`].
+    ///
+    /// **PROVISIONAL, pending Finnian's decision on B-N6.**
+    ReorgTooDeep {
+        /// Blocks the caller asked to remove.
+        depth: u64,
+        /// The depth this chain was given.
+        max: u64,
+    },
+    /// The rollback would remove genesis, or the chain has no earlier block.
+    NothingToUndo,
 }
 
 impl fmt::Display for ChainError {
@@ -361,6 +464,11 @@ impl fmt::Display for ChainError {
             }
             Self::PowMiss => f.write_str("proof-of-work hash does not meet the target"),
             Self::TimestampOverflow => f.write_str("timestamp overflow"),
+            Self::ReorgTooDeep { depth, max } => write!(
+                f,
+                "rollback of {depth} blocks is past the devnet reorg depth {max}"
+            ),
+            Self::NothingToUndo => f.write_str("no block can be rolled back"),
         }
     }
 }
@@ -529,5 +637,53 @@ mod tests {
             Err(ChainError::Context(_))
         ));
         assert_eq!(chain.tip_height(), 0);
+    }
+
+    #[test]
+    fn rollback_stops_at_the_callers_reorg_depth_and_genesis() {
+        let mut chain = Chain::open(ChainParams::devnet_only(GENESIS).with_reorg_depth(2)).unwrap();
+        assert_eq!(chain.reorg_depth(), 2);
+        for step in 1..=3 {
+            let now = GENESIS + 30 * step;
+            let bytes = chain.template(now).unwrap().header_bytes();
+            chain.accept_solved(&bytes, &[0u8; 32], now).unwrap();
+        }
+        let tip = chain.tip_id();
+        let issued = chain.issued();
+        assert_eq!(
+            chain.rollback(3),
+            Err(ChainError::ReorgTooDeep { depth: 3, max: 2 })
+        );
+        assert_eq!(chain.tip_id(), tip);
+        assert_eq!(chain.issued(), issued);
+        assert_eq!(chain.tip_height(), 3);
+
+        chain.rollback(2).unwrap();
+        assert_eq!(chain.tip_height(), 1);
+        assert_eq!(chain.tip_header().height, 1);
+        let fork = chain.tip_id();
+        assert_ne!(fork, tip);
+
+        let now = GENESIS + 1_000;
+        let bytes = chain.template(now).unwrap().header_bytes();
+        let id = chain.accept_solved(&bytes, &[0u8; 32], now).unwrap();
+        assert_eq!(chain.tip_height(), 2);
+        assert_eq!(chain.tip_id(), id);
+        assert_ne!(id, tip);
+
+        let mut bare = Chain::open(ChainParams::devnet_only(GENESIS).with_reorg_depth(8)).unwrap();
+        let genesis = bare.tip_id();
+        assert_eq!(bare.rollback(1), Err(ChainError::NothingToUndo));
+        assert_eq!(bare.tip_id(), genesis);
+
+        let mut unset = Chain::open(ChainParams::devnet_only(GENESIS)).unwrap();
+        let now = GENESIS + 30;
+        let bytes = unset.template(now).unwrap().header_bytes();
+        unset.accept_solved(&bytes, &[0u8; 32], now).unwrap();
+        assert_eq!(
+            unset.rollback(1),
+            Err(ChainError::ReorgTooDeep { depth: 1, max: 0 })
+        );
+        assert_eq!(unset.tip_height(), 1);
     }
 }

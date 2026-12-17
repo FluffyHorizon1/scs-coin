@@ -16,7 +16,7 @@ These are local values so one node can run. They are not consensus parameters an
 
 | | Topic | What the devnet does meanwhile |
 | --- | --- | --- |
-| B-N6 | Note-tree hash, tree depth, anchor age, and reorg depth | Not used by the devnet chain yet. `scs-ledger` still takes them as parameters and has no `Default`. |
+| B-N6 | Note-tree hash, tree depth, anchor age, and reorg depth | The devnet chain rolls back only when the caller passes `ChainParams::with_reorg_depth`. `devnet_only` sets no depth, and [`devnet/scs-devnet.toml`](../devnet/scs-devnet.toml) sets none. **PROVISIONAL, pending Finnian's decision on B-N6.** The note-tree hash, tree depth, and anchor age stay parameters of `scs-ledger` and still have no `Default`. |
 | | Naming | No default added. |
 | | Keystore policy | No default added. The wallet keystore is unchanged. |
 | | Treasury ceremony | No default added. Genesis still uses the existing testnet placeholder treasury record. |
@@ -41,3 +41,5 @@ These are local values so one node can run. They are not consensus parameters an
 7. **Transaction root.** Domain-separated SHA3-256 over the coinbase leaf (`scs-coin/testnet/devnet-tx-root/v1`). A block carries no other transaction yet.
 
 8. **Where RandomX runs.** `scs-node` does not link RandomX or CMake. `scs-miner` depends on `scs-node` and hashes headers. The devnet binary is `scs-devnet` in that crate.
+
+9. **Reorg depth.** `Chain::rollback` refuses to move the tip unless `with_reorg_depth` named a limit, and it will not roll back further than that limit or past genesis. The shielded ledger's `max_reorg_depth` is a separate parameter. The devnet tests pass the same number to both. That pairing is not a consensus rule. Coinbase maturity stays the provisional 60 (`PROVISIONAL_COINBASE_MATURITY_BLOCKS`); a test may pass a smaller `LedgerParams::coinbase_maturity`.

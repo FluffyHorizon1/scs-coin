@@ -59,7 +59,7 @@ None of these settings changes a hash. They change speed and memory.
 
 ## Job files
 
-The miner does not parse blocks. A job is opaque bytes plus where the nonce goes, as Monero's `get_block_template` hands a miner a hashing blob and a nonce position. `scs-node` writes these files from its devnet-only header. The layout is not settled (`docs/follow-ups.md`). A job file can still be written by hand.
+The miner does not parse blocks. A job is opaque bytes plus where the nonce goes, as Monero's `get_block_template` hands a miner a hashing blob and a nonce position. `scs-devnet` (the `scs-miner` binary) writes these files from its devnet-only header. The layout is not settled (`docs/follow-ups.md`). A job file can still be written by hand.
 
 ```toml
 version = 1

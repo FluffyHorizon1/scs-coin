@@ -16,7 +16,9 @@
 //! consensus (`docs/follow-ups.md`):
 //!
 //! - [`header`]: a version-1 header and the hashing blob a miner grinds.
-//! - [`chain`]: an in-memory chain of those headers.
+//! - [`chain`]: an in-memory chain of those headers. Rollback goes only as
+//!   far as a caller-supplied depth. **That depth is PROVISIONAL, pending
+//!   Finnian's decision on B-N6.**
 //! - [`config`]: devnet configuration. The proof-of-work compare is
 //!   [`pow::meets_target`] (`le-at-most`). **PROVISIONAL, pending Finnian's
 //!   decision on B-N5.** There is no big-endian alternative.

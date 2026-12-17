@@ -93,4 +93,4 @@ None of these has a default in code beyond what is listed above.
 - AEAD: RustCrypto XChaCha20-Poly1305. A fresh 24-byte nonce. A 16-byte tag.
 - Plaintext version 1, 81 bytes: version, `u128` value, `rho`, `rcm`. The buffer stays in `Zeroizing`.
 - Wire version 1, 122 bytes: version, nonce, ciphertext, tag.
-- Wallet scanning uses the ML-KEM ciphertext as associated data. The indexed receive key and the spend-seed incoming key are different keys. A note sealed to one is not opened by the other.
+- Wallet scanning uses the ML-KEM ciphertext as associated data. `WalletKeys::scan_output` uses the indexed receive key. `WalletKeys::scan_incoming` uses the spend-seed incoming key. A note sealed to one is not opened by the other.
