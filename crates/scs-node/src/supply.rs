@@ -25,8 +25,8 @@
 //! `tx-format.md` and ADR 0005 say it is the subsidy alone. **Both readings
 //! are PROVISIONAL, pending Finnian's decision.** [`SupplyLedger::new`] uses
 //! the subsidy-plus-fees reading so existing checks keep their meaning.
-//! [`SupplyLedger::resume`] takes the same reading. The note is in
-//! `docs/specs/consensus-parameters.md`.
+//! [`SupplyLedger::resume`] is given the rule the node was started with.
+//! The note is in `docs/specs/consensus-parameters.md`.
 
 use core::fmt;
 
@@ -93,9 +93,12 @@ impl SupplyLedger {
     /// outputs so far add up to `burned`, still enforcing `fee_rule`.
     ///
     /// Issuance up to a height is fixed by the schedule, so only the burned
-    /// total and the coinbase rule have to be stored between runs. The rule
-    /// is not implied by the height. A subsidy-only node that resumed under
-    /// subsidy-plus-fees would accept a different coinbase on the next block.
+    /// total and the coinbase rule have to be stored between runs. This
+    /// module does not store the rule. The caller keeps it beside `burned`
+    /// and passes it back. The rule is not implied by the height. A
+    /// subsidy-only node that resumed under subsidy-plus-fees would accept a
+    /// different coinbase on the next block. A later chain store should bind
+    /// the rule into its header beside the burned total.
     ///
     /// Each block can burn only coins that existed before it, so a chain
     /// can have burned at most what was issued up to the block below its
