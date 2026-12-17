@@ -16,12 +16,13 @@ The **state digest** hashes the next height, tree size, root, nullifier count an
 
 ## 2. Block rules
 
-A block's ledger effect is a `BlockDelta`: height, nullifiers, new commitments (coinbase and genesis included), and the anchor of each spend. `LedgerState::apply` checks all of it before changing anything:
+A block's ledger effect is a `BlockDelta`: height, spends, and new commitments (coinbase and genesis included). A spend is a pair, nullifier and anchor. `LedgerState::apply` checks all of it before changing anything:
 
 1. The height is the next height.
-2. Every anchor is a root the tree had after an earlier block, and within the anchor rule. A block cannot anchor to its own new root.
-3. No nullifier appears twice in the block, and none is already spent.
-4. The tree has room for every commitment.
+2. Every nullifier, commitment and anchor is the canonical encoding for the tree hash. Lookup of a nullifier uses that encoding, so a second encoding of a spent nullifier is not a new spend. The block that carries the second encoding is rejected.
+3. Every spend names an anchor, and that anchor is a root the tree had after an earlier block, within the anchor rule. A block cannot anchor to its own new root. An anchor cannot appear without the spend that names it.
+4. No nullifier appears twice in the block, and none is already spent.
+5. The tree has room for every commitment.
 
 A rejected block leaves the state unchanged. `undo_tip` rolls back the tip exactly, which frees its nullifiers and removes its root from the anchors.
 
@@ -44,6 +45,8 @@ link        = SHA3-ds(".../journal/record/v1", prev_link | len | kind | payload)
 ```
 
 Kind `1` is a block (delta encoding, then the 32-byte state digest after it). Kind `2` is an undo (height, then the state digest after it). On open the journal is replayed through the same rules, and each stored digest must equal the recomputed one.
+
+A version-1 block record still stores a nullifier list and an anchor list. Replay zips them by index into spends. Equal lengths are paired. Unequal lengths are rejected and are not applied. A journal written before that pairing, with the same number of nullifiers and anchors, is read as if each nullifier named the anchor at the same index. Private testnet journals are not carried across this change.
 
 | Situation | Result |
 | --- | --- |

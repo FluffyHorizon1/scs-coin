@@ -81,7 +81,9 @@ fn undo_records_replay() {
         assert_eq!(s.undo_tip().expect("undo"), d[4]);
         assert_eq!(s.undo_tip().expect("undo"), d[3]);
         // The new branch spends a nullifier the undone block 4 had freed.
-        s.commit_block(delta(4, &[8], &[555], &[])).expect("branch");
+        let anchor = s.state().root();
+        s.commit_block(delta(4, &[8], &[555], &[anchor]))
+            .expect("branch");
         s.state().state_digest()
     };
     let (s, report) = open(&path);

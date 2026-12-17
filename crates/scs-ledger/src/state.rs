@@ -10,9 +10,10 @@
 //! The checks here are the ledger's share of double-spend and membership
 //! safety:
 //!
+//! - every nullifier, commitment and anchor is canonical for the tree hash;
 //! - no nullifier twice in one block, and none that is already spent;
-//! - every anchor is a root the tree had after an earlier block, within the
-//!   anchor rule;
+//! - every spend names an anchor, and that anchor is a root the tree had
+//!   after an earlier block, within the anchor rule;
 //! - the tree has room for the block's commitments;
 //! - heights are consecutive.
 //!
@@ -59,18 +60,28 @@ impl LedgerParams {
     }
 }
 
+/// One spend: the nullifier it publishes and the anchor its proof names.
+///
+/// The two travel together. A nullifier without an anchor, or an anchor
+/// without a nullifier, cannot be represented.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spend {
+    /// The note this spend consumes.
+    pub nullifier: Nullifier,
+    /// The tree root the spend's membership proof is against.
+    pub anchor: Root,
+}
+
 /// What one block does to the ledger.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockDelta {
     /// The block's height. Genesis is 0.
     pub height: u64,
-    /// Nullifiers of every note the block spends.
-    pub nullifiers: Vec<Nullifier>,
+    /// Every spend in the block, each with the anchor it names.
+    pub spends: Vec<Spend>,
     /// Commitments of every note the block creates, in tree order,
     /// coinbase and genesis notes included.
     pub commitments: Vec<NoteCommitment>,
-    /// The anchor of every spend in the block. Repeats are allowed.
-    pub anchors: Vec<Root>,
 }
 
 impl BlockDelta {
@@ -143,7 +154,7 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
     /// The current tree root.
     #[must_use]
     pub fn root(&self) -> Root {
-        Root(self.tree.root())
+        Root::from_bytes(self.tree.root())
     }
 
     /// Commitments in the tree.
@@ -159,9 +170,18 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
     }
 
     /// Whether `nf` is spent.
+    ///
+    /// Lookup uses the canonical encoding. A second encoding of a spent
+    /// nullifier is reported spent. An encoding the tree hash does not
+    /// recognise is also reported spent, so it cannot be treated as free.
+    /// [`Self::check`] still rejects that block as non-canonical rather
+    /// than as a double spend.
     #[must_use]
     pub fn is_spent(&self, nf: &Nullifier) -> bool {
-        self.nullifiers.contains(nf)
+        match self.tree.canonicalize(nf.as_bytes()) {
+            Some(canon) => self.nullifiers.contains(&Nullifier::from_bytes(canon)),
+            None => true,
+        }
     }
 
     /// Blocks that can still be rolled back.
@@ -191,6 +211,15 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
         )
     }
 
+    /// Reject `bytes` unless they are the canonical encoding for this tree hash.
+    fn require_canonical(&self, bytes: &[u8; 32], kind: &'static str) -> Result<(), LedgerError> {
+        if self.tree.canonicalize(bytes) == Some(*bytes) {
+            Ok(())
+        } else {
+            Err(LedgerError::NonCanonical(kind))
+        }
+    }
+
     /// Check `delta` against the state, without changing anything.
     ///
     /// # Errors
@@ -203,17 +232,29 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
                 got: delta.height,
             });
         }
-        for anchor in &delta.anchors {
-            self.anchors
-                .check(anchor, delta.height, self.params.anchors)?;
+        for spend in &delta.spends {
+            self.require_canonical(spend.nullifier.as_bytes(), "nullifier")?;
+            self.require_canonical(spend.anchor.as_bytes(), "anchor")?;
         }
-        let mut seen = HashSet::with_capacity(delta.nullifiers.len());
-        for nf in &delta.nullifiers {
-            if !seen.insert(nf) {
-                return Err(LedgerError::DuplicateNullifierInBlock(*nf));
+        for cm in &delta.commitments {
+            self.require_canonical(cm.as_bytes(), "commitment")?;
+        }
+        for spend in &delta.spends {
+            self.anchors
+                .check(&spend.anchor, delta.height, self.params.anchors)?;
+        }
+        let mut seen = HashSet::with_capacity(delta.spends.len());
+        for spend in &delta.spends {
+            let canon = Nullifier::from_bytes(
+                self.tree
+                    .canonicalize(spend.nullifier.as_bytes())
+                    .expect("canonical nullifier"),
+            );
+            if !seen.insert(canon) {
+                return Err(LedgerError::DuplicateNullifierInBlock(canon));
             }
-            if self.nullifiers.contains(nf) {
-                return Err(LedgerError::NullifierAlreadySpent(*nf));
+            if self.nullifiers.contains(&canon) {
+                return Err(LedgerError::NullifierAlreadySpent(canon));
             }
         }
         let room = self.tree.capacity() - self.tree.size();
@@ -236,13 +277,13 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
         self.check(delta)?;
         let mut tree = self.tree.clone();
         for cm in &delta.commitments {
-            tree.append(cm.0).map_err(tree_full)?;
+            tree.append(*cm.as_bytes()).map_err(tree_full)?;
         }
         Ok(state_digest(
             self.next_height + 1,
             tree.size(),
             &tree.root(),
-            self.nullifiers.len() as u64 + delta.nullifiers.len() as u64,
+            self.nullifiers.len() as u64 + delta.spends.len() as u64,
             &next_chain(&self.chain, delta),
         ))
     }
@@ -254,20 +295,21 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
     /// As [`Self::check`]. On error the state is unchanged.
     pub fn apply(&mut self, delta: BlockDelta) -> Result<[u8; 32], LedgerError> {
         self.check(&delta)?;
+        let nullifiers: Vec<Nullifier> = delta.spends.iter().map(|s| s.nullifier).collect();
         let undo = Undo {
             height: delta.height,
-            nullifiers: delta.nullifiers.clone(),
+            nullifiers: nullifiers.clone(),
             tree: self.tree.snapshot(),
             chain_before: self.chain,
             state_before: self.state_digest(),
         };
         for cm in &delta.commitments {
             // `check` proved there is room.
-            self.tree.append(cm.0).map_err(tree_full)?;
+            self.tree.append(*cm.as_bytes()).map_err(tree_full)?;
         }
         self.chain = next_chain(&self.chain, &delta);
-        self.nullifiers.extend(delta.nullifiers);
-        self.anchors.push(Root(self.tree.root()));
+        self.nullifiers.extend(nullifiers);
+        self.anchors.push(Root::from_bytes(self.tree.root()));
         self.next_height += 1;
 
         self.undo.push_back(undo);
