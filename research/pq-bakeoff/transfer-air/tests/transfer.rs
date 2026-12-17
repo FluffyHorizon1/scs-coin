@@ -35,10 +35,12 @@ fn build(root: &Digest, inputs: &[Input], outputs: &[Note], fee: u128) -> Case {
 /// every constraint) or refused.
 fn outcome(c: Case) -> Option<bool> {
     let config = zk_config(P);
+    let n_in = c.air.input_count();
+    let n_out = c.air.output_count();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        prove(&config, &c.air, c.trace, &c.pv)
-            .ok()
-            .map(|p| verify(&config, &c.air, &p, &c.pv).is_ok())
+        prove(&config, &c.air, c.trace, &c.pv).ok().map(|p| {
+            verify_transfer(&c.pv, n_in, n_out, || verify(&config, &c.air, &p, &c.pv)).is_ok()
+        })
     }))
     .ok()
     .flatten()
@@ -114,7 +116,7 @@ fn public_values_are_bound() {
     let c = case(9, &[30, 12], &[40, 1], 1);
     let config = zk_config(P);
     let proof = prove(&config, &c.air, c.trace, &c.pv).expect("prove");
-    verify(&config, &c.air, &proof, &c.pv).expect("verify");
+    verify_transfer(&c.pv, 2, 2, || verify(&config, &c.air, &proof, &c.pv)).expect("verify");
     for (idx, label) in [
         (pv_root(), "root"),
         (pv_nf(1) + 2, "nullifier"),
@@ -134,6 +136,22 @@ fn non_canonical_fee_limb_is_flagged() {
     let mut pv = c.pv.clone();
     pv[pv_fee(1, 1)] = -Val::ONE;
     assert!(!fee_limbs_canonical(&pv, 1, 1));
+}
+
+#[test]
+fn verifier_rejects_a_noncanonical_fee_limb() {
+    let c = case(12, &[5], &[4], 1);
+    let config = zk_config(P);
+    let proof = prove(&config, &c.air, c.trace, &c.pv).expect("prove");
+    verify_transfer(&c.pv, 1, 1, || verify(&config, &c.air, &proof, &c.pv)).expect("canonical fee");
+    let mut pv = c.pv.clone();
+    pv[pv_fee(1, 1)] = Val::from_u32(1 << 16);
+    let err = verify_transfer(&pv, 1, 1, || {
+        // Not reached: the fee check fails first.
+        verify(&config, &c.air, &proof, &pv)
+    })
+    .expect_err("non-canonical fee");
+    assert!(matches!(err, VerifyFailure::NonCanonicalFee));
 }
 
 #[test]

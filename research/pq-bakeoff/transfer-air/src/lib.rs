@@ -264,6 +264,18 @@ pub fn min_height(p: Params, ext: usize, n_in: usize, n_out: usize) -> usize {
 }
 
 impl TransferAir {
+    /// How many notes this proof spends.
+    #[must_use]
+    pub fn input_count(&self) -> usize {
+        self.n_in
+    }
+
+    /// How many notes this proof creates.
+    #[must_use]
+    pub fn output_count(&self) -> usize {
+        self.n_out
+    }
+
     /// An AIR at [`PROVISIONAL_DEPTH`] and the prototype Poseidon2 hash.
     pub fn new(n_in: usize, n_out: usize, height: usize) -> Self {
         Self::from_config(CircuitConfig::provisional(), n_in, n_out, height)
@@ -879,6 +891,32 @@ pub fn fee_limbs_canonical(pv: &[Val], n_in: usize, n_out: usize) -> bool {
     pv[pv_fee(n_in, n_out)..pv_binding(n_in, n_out)]
         .iter()
         .all(|l| l.as_canonical_u32() < 1 << LIMB_BITS)
+}
+
+/// Why [`verify_transfer`] refused a proof.
+#[derive(Debug)]
+pub enum VerifyFailure<E> {
+    /// A public fee limb is not a 16-bit value.
+    NonCanonicalFee,
+    /// The STARK verifier refused the proof.
+    Proof(E),
+}
+
+/// Verify a transfer proof.
+///
+/// Calls [`fee_limbs_canonical`] before the STARK verifier. A non-canonical
+/// fee limb is refused even when the caller would otherwise ask the STARK
+/// verifier to accept the public values.
+pub fn verify_transfer<E>(
+    pv: &[Val],
+    n_in: usize,
+    n_out: usize,
+    verify_proof: impl FnOnce() -> Result<(), E>,
+) -> Result<(), VerifyFailure<E>> {
+    if !fee_limbs_canonical(pv, n_in, n_out) {
+        return Err(VerifyFailure::NonCanonicalFee);
+    }
+    verify_proof().map_err(VerifyFailure::Proof)
 }
 
 fn signed(v: Val) -> i64 {
