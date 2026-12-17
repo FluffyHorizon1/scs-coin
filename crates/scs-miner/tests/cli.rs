@@ -172,7 +172,7 @@ fn mine_needs_the_target_rule_decided() {
     std::fs::write(&job_path, without_rule).unwrap();
     let out = dir.run(&["mine", "--job", s(&job_path), "--threads", "1"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("open consensus decision"));
+    assert!(text(&out.stderr).contains("PROVISIONAL, pending Finnian's decision on B-N5"));
 }
 
 #[test]

@@ -132,7 +132,7 @@ impl fmt::Display for JobError {
             Self::TargetLength(n) => write!(f, "target has {n} hex digits; it must have 64"),
             Self::MissingTargetRule => write!(
                 f,
-                "target_rule is not set. The consensus reading is \"le-at-most\""
+                "target_rule is not set. The little-endian reading \"le-at-most\" is PROVISIONAL, pending Finnian's decision on B-N5"
             ),
             Self::NotConsensusOrder(rule) => write!(
                 f,
@@ -215,8 +215,7 @@ impl Job {
         }
         let target = hex::decode_32(&file.target).map_err(JobError::Target)?;
         let rule_name = file.target_rule.ok_or(JobError::MissingTargetRule)?;
-        let rule =
-            TargetRule::parse(&rule_name).ok_or(JobError::NotConsensusOrder(rule_name))?;
+        let rule = TargetRule::parse(&rule_name).ok_or(JobError::NotConsensusOrder(rule_name))?;
         Self::new(blob, file.nonce_offset, target, rule, file.start_nonce)
     }
 
@@ -447,8 +446,8 @@ mod tests {
 
         let mut anchor_be = [0u8; 32];
         anchor_be[0] = 0x0f;
-        let asert = Asert::testnet_genesis(1_700_000_000, U256::from_be_bytes(anchor_be))
-            .expect("anchor");
+        let asert =
+            Asert::testnet_genesis(1_700_000_000, U256::from_be_bytes(anchor_be)).expect("anchor");
         let target = asert
             .next_target(0, 1_700_000_000)
             .expect("target of the block after the anchor");
