@@ -1,10 +1,11 @@
 //! A mining job: the bytes to hash, where the nonce goes, and the target.
 //!
-//! The miner does not know the block format. There is no SCS block header
-//! yet, so a job carries the hashing blob as opaque bytes and says where the
-//! nonce sits in it, the way Monero's `get_block_template` hands a miner a
-//! `blockhashing_blob` and a nonce position. A node will produce jobs once a
-//! header exists. Until then a job file can be written by hand.
+//! The miner does not parse blocks. A job carries the hashing blob as opaque
+//! bytes and says where the nonce sits, the way Monero's `get_block_template`
+//! hands a miner a `blockhashing_blob` and a nonce position. The devnet node
+//! writes these files from its devnet-only header (`docs/follow-ups.md`).
+//! That layout is not a settled consensus header. A job file can still be
+//! written by hand.
 //!
 //! Job file version 1 writes the nonce as a 4-byte little-endian integer. The
 //! header format may need something else, which would be a version 2.
@@ -13,7 +14,7 @@
 //!
 //! A RandomX output is a little-endian 256-bit integer and must be at most
 //! the target (`le-at-most`, [`scs_node::HASH_ORDER`]). A job that names
-//! another order is refused.
+//! another order, including `be-at-most`, is refused.
 //!
 //! **PROVISIONAL, pending Finnian's decision on B-N5.** Little-endian is the
 //! comparison this testnet uses until that decision. RandomX key rotation

@@ -129,7 +129,7 @@ Private-testnet proof of work is **RandomX** (RandomX, BSD-3). The key-mode stri
 
 Trivial difficulty (the easiest target above) is acceptable on the private testnet while block production is still being iterated. Merge-mining with Monero, and a RandomX parameter variant, are open choices for any later public phase. This testnet spec does not select either one.
 
-`scs-node` computes the target a block has to meet and stops there. RandomX is not linked. The block header the hash is computed over, and how the 32-byte hash is read as a number and compared with the target, are not specified.
+`scs-node` computes the target a block has to meet. On the local devnet it also checks a RandomX hash of its devnet header against that target, using a compare rule the configuration must name. How the 32-byte hash is read as a number, and which header bytes are hashed, are not specified. The devnet's explicit choice is recorded in [follow-ups](../follow-ups.md) as open decision B-N5. That choice is not this specification.
 
 ## Coinbase
 

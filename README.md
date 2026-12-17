@@ -12,7 +12,7 @@ The code is a Cargo workspace on the stable toolchain pinned in `rust-toolchain.
 | `crates/scs-emission` | Integer emission schedule and the testnet genesis record. No floating point. |
 | `crates/scs-ledger` | Shielded-pool ledger state for ADR 0010: nullifier set, append-only note-commitment tree (hash is a parameter, since the in-circuit hash is open), anchors, exact rollback, and a hash-chained crash-safe journal. |
 | `crates/scs-miner` | `scs-miner`, the testnet mining setup program: hardware check, configuration, RandomX self-test, benchmark, and a job miner. See [docs/mining.md](docs/mining.md). |
-| `crates/scs-node` | Consensus rules that need no private-transaction cryptography: ASERT difficulty, timestamp rules, the running supply check, and the version-1 coinbase transaction (bytes and ids). No block format, proof-of-work hashing, storage, or networking, and no standard or burn transactions. |
+| `crates/scs-node` | Consensus rules that need no private-transaction cryptography: ASERT difficulty, timestamp rules, the running supply check, and the version-1 coinbase transaction (bytes and ids). Also a single-node devnet: a devnet-only header, an in-memory chain, and a loopback job-file RPC. No shielded transfers, no persistence, and no standard or burn transactions. |
 | `crates/scs-wallet` | Wallet key handling: one 32-byte seed, ML-KEM-768 receive and ML-DSA-65 approval keys derived from it, a passphrase-encrypted keystore (Argon2id at 256 MiB, XChaCha20-Poly1305), owner-only atomic files, and verified backups. No addresses, scanning or transactions yet. |
 | `scripts/setup-miner.sh` | One-step miner setup for Linux and macOS: checks build tools, builds `scs-miner`, writes its configuration, runs the self-test and a benchmark. |
 | `deny.toml` | Licence allow-list, RustSec advisories, bans, and source policy. The advisory ignore list is empty. |
@@ -50,13 +50,35 @@ cargo run -p scs-node --example difficulty_sim
 cargo test --workspace
 ```
 
+## Devnet node
+
+`scs-node` keeps an in-memory chain, serves a block template as a job file on a loopback address, and appends a header the miner solved. The chain is gone when the process exits. There is no wallet and no peer-to-peer network.
+
+The hash-compare rule has no default (open decision B-N5). [`devnet/scs-devnet.toml`](devnet/scs-devnet.toml) sets one devnet-only value and says so. Every such value is listed in [docs/follow-ups.md](docs/follow-ups.md).
+
+```bash
+cargo run -p scs-node -- --config devnet/scs-devnet.toml
+```
+
+In another shell, with the miner already built:
+
+```bash
+curl -fsS http://127.0.0.1:18332/template -o job.toml
+cargo run -p scs-miner -- mine --job job.toml --threads 1 --max-seconds 30 > found.txt
+blob=$(sed -n 's/^blob = "\(.*\)"/\1/p' found.txt)
+curl -fsS --data-binary "$blob" http://127.0.0.1:18332/submit
+curl -fsS http://127.0.0.1:18332/tip
+```
+
+The sample config uses the easiest target, so the first nonce meets it. Startup builds a RandomX light-mode cache (256 MiB).
+
 ## Mining on the private testnet
 
 ```bash
 scripts/setup-miner.sh
 ```
 
-That builds `scs-miner`, writes `~/.scs-testnet/scs-miner.toml` for this machine, checks RandomX against its published test vectors, and runs a short benchmark. There is no SCS node or block header yet, so the miner mines job files rather than a live chain. [docs/mining.md](docs/mining.md) has the details and the open decisions.
+That builds `scs-miner`, writes `~/.scs-testnet/scs-miner.toml` for this machine, checks RandomX against its published test vectors, and runs a short benchmark. The devnet node above is what serves job files. The header inside them is not a settled consensus header. [docs/mining.md](docs/mining.md) has the details and the open decisions.
 
 ## Run the same checks as CI
 

@@ -1,5 +1,6 @@
-//! Consensus rules of the SCS Coin node that need no private-transaction
-//! cryptography.
+//! Consensus rules, and a single-node devnet that uses them.
+//!
+//! The consensus modules need no private-transaction cryptography:
 //!
 //! - [`asert`]: the difficulty rule, `aserti3-2d` over full 256-bit targets.
 //! - [`timestamp`]: median time past and the future-time limit.
@@ -11,14 +12,22 @@
 //! - [`pow`]: whether a 32-byte hash is at most a target. The hash is a
 //!   little-endian integer. RandomX itself is in `scs-miner`.
 //!
-//! `docs/specs/consensus-parameters.md`, `docs/specs/emission.md` and
-//! `docs/specs/tx-format.md` state the rules. Arithmetic is integer only.
+//! The devnet modules are local development only. Their layout is not settled
+//! consensus (`docs/follow-ups.md`):
 //!
-//! This is not a node yet. There is no block format here, and standard and
-//! burn transactions are refused, not checked. There is no RandomX hash
-//! (that is `scs-miner`), no signature or range-proof verification, no
-//! storage, and no networking. [`pow`] compares a hash with a target as a
-//! little-endian integer. A header and a fork-choice rule are later work.
+//! - [`header`]: a version-1 header and the hashing blob a miner grinds.
+//! - [`chain`]: an in-memory chain of those headers.
+//! - [`config`]: devnet configuration. The proof-of-work compare is
+//!   [`pow::meets_target`] (`le-at-most`). **PROVISIONAL, pending Finnian's
+//!   decision on B-N5.** There is no big-endian alternative.
+//! - [`rpc`]: a loopback HTTP server that serves a header and takes a solved
+//!   one. It recomputes the proof-of-work hash through [`rpc::HeaderHasher`]
+//!   after the cheap checks. RandomX lives in `scs-miner`, which implements
+//!   that trait. The server also checks that `Host` is a loopback name.
+//!
+//! Standard and burn transactions are still refused. There is no shielded
+//! transfer, no persistence, and no peer-to-peer network. This crate does
+//! not link RandomX.
 //!
 //! Private testnet and local development only.
 
@@ -26,12 +35,21 @@
 #![deny(clippy::float_arithmetic)]
 
 pub mod asert;
+pub mod chain;
+pub mod config;
 pub mod context;
+pub mod header;
 pub mod pow;
+pub mod rpc;
 pub mod supply;
 pub mod timestamp;
 pub mod tx;
 pub mod uint256;
+
+pub use chain::{BlockTemplate, Chain, ChainError, ChainParams};
+pub use config::{ConfigError, DevnetConfig};
+pub use header::{BlockHeader, HeaderError, DEVNET_HEADER_VERSION, HEADER_LEN, NONCE_OFFSET};
+pub use rpc::{DevnetServer, HeaderHasher};
 
 pub use asert::{Anchor, Asert, AsertError, AsertParams};
 pub use context::{BlockTime, ChainContext, ContextError};

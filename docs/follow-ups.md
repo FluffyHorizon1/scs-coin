@@ -4,8 +4,40 @@ Decisions that are still Finnian's. Private testnet and local development only.
 
 ## Proof-of-work byte order (B-N5)
 
-The proof-of-work comparison reads the RandomX hash as a little-endian 256-bit integer and accepts it when it is at most the target (`le-at-most`, `scs_node::meets_target`). **This is PROVISIONAL, pending Finnian's decision on B-N5.** The miner does not keep a second comparison. A job that names another order is refused.
+The proof-of-work comparison reads the RandomX hash as a little-endian 256-bit integer and accepts it when it is at most the target (`le-at-most`, `scs_node::meets_target`). **This is PROVISIONAL, pending Finnian's decision on B-N5.** The miner does not keep a second comparison. A job or a devnet config that names another order, including `be-at-most`, is refused. The devnet sample [`devnet/scs-devnet.toml`](../devnet/scs-devnet.toml) sets `le-at-most` and the node refuses to start if the field is missing or is anything else. That is not a consensus default hiding in the header: every process on one devnet must be given the same value.
 
 ## RandomX key rotation
 
-`RANDOMX_TESTNET_KEY` (`scs-testnet-v1`) does not rotate. **Whether it should, and on what interval, is Finnian's call.** Monero rotates every 2,048 blocks. This testnet does not copy that schedule.
+`RANDOMX_TESTNET_KEY` (`scs-testnet-v1`) does not rotate. **Whether it should, and on what interval, is Finnian's call.** Monero rotates every 2,048 blocks. This testnet does not copy that schedule. The devnet uses that same key.
+
+## Devnet scaffolding
+
+These are local values so one node can run. They are not consensus parameters and not mainnet defaults. Nothing here authorises a mainnet, a release, a tag, or a change to repository settings.
+
+| | Topic | What the devnet does meanwhile |
+| --- | --- | --- |
+| B-N6 | Note-tree hash, tree depth, anchor age, and reorg depth | Not used by the devnet chain yet. `scs-ledger` still takes them as parameters and has no `Default`. |
+| | Naming | No default added. |
+| | Keystore policy | No default added. The wallet keystore is unchanged. |
+| | Treasury ceremony | No default added. Genesis still uses the existing testnet placeholder treasury record. |
+| | Audits | No default added. Nothing here is audited. |
+| | Required checks | No default added. CI is unchanged. |
+| | 21M supply | No default added. The schedule stays the existing 18,000,000 curve target and the 0.3-coin tail. |
+| | Legal review | No default added. |
+| | 15% product-payment discount | No default added. It stays design-only. |
+
+1. **Header layout.** Version 1 is 118 bytes: version `u16`, height `u64`, parent block id `[32]`, timestamp `u64`, target `[32]` big-endian, nonce `u32` little-endian at offset 82, transaction root `[32]`. A different header would be a new version.
+
+2. **Block id.** Domain-separated SHA3-256 of the header bytes (`scs-coin/testnet/devnet-block-id/v1`). It is not the RandomX output. Proof of work is RandomX over the same bytes, compared by `meets_target`.
+
+3. **Coinbase placeholders.** The public amount follows the existing emission schedule, including the pre-mine at height 0. The one-time key starts with the bytes `DEVNETCB` and the height. The commitment, the encrypted-amount field and the transaction public key are a domain-separated SHA3 mark, not keys and not a shielded note. The blinding is the canonical scalar 1 so the version-1 codec accepts the transaction.
+
+4. **Genesis is not mined.** The process builds it. Its target is `U256::MAX`, the existing testnet trivial target.
+
+5. **Listen address.** `127.0.0.1:18332` when the config omits `listen`. Any address that is not loopback is refused. Each request's `Host` must be `127.0.0.1`, `localhost`, or `[::1]`. A bare `::1` is refused. A port on that header, when present, must be the bound port. A public name is refused, including one that rebinds to loopback.
+
+6. **Genesis timestamp.** The process clock when the config omits `genesis_timestamp`. Two processes started at different times do not share a chain. Nothing is stored yet.
+
+7. **Transaction root.** Domain-separated SHA3-256 over the coinbase leaf (`scs-coin/testnet/devnet-tx-root/v1`). A block carries no other transaction yet.
+
+8. **Where RandomX runs.** `scs-node` does not link RandomX or CMake. It recomputes a header's proof-of-work hash through `HeaderHasher` after the cheap header checks, and it does not take a caller-supplied hash. `scs-miner` depends on `scs-node` and implements that trait with RandomX. `/submit` has a five-second deadline and does not hash after it. The devnet binary is `scs-devnet` in that crate.

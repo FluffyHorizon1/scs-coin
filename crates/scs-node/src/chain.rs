@@ -1,0 +1,590 @@
+//! In-memory devnet chain.
+//!
+//! The chain checks each solved header with the rules already in this crate:
+//! height and median time past ([`crate::context`]), the ASERT target
+//! ([`crate::asert`]), and the version-1 coinbase amount ([`crate::supply`],
+//! [`crate::tx`]). Proof of work is [`crate::meets_target`] on a hash this
+//! chain recomputes through [`crate::pow::HeaderHasher`] after the cheap
+//! checks. It does not trust a hash supplied beside the header, and it does
+//! not link RandomX. The compare is little-endian and **PROVISIONAL,
+//! pending Finnian's decision on B-N5.**
+//!
+//! Nothing here is stored. A restart builds a new genesis. Rollback is a
+//! later change; B-N6 (reorg depth) is open.
+//!
+//! The coinbase key fields are placeholders. Amounts follow the emission
+//! schedule. They are not a shielded note and not an address
+//! (`docs/follow-ups.md`).
+
+use core::fmt;
+
+use scs_emission::{Atomic, EmissionError, Schedule};
+
+use crate::context::{BlockTime, ChainContext, ContextError};
+use crate::header::{block_id, tx_root, BlockHeader, HeaderError, DEVNET_HEADER_VERSION};
+use crate::pow::{meets_target, HeaderHasher};
+use crate::supply::{BlockSupply, SupplyError, SupplyLedger};
+use crate::tx::{CoinbaseOutput, CoinbaseTx, Extra, TxError};
+use crate::uint256::U256;
+
+/// Domain of the placeholder coinbase mark. Not a key.
+const COINBASE_MARK_DOMAIN: &[u8] = b"scs-coin/testnet/devnet-coinbase-placeholder/v1";
+
+/// What a devnet chain is anchored on.
+///
+/// There is no `Default`. The proof-of-work compare is always
+/// [`crate::meets_target`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainParams {
+    genesis_timestamp: u64,
+    genesis_target: U256,
+}
+
+impl ChainParams {
+    /// Devnet parameters.
+    ///
+    /// `genesis_target` is [`U256::MAX`], the existing testnet trivial
+    /// target (`TESTNET_TRIVIAL_TARGET_HEX`). That constant was already
+    /// specified for testnet iteration.
+    #[must_use]
+    pub fn devnet_only(genesis_timestamp: u64) -> Self {
+        Self {
+            genesis_timestamp,
+            genesis_target: U256::MAX,
+        }
+    }
+
+    /// Replace the genesis target. For tests of the compare rule. The
+    /// devnet runner uses [`Self::devnet_only`], which keeps the trivial
+    /// target.
+    #[must_use]
+    pub fn with_genesis_target(mut self, genesis_target: U256) -> Self {
+        self.genesis_target = genesis_target;
+        self
+    }
+
+    /// Genesis timestamp, unix seconds.
+    #[must_use]
+    pub fn genesis_timestamp(self) -> u64 {
+        self.genesis_timestamp
+    }
+
+    /// Genesis target.
+    #[must_use]
+    pub fn genesis_target(self) -> U256 {
+        self.genesis_target
+    }
+}
+
+/// A header the miner can grind, plus the coinbase it commits to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockTemplate {
+    header: BlockHeader,
+    coinbase: CoinbaseTx,
+}
+
+impl BlockTemplate {
+    /// The header, with the nonce still zero.
+    #[must_use]
+    pub fn header(&self) -> &BlockHeader {
+        &self.header
+    }
+
+    /// Encoded header. This is the job blob.
+    #[must_use]
+    pub fn header_bytes(&self) -> Vec<u8> {
+        self.header.encode()
+    }
+
+    /// The coinbase the header's transaction root commits to.
+    #[must_use]
+    pub fn coinbase(&self) -> &CoinbaseTx {
+        &self.coinbase
+    }
+}
+
+#[derive(Debug)]
+struct StoredBlock {
+    /// Kept so a later rollback can restore the header. Nothing reads it yet.
+    #[allow(dead_code)]
+    header: BlockHeader,
+    id: [u8; 32],
+}
+
+/// One node's view of the devnet chain, in memory.
+#[derive(Debug)]
+pub struct Chain {
+    /// Kept for a later rollback. Open uses it and nothing else reads it yet.
+    #[allow(dead_code)]
+    params: ChainParams,
+    context: ChainContext,
+    supply: SupplyLedger,
+    blocks: Vec<StoredBlock>,
+}
+
+impl Chain {
+    /// Build a chain whose only block is genesis.
+    ///
+    /// Genesis is not mined. Its coinbase pays the pre-mine.
+    pub fn open(params: ChainParams) -> Result<Self, ChainError> {
+        let coinbase = devnet_coinbase(0)?;
+        let header = header_for(
+            0,
+            [0u8; 32],
+            params.genesis_timestamp,
+            params.genesis_target,
+            &coinbase,
+        );
+        let mut supply = SupplyLedger::new();
+        supply.apply(coinbase.block_supply(0, Atomic::ZERO, Atomic::ZERO)?)?;
+        let context =
+            ChainContext::testnet_genesis(params.genesis_timestamp, params.genesis_target)?;
+        let id = header.id();
+        Ok(Self {
+            params,
+            context,
+            supply,
+            blocks: vec![StoredBlock { header, id }],
+        })
+    }
+
+    /// Height of the tip. Genesis is 0.
+    #[must_use]
+    pub fn tip_height(&self) -> u64 {
+        self.context.tip_height()
+    }
+
+    /// Block id of the tip.
+    ///
+    /// The chain always holds genesis, so this has a block to name.
+    #[must_use]
+    pub fn tip_id(&self) -> [u8; 32] {
+        self.blocks[self.blocks.len() - 1].id
+    }
+
+    /// Issued supply at the tip, in atomic units.
+    #[must_use]
+    pub fn issued(&self) -> Atomic {
+        self.supply.issued()
+    }
+
+    /// The next block, for `now` as the node's clock (unix seconds).
+    ///
+    /// The timestamp is `now` when that is already past median time, and
+    /// one second past the median otherwise. The header is checked against
+    /// the same clock before it is returned, so a miner is not handed a
+    /// block this chain would reject for its timestamp.
+    pub fn template(&self, now: u64) -> Result<BlockTemplate, ChainError> {
+        let height = self
+            .context
+            .tip_height()
+            .checked_add(1)
+            .ok_or(ChainError::TimestampOverflow)?;
+        let median = self.context.median_time_past();
+        let timestamp = if now > median {
+            now
+        } else {
+            median.checked_add(1).ok_or(ChainError::TimestampOverflow)?
+        };
+        self.context
+            .check_next(BlockTime { height, timestamp }, now)?;
+        let coinbase = devnet_coinbase(height)?;
+        let header = header_for(
+            height,
+            self.tip_id(),
+            timestamp,
+            self.context.required_target(),
+            &coinbase,
+        );
+        Ok(BlockTemplate { header, coinbase })
+    }
+
+    /// Check a solved header, recompute its proof-of-work hash, and append it.
+    ///
+    /// `hasher` recomputes the hash of `bytes`. A hash passed in by the
+    /// caller is not an argument. The hash runs only after the cheap checks.
+    /// RandomX is not linked here; the devnet binary supplies it.
+    ///
+    /// The checks, in order, all before any state changes:
+    ///
+    /// 1. the bytes are one canonical version-1 header;
+    /// 2. the parent is the tip;
+    /// 3. the target field is the target this chain requires;
+    /// 4. the transaction root is the devnet coinbase for that height;
+    /// 5. height and timestamp pass the context rules at `now`;
+    /// 6. the coinbase amount passes the supply ledger;
+    /// 7. `hasher` recomputes the hash of `bytes`;
+    /// 8. that hash meets the target under [`crate::meets_target`].
+    ///
+    /// A failure leaves the chain as it was. The returned id is the block id,
+    /// which is not the proof-of-work hash.
+    pub fn accept_solved<H: HeaderHasher>(
+        &mut self,
+        bytes: &[u8],
+        hasher: &mut H,
+        now: u64,
+    ) -> Result<[u8; 32], ChainError> {
+        let (header, totals) = self.screen(bytes, now)?;
+        let pow_hash = hasher.hash_header(bytes).map_err(ChainError::Hash)?;
+        if !meets_target(&pow_hash, U256::from_be_bytes(header.target)) {
+            return Err(ChainError::PowMiss);
+        }
+
+        let block = BlockTime {
+            height: header.height,
+            timestamp: header.timestamp,
+        };
+        let mut context = self.context.clone();
+        let mut supply = self.supply.clone();
+        context.accept(block, now)?;
+        supply.apply(totals)?;
+        let id = block_id(bytes);
+        self.context = context;
+        self.supply = supply;
+        self.blocks.push(StoredBlock { header, id });
+        Ok(id)
+    }
+
+    /// Cheap checks. Does not hash.
+    fn screen(&self, bytes: &[u8], now: u64) -> Result<(BlockHeader, BlockSupply), ChainError> {
+        let header = BlockHeader::decode(bytes)?;
+        if header.encode().as_slice() != bytes {
+            return Err(ChainError::NonCanonical);
+        }
+        if header.version != DEVNET_HEADER_VERSION {
+            return Err(ChainError::Version(header.version));
+        }
+        if header.prev_id != self.tip_id() {
+            return Err(ChainError::PrevMismatch);
+        }
+        if header.target != self.context.required_target().to_be_bytes() {
+            return Err(ChainError::TargetMismatch);
+        }
+        let coinbase = devnet_coinbase(header.height)?;
+        if header.tx_root != tx_root(&[coinbase.leaf()]) {
+            return Err(ChainError::TxRootMismatch);
+        }
+        let block = BlockTime {
+            height: header.height,
+            timestamp: header.timestamp,
+        };
+        self.context.check_next(block, now)?;
+        let totals = coinbase.block_supply(header.height, Atomic::ZERO, Atomic::ZERO)?;
+        Ok((header, totals))
+    }
+}
+
+fn header_for(
+    height: u64,
+    prev_id: [u8; 32],
+    timestamp: u64,
+    target: U256,
+    coinbase: &CoinbaseTx,
+) -> BlockHeader {
+    BlockHeader {
+        version: DEVNET_HEADER_VERSION,
+        height,
+        prev_id,
+        timestamp,
+        target: target.to_be_bytes(),
+        nonce: 0,
+        tx_root: tx_root(&[coinbase.leaf()]),
+    }
+}
+
+/// The devnet coinbase at `height`.
+///
+/// The public amount is the scheduled issuance (the pre-mine at height 0).
+/// The one-time key, commitment, encrypted amount and transaction public key
+/// are placeholders: `DEVNETCB` and the height, or a domain-separated SHA3
+/// mark. They are not keys and not a note. The blinding is the canonical
+/// scalar 1, published so the version-1 codec will accept the transaction.
+pub fn devnet_coinbase(height: u64) -> Result<CoinbaseTx, ChainError> {
+    let amount = Schedule::proposed()
+        .expected_coinbase(height, Atomic::ZERO)
+        .map_err(ChainError::Emission)?;
+    let mut one_time_key = [0u8; 32];
+    one_time_key[..8].copy_from_slice(b"DEVNETCB");
+    one_time_key[8..16].copy_from_slice(&height.to_le_bytes());
+    let mark =
+        scs_crypto::hash::domain_separated_sha3_256(COINBASE_MARK_DOMAIN, &height.to_le_bytes());
+    let mut blinding = [0u8; 32];
+    blinding[0] = 1;
+    let mut enc_amount = [0u8; 16];
+    enc_amount.copy_from_slice(&amount.get().to_le_bytes());
+    let output = CoinbaseOutput {
+        one_time_key,
+        commitment: mark,
+        view_tag: 0,
+        enc_amount,
+        public_amount: amount,
+        blinding,
+    };
+    let extra = Extra {
+        tx_public_key: Some(mark),
+        ..Extra::default()
+    };
+    CoinbaseTx::new(height, output, extra).map_err(ChainError::Coinbase)
+}
+
+/// Why a devnet chain could not be built, or a block was not appended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChainError {
+    /// The bytes are not a header.
+    Header(HeaderError),
+    /// Height or timestamp failed.
+    Context(ContextError),
+    /// The coinbase amount failed the supply check.
+    Supply(SupplyError),
+    /// The coinbase could not be built or checked.
+    Coinbase(TxError),
+    /// The emission schedule refused the amount.
+    Emission(EmissionError),
+    /// The header is not the canonical encoding of its fields.
+    NonCanonical,
+    /// The header version is not the devnet version.
+    Version(u16),
+    /// The parent is not the tip.
+    PrevMismatch,
+    /// The target field is not the target this chain requires.
+    TargetMismatch,
+    /// The transaction root is not the devnet coinbase for that height.
+    TxRootMismatch,
+    /// The proof-of-work hash does not meet the target.
+    PowMiss,
+    /// The header hasher failed. The chain was not changed.
+    Hash(String),
+    /// A timestamp could not be represented.
+    TimestampOverflow,
+}
+
+impl fmt::Display for ChainError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Header(err) => write!(f, "{err}"),
+            Self::Context(err) => write!(f, "{err}"),
+            Self::Supply(err) => write!(f, "{err}"),
+            Self::Coinbase(err) => write!(f, "{err}"),
+            Self::Emission(err) => write!(f, "{err}"),
+            Self::NonCanonical => f.write_str("header is not canonical"),
+            Self::Version(v) => write!(f, "header version {v} is not the devnet version"),
+            Self::PrevMismatch => f.write_str("header does not extend the tip"),
+            Self::TargetMismatch => {
+                f.write_str("header target is not the target this chain requires")
+            }
+            Self::TxRootMismatch => {
+                f.write_str("header transaction root is not this chain's coinbase")
+            }
+            Self::PowMiss => f.write_str("proof-of-work hash does not meet the target"),
+            Self::Hash(err) => write!(f, "header hash failed: {err}"),
+            Self::TimestampOverflow => f.write_str("timestamp overflow"),
+        }
+    }
+}
+
+impl std::error::Error for ChainError {}
+
+impl From<HeaderError> for ChainError {
+    fn from(err: HeaderError) -> Self {
+        Self::Header(err)
+    }
+}
+
+impl From<ContextError> for ChainError {
+    fn from(err: ContextError) -> Self {
+        Self::Context(err)
+    }
+}
+
+impl From<SupplyError> for ChainError {
+    fn from(err: SupplyError) -> Self {
+        Self::Supply(err)
+    }
+}
+
+impl From<TxError> for ChainError {
+    fn from(err: TxError) -> Self {
+        Self::Coinbase(err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::header::{HEADER_LEN, NONCE_OFFSET};
+    use crate::pow::{meets_target, HeaderHasher};
+    use scs_emission::network::TESTNET_TRIVIAL_TARGET_HEX;
+    use scs_emission::params::PREMINE;
+
+    struct FixedHash([u8; 32]);
+
+    impl HeaderHasher for FixedHash {
+        fn hash_header(&mut self, _header: &[u8]) -> Result<[u8; 32], String> {
+            Ok(self.0)
+        }
+    }
+
+    /// Panics if the chain hashes before a cheap check has failed.
+    struct ForbidHash;
+
+    impl HeaderHasher for ForbidHash {
+        fn hash_header(&mut self, _header: &[u8]) -> Result<[u8; 32], String> {
+            panic!("hashed a header that failed a cheap check");
+        }
+    }
+
+    const GENESIS: u64 = 1_700_000_000;
+
+    fn open() -> Chain {
+        Chain::open(ChainParams::devnet_only(GENESIS)).unwrap()
+    }
+
+    #[test]
+    fn trivial_target_is_the_existing_testnet_constant() {
+        assert_eq!(
+            U256::from_hex(TESTNET_TRIVIAL_TARGET_HEX).unwrap(),
+            U256::MAX
+        );
+        let chain = open();
+        assert_eq!(chain.tip_height(), 0);
+        assert_eq!(chain.issued(), PREMINE);
+        assert_ne!(chain.tip_id(), [0u8; 32]);
+    }
+
+    #[test]
+    fn template_names_the_next_header() {
+        let chain = open();
+        let now = GENESIS + 30;
+        let template = chain.template(now).unwrap();
+        assert_eq!(template.header().height, 1);
+        assert_eq!(template.header().prev_id, chain.tip_id());
+        assert_eq!(template.header().nonce, 0);
+        assert_eq!(template.header_bytes().len(), HEADER_LEN);
+        assert_eq!(
+            template.coinbase().output().public_amount,
+            Schedule::proposed()
+                .expected_coinbase(1, Atomic::ZERO)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn little_endian_compare_accepts_a_low_byte_and_rejects_a_high_byte() {
+        let target = U256::from_u64(1);
+        let params = ChainParams::devnet_only(GENESIS).with_genesis_target(target);
+        let mut chain = Chain::open(params).unwrap();
+        let now = GENESIS + 30;
+        let bytes = chain.template(now).unwrap().header_bytes();
+        let mut low_byte = [0u8; 32];
+        low_byte[0] = 1;
+        assert!(meets_target(&low_byte, target));
+        assert!(chain
+            .accept_solved(&bytes, &mut FixedHash(low_byte), now)
+            .is_ok());
+
+        let mut other = Chain::open(params).unwrap();
+        let mut high_byte = [0u8; 32];
+        high_byte[31] = 1;
+        assert!(!meets_target(&high_byte, target));
+        assert_eq!(
+            other.accept_solved(&bytes, &mut FixedHash(high_byte), now),
+            Err(ChainError::PowMiss)
+        );
+        assert_eq!(other.tip_height(), 0);
+    }
+
+    #[test]
+    fn a_trivial_target_accepts_any_hash_and_then_rejects_a_replay() {
+        let mut chain = open();
+        let now = GENESIS + 30;
+        let bytes = chain.template(now).unwrap().header_bytes();
+        let id = chain
+            .accept_solved(&bytes, &mut FixedHash([0xab; 32]), now)
+            .unwrap();
+        assert_eq!(chain.tip_height(), 1);
+        assert_eq!(chain.tip_id(), id);
+        // The replay fails the parent check, so the chain does not hash it.
+        assert_eq!(
+            chain.accept_solved(&bytes, &mut ForbidHash, now),
+            Err(ChainError::PrevMismatch)
+        );
+        assert_eq!(chain.tip_height(), 1);
+    }
+
+    #[test]
+    fn tampered_header_fields_are_refused_and_the_tip_stays() {
+        let mut chain = open();
+        let now = GENESIS + 30;
+        let bytes = chain.template(now).unwrap().header_bytes();
+
+        let mut prev = bytes.clone();
+        prev[10] ^= 0xff;
+        assert_eq!(
+            chain.accept_solved(&prev, &mut ForbidHash, now),
+            Err(ChainError::PrevMismatch)
+        );
+
+        let mut target = bytes.clone();
+        target[NONCE_OFFSET - 1] ^= 0xff;
+        assert_eq!(
+            chain.accept_solved(&target, &mut ForbidHash, now),
+            Err(ChainError::TargetMismatch)
+        );
+
+        let mut root = bytes.clone();
+        root[HEADER_LEN - 1] ^= 0xff;
+        assert_eq!(
+            chain.accept_solved(&root, &mut ForbidHash, now),
+            Err(ChainError::TxRootMismatch)
+        );
+
+        let mut version = bytes.clone();
+        version[0] = 2;
+        assert_eq!(
+            chain.accept_solved(&version, &mut ForbidHash, now),
+            Err(ChainError::Version(2))
+        );
+
+        assert_eq!(chain.tip_height(), 0);
+        assert_eq!(chain.issued(), PREMINE);
+    }
+
+    #[test]
+    fn timestamp_rules_still_apply() {
+        let mut chain = open();
+        let now = GENESIS + 30;
+        let mut header = *chain.template(now).unwrap().header();
+        header.timestamp = GENESIS;
+        let early = header.encode();
+        assert!(matches!(
+            chain.accept_solved(&early, &mut ForbidHash, now),
+            Err(ChainError::Context(_))
+        ));
+        header.timestamp = now + 7_201;
+        let late = header.encode();
+        assert!(matches!(
+            chain.accept_solved(&late, &mut ForbidHash, now),
+            Err(ChainError::Context(_))
+        ));
+        assert_eq!(chain.tip_height(), 0);
+    }
+
+    #[test]
+    fn a_hasher_failure_does_not_move_the_tip() {
+        let mut chain = open();
+        let now = GENESIS + 30;
+        let bytes = chain.template(now).unwrap().header_bytes();
+        struct ErrHash;
+        impl HeaderHasher for ErrHash {
+            fn hash_header(&mut self, _header: &[u8]) -> Result<[u8; 32], String> {
+                Err("randomx unavailable".to_string())
+            }
+        }
+        assert_eq!(
+            chain.accept_solved(&bytes, &mut ErrHash, now),
+            Err(ChainError::Hash("randomx unavailable".to_string()))
+        );
+        assert_eq!(chain.tip_height(), 0);
+    }
+}

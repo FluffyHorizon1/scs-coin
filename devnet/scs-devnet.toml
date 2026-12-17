@@ -1,0 +1,9 @@
+# Private testnet only. This is not a mainnet configuration.
+#
+# B-N5, how a RandomX hash is compared with the target, is Finnian's
+# decision and is not made. The line below is a devnet-only choice so a
+# local node can start. The node has no default: delete the line and it
+# refuses to run. See docs/follow-ups.md.
+network = "scs-testnet-1"
+hash_compare = "le-at-most"
+listen = "127.0.0.1:18332"

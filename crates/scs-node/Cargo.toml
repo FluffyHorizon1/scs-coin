@@ -1,6 +1,6 @@
 [package]
 name = "scs-node"
-description = "SCS Coin node consensus rules that need no private-transaction cryptography: difficulty, timestamps, supply, coinbase transactions. Testnet only."
+description = "SCS Coin node consensus rules and a devnet chain. Testnet only. RandomX is not linked."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

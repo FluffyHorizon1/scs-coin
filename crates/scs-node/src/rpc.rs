@@ -1,0 +1,811 @@
+//! Loopback HTTP for the devnet miner hand-off.
+//!
+//! Three routes, one request per connection:
+//!
+//! - `GET /template` returns a version-1 job file.
+//! - `POST /submit` takes the solved header as hex, or a miner stdout that
+//!   contains `blob = "..."`.
+//! - `GET /tip` reports the tip height and block id.
+//!
+//! The listener must be a loopback address. Each request's `Host` header
+//! must be `127.0.0.1`, `localhost`, or `[::1]`. IPv6 has to be in brackets;
+//! a bare `::1` is refused. A public DNS name that rebinds to `127.0.0.1`
+//! is refused. A request has five seconds in total. `/submit`
+//! runs the cheap header checks before it asks for a RandomX hash, and it
+//! does not hash after that deadline. This is not a peer-to-peer protocol
+//! and not Stratum. How a miner gets work is still open (`docs/mining.md`);
+//! this is the devnet's local choice.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use scs_emission::network::TESTNET_NETWORK_ID;
+
+use crate::chain::Chain;
+use crate::header::{HEADER_LEN, NONCE_OFFSET};
+use crate::pow::HASH_ORDER;
+
+pub use crate::pow::HeaderHasher;
+
+const MAX_HEADER: usize = 8_192;
+const MAX_BODY: usize = 4_096;
+
+/// Time allowed for one request, from accept through the start of hashing.
+const REQUEST_BUDGET: Duration = Duration::from_secs(5);
+
+/// A running devnet RPC thread.
+#[derive(Debug)]
+pub struct DevnetServer {
+    addr: SocketAddr,
+    shutdown: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl DevnetServer {
+    /// Bind `addr` and serve `chain` on a background thread.
+    ///
+    /// `build` runs on that thread and constructs the hasher, so a RandomX
+    /// cache is not built on the caller's thread. `addr` must be loopback.
+    /// Port 0 asks the operating system for a free port.
+    pub fn start<F, H>(addr: SocketAddr, chain: Chain, build: F) -> std::io::Result<Self>
+    where
+        F: FnOnce() -> Result<H, String> + Send + 'static,
+        H: HeaderHasher + 'static,
+    {
+        if !addr.ip().is_loopback() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "listen address is not a loopback address",
+            ));
+        }
+        let listener = TcpListener::bind(addr)?;
+        listener.set_nonblocking(true)?;
+        let bound = listener.local_addr()?;
+        if !bound.ip().is_loopback() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "listen address is not a loopback address",
+            ));
+        }
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&shutdown);
+        let listen_port = bound.port();
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+        let thread = thread::Builder::new()
+            .name("scs-node".to_string())
+            .spawn(move || {
+                let mut hasher = match build() {
+                    Ok(hasher) => hasher,
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err));
+                        return;
+                    }
+                };
+                if ready_tx.send(Ok(())).is_err() {
+                    return;
+                }
+                let mut chain = chain;
+                while !flag.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((stream, _)) => handle(stream, &mut chain, &mut hasher, listen_port),
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(20));
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(err) => {
+                            eprintln!("error: accept: {err}");
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                addr: bound,
+                shutdown,
+                thread: Some(thread),
+            }),
+            Ok(Err(err)) => {
+                let _ = thread.join();
+                Err(std::io::Error::other(err))
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err(std::io::Error::other(
+                    "server thread stopped before it was ready",
+                ))
+            }
+        }
+    }
+
+    /// The address that was bound.
+    #[must_use]
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Ask the thread to stop and wait for it.
+    pub fn shutdown(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for DevnetServer {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn handle<H: HeaderHasher>(
+    mut stream: TcpStream,
+    chain: &mut Chain,
+    hasher: &mut H,
+    listen_port: u16,
+) {
+    let deadline = Instant::now() + REQUEST_BUDGET;
+    // The write timeout is a fresh budget, not the time left on `deadline`.
+    // A slow client can hold this single-threaded loop for about two request
+    // budgets, plus one RandomX hash on `/submit`. That is acceptable on
+    // loopback.
+    let _ = stream.set_write_timeout(Some(REQUEST_BUDGET));
+    let request = match read_request(&mut stream, deadline, listen_port) {
+        Ok(request) => request,
+        Err(err) => {
+            let _ = write_response(&mut stream, 400, "Bad Request", &err);
+            return;
+        }
+    };
+    let (status, reason, body) = respond(chain, hasher, &request, deadline);
+    let _ = write_response(&mut stream, status, reason, &body);
+}
+
+fn respond<H: HeaderHasher>(
+    chain: &mut Chain,
+    hasher: &mut H,
+    request: &Request,
+    deadline: Instant,
+) -> (u16, &'static str, String) {
+    match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/template") => match template(chain) {
+            Ok(body) => (200, "OK", body),
+            Err(err) => rejected(err),
+        },
+        ("POST", "/submit") => match submit(chain, hasher, &request.body, deadline) {
+            Ok(body) => (200, "OK", body),
+            Err(err) => rejected(err),
+        },
+        ("GET", "/tip") => (
+            200,
+            "OK",
+            format!(
+                "height={}\nid={}\nhash_compare={HASH_ORDER}\n",
+                chain.tip_height(),
+                hex_encode(&chain.tip_id()),
+            ),
+        ),
+        (_, "/template" | "/submit" | "/tip") => (
+            405,
+            "Method Not Allowed",
+            "method not allowed\n".to_string(),
+        ),
+        _ => (404, "Not Found", "not found\n".to_string()),
+    }
+}
+
+fn rejected(err: String) -> (u16, &'static str, String) {
+    eprintln!("rejected: {err}");
+    (400, "Bad Request", format!("rejected\n{err}\n"))
+}
+
+fn template(chain: &Chain) -> Result<String, String> {
+    let now = unix_now()?;
+    let built = chain.template(now).map_err(|err| err.to_string())?;
+    let blob = built.header_bytes();
+    Ok(format!(
+        "version = 1\n\
+         network = \"{TESTNET_NETWORK_ID}\"\n\
+         blob = \"{}\"\n\
+         nonce_offset = {NONCE_OFFSET}\n\
+         target = \"{}\"\n\
+         target_rule = \"{HASH_ORDER}\"\n\
+         start_nonce = 0\n",
+        hex_encode(&blob),
+        hex_encode(&built.header().target),
+    ))
+}
+
+fn submit<H: HeaderHasher>(
+    chain: &mut Chain,
+    hasher: &mut H,
+    body: &[u8],
+    deadline: Instant,
+) -> Result<String, String> {
+    let text = std::str::from_utf8(body).map_err(|_| "body is not utf-8".to_string())?;
+    let bytes = parse_submission(text)?;
+    let now = unix_now()?;
+    // Cheap checks run inside `accept_solved` before `hash_header`. This
+    // gate is what `hash_header` calls first, so a request past its deadline
+    // is not hashed.
+    let mut hasher = DeadlineHasher {
+        inner: hasher,
+        deadline,
+    };
+    match chain.accept_solved(&bytes, &mut hasher, now) {
+        Ok(id) => {
+            let height = chain.tip_height();
+            eprintln!("accepted height {height}");
+            Ok(format!(
+                "accepted\nheight={height}\nid={}\n",
+                hex_encode(&id)
+            ))
+        }
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn parse_submission(body: &str) -> Result<Vec<u8>, String> {
+    let text = if let Some((_, rest)) = body.split_once("blob = \"") {
+        match rest.split('"').next() {
+            Some(hex) => hex,
+            None => return Err("submission has no blob".to_string()),
+        }
+    } else {
+        body.trim()
+    };
+    let bytes = hex_decode(text)?;
+    if bytes.len() != HEADER_LEN {
+        return Err(format!(
+            "header is {} bytes; version 1 is {HEADER_LEN}",
+            bytes.len()
+        ));
+    }
+    Ok(bytes)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+
+fn hex_decode(text: &str) -> Result<Vec<u8>, String> {
+    if !text.len().is_multiple_of(2) {
+        return Err("hex length is odd".to_string());
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let hi = hex_nibble(bytes[i])?;
+        let lo = hex_nibble(bytes[i + 1])?;
+        out.push((hi << 4) | lo);
+        i += 2;
+    }
+    Ok(out)
+}
+
+fn hex_nibble(byte: u8) -> Result<u8, String> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err("hex digit".to_string()),
+    }
+}
+
+/// Refuses to call `inner` once `deadline` has passed. `accept_solved` calls
+/// `hash_header` only after the cheap checks, so this is the RandomX gate.
+struct DeadlineHasher<'a, H> {
+    inner: &'a mut H,
+    deadline: Instant,
+}
+
+impl<H: HeaderHasher> HeaderHasher for DeadlineHasher<'_, H> {
+    fn hash_header(&mut self, header: &[u8]) -> Result<[u8; 32], String> {
+        if Instant::now() >= self.deadline {
+            return Err("request deadline exceeded".to_string());
+        }
+        self.inner.hash_header(header)
+    }
+}
+
+fn unix_now() -> Result<u64, String> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .map_err(|_| "the clock is before 1970".to_string())
+}
+
+struct Request {
+    method: String,
+    path: String,
+    body: Vec<u8>,
+}
+
+fn read_request(
+    stream: &mut TcpStream,
+    deadline: Instant,
+    listen_port: u16,
+) -> Result<Request, String> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 1024];
+    let header_end = loop {
+        if buf.len() > MAX_HEADER {
+            return Err("request header is too large".to_string());
+        }
+        let n = read_within(
+            stream,
+            &mut tmp,
+            deadline,
+            "connection closed before the request",
+            "could not read the request",
+        )?;
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+            break pos;
+        }
+    };
+    let head = std::str::from_utf8(&buf[..header_end])
+        .map_err(|_| "request header is not utf-8".to_string())?;
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next().ok_or_else(|| "empty request".to_string())?;
+    let mut parts = request_line.split(' ');
+    let method = parts
+        .next()
+        .filter(|part| !part.is_empty())
+        .ok_or_else(|| "no method".to_string())?
+        .to_string();
+    let path = parts
+        .next()
+        .filter(|part| !part.is_empty())
+        .ok_or_else(|| "no path".to_string())?
+        .to_string();
+    let version = parts.next().ok_or_else(|| "no HTTP version".to_string())?;
+    if parts.next().is_some() || (version != "HTTP/1.0" && version != "HTTP/1.1") {
+        return Err("bad request line".to_string());
+    }
+    if path.contains(['?', ' ', '\r', '\n']) {
+        return Err("bad path".to_string());
+    }
+    let mut length = None;
+    let mut host = None;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            return Err("bad header".to_string());
+        };
+        if name.eq_ignore_ascii_case("content-length") {
+            if length.is_some() {
+                return Err("two content lengths".to_string());
+            }
+            let n: usize = value
+                .trim()
+                .parse()
+                .map_err(|_| "bad content length".to_string())?;
+            if n > MAX_BODY {
+                return Err("body is too large".to_string());
+            }
+            length = Some(n);
+        } else if name.eq_ignore_ascii_case("host") {
+            if host.is_some() {
+                return Err("two host headers".to_string());
+            }
+            host = Some(value.trim().to_string());
+        }
+    }
+    let host = host.ok_or_else(|| "host is not loopback".to_string())?;
+    loopback_host(&host, listen_port)?;
+    let need = if method == "POST" {
+        length.ok_or_else(|| "POST needs a content length".to_string())?
+    } else {
+        length.unwrap_or(0)
+    };
+    let mut body = buf[header_end + 4..].to_vec();
+    while body.len() < need {
+        let n = read_within(
+            stream,
+            &mut tmp,
+            deadline,
+            "body ended early",
+            "could not read the body",
+        )?;
+        let room = need - body.len();
+        body.extend_from_slice(&tmp[..n.min(room)]);
+    }
+    body.truncate(need);
+    Ok(Request { method, path, body })
+}
+
+fn read_within(
+    stream: &mut TcpStream,
+    tmp: &mut [u8],
+    deadline: Instant,
+    closed: &str,
+    fail: &str,
+) -> Result<usize, String> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err("request deadline exceeded".to_string());
+    }
+    let _ = stream.set_read_timeout(Some(remaining));
+    match stream.read(tmp) {
+        Ok(0) => Err(closed.to_string()),
+        Ok(n) => Ok(n),
+        Err(err)
+            if err.kind() == std::io::ErrorKind::TimedOut
+                || err.kind() == std::io::ErrorKind::WouldBlock =>
+        {
+            Err("request deadline exceeded".to_string())
+        }
+        Err(_) => Err(fail.to_string()),
+    }
+}
+
+/// `Host` must be a loopback name: `127.0.0.1`, `localhost`, or `[::1]`.
+/// IPv6 must be in brackets. A bare `::1` is refused. A port, when present,
+/// must be the port this process bound. A public name that happens to
+/// resolve here is refused.
+fn loopback_host(value: &str, listen_port: u16) -> Result<(), String> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 253 || value.bytes().any(|byte| byte.is_ascii_whitespace())
+    {
+        return Err("host is not loopback".to_string());
+    }
+    let (host, port) = split_host(value)?;
+    if port.is_some_and(|port| port != listen_port) {
+        return Err("host is not loopback".to_string());
+    }
+    let ok = host.eq_ignore_ascii_case("localhost")
+        || host == "127.0.0.1"
+        || host.eq_ignore_ascii_case("::1");
+    if ok {
+        Ok(())
+    } else {
+        Err("host is not loopback".to_string())
+    }
+}
+
+fn split_host(value: &str) -> Result<(&str, Option<u16>), String> {
+    if let Some(rest) = value.strip_prefix('[') {
+        let Some((host, after)) = rest.split_once(']') else {
+            return Err("host is not loopback".to_string());
+        };
+        if host.is_empty() {
+            return Err("host is not loopback".to_string());
+        }
+        if after.is_empty() {
+            return Ok((host, None));
+        }
+        let Some(port) = after.strip_prefix(':') else {
+            return Err("host is not loopback".to_string());
+        };
+        let port: u16 = port
+            .parse()
+            .map_err(|_| "host is not loopback".to_string())?;
+        return Ok((host, Some(port)));
+    }
+    // RFC 7230 puts IPv6 in brackets. A bare `::1` is not a host here.
+    if value.matches(':').count() > 1 {
+        return Err("host is not loopback".to_string());
+    }
+    if let Some((host, port)) = value.split_once(':') {
+        if host.is_empty() || port.is_empty() {
+            return Err("host is not loopback".to_string());
+        }
+        let port: u16 = port
+            .parse()
+            .map_err(|_| "host is not loopback".to_string())?;
+        return Ok((host, Some(port)));
+    }
+    Ok((value, None))
+}
+
+fn write_response(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    body: &str,
+) -> std::io::Result<()> {
+    let bytes = body.as_bytes();
+    write!(
+        stream,
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    )?;
+    stream.write_all(bytes)?;
+    stream.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chain::ChainParams;
+    use crate::uint256::U256;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn blob_of(body: &str) -> String {
+        body.split("blob = \"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("job blob")
+            .to_string()
+    }
+
+    struct FixedHasher([u8; 32]);
+
+    impl HeaderHasher for FixedHasher {
+        fn hash_header(&mut self, _header: &[u8]) -> Result<[u8; 32], String> {
+            Ok(self.0)
+        }
+    }
+
+    fn exchange(addr: SocketAddr, request: &str) -> String {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut buf = String::new();
+        stream.read_to_string(&mut buf).unwrap();
+        buf
+    }
+
+    fn body_of(response: &str) -> &str {
+        response.split("\r\n\r\n").nth(1).unwrap_or(response)
+    }
+
+    fn now() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    #[test]
+    fn template_submit_and_tip_round_trip() {
+        let params = ChainParams::devnet_only(now().saturating_sub(30));
+        let chain = Chain::open(params).unwrap();
+        let server = DevnetServer::start("127.0.0.1:0".parse().unwrap(), chain, || {
+            Ok(FixedHasher([0u8; 32]))
+        })
+        .unwrap();
+        let addr = server.addr();
+        assert!(addr.ip().is_loopback());
+
+        let template = exchange(addr, "GET /template HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(template.starts_with("HTTP/1.1 200"));
+        let body = body_of(&template);
+        assert!(body.contains("target_rule = \"le-at-most\""));
+        let hex = blob_of(body);
+        let submit = format!(
+            "POST /submit HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{hex}",
+            hex.len()
+        );
+        let accepted = exchange(addr, &submit);
+        assert!(accepted.starts_with("HTTP/1.1 200"), "{accepted}");
+        assert!(body_of(&accepted).contains("accepted"));
+        assert!(body_of(&accepted).contains("height=1"));
+
+        let tip = exchange(addr, "GET /tip HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(body_of(&tip).contains("height=1"));
+        assert!(body_of(&tip).contains("hash_compare=le-at-most"));
+
+        let again = exchange(addr, &submit);
+        assert!(again.starts_with("HTTP/1.1 400"));
+        assert!(body_of(&again).starts_with("rejected"));
+    }
+
+    #[test]
+    fn miner_stdout_is_accepted_as_a_submission() {
+        let params = ChainParams::devnet_only(now().saturating_sub(30));
+        let chain = Chain::open(params).unwrap();
+        let server = DevnetServer::start("127.0.0.1:0".parse().unwrap(), chain, || {
+            Ok(FixedHasher([9u8; 32]))
+        })
+        .unwrap();
+        let template = exchange(
+            server.addr(),
+            "GET /template HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        let stdout = format!(
+            "found = true\nnonce = 0\nhash = \"{}\"\nblob = \"{}\"\n",
+            "ab".repeat(32),
+            blob_of(body_of(&template))
+        );
+        let request = format!(
+            "POST /submit HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{stdout}",
+            stdout.len()
+        );
+        let accepted = exchange(server.addr(), &request);
+        assert!(body_of(&accepted).contains("height=1"), "{accepted}");
+    }
+
+    #[test]
+    fn a_hash_that_misses_the_target_is_rejected() {
+        let target = U256::from_u64(1);
+        let params = ChainParams::devnet_only(now().saturating_sub(30)).with_genesis_target(target);
+        let chain = Chain::open(params).unwrap();
+        let server = DevnetServer::start("127.0.0.1:0".parse().unwrap(), chain, || {
+            Ok(FixedHasher([0xff; 32]))
+        })
+        .unwrap();
+        let template = exchange(
+            server.addr(),
+            "GET /template HTTP/1.1\r\nHost: [::1]\r\n\r\n",
+        );
+        let hex = blob_of(body_of(&template));
+        let request = format!(
+            "POST /submit HTTP/1.1\r\nHost: [::1]\r\nContent-Length: {}\r\n\r\n{hex}",
+            hex.len()
+        );
+        let rejected = exchange(server.addr(), &request);
+        assert!(rejected.starts_with("HTTP/1.1 400"), "{rejected}");
+        let tip = exchange(server.addr(), "GET /tip HTTP/1.1\r\nHost: [::1]\r\n\r\n");
+        assert!(body_of(&tip).contains("height=0"));
+    }
+
+    #[test]
+    fn unknown_paths_and_public_binds_are_refused() {
+        let chain = Chain::open(ChainParams::devnet_only(1_700_000_000)).unwrap();
+        let err = DevnetServer::start("0.0.0.0:9".parse().unwrap(), chain, || {
+            Ok(FixedHasher([0u8; 32]))
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+
+        let chain = Chain::open(ChainParams::devnet_only(now().saturating_sub(30))).unwrap();
+        let server = DevnetServer::start("127.0.0.1:0".parse().unwrap(), chain, || {
+            Ok(FixedHasher([0u8; 32]))
+        })
+        .unwrap();
+        let missing = exchange(
+            server.addr(),
+            "GET /peer HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(missing.starts_with("HTTP/1.1 404"));
+        let wrong = exchange(
+            server.addr(),
+            "POST /template HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert!(wrong.starts_with("HTTP/1.1 405"));
+    }
+
+    #[test]
+    fn host_must_name_loopback() {
+        assert!(loopback_host("127.0.0.1", 18332).is_ok());
+        assert!(loopback_host("localhost", 18332).is_ok());
+        assert!(loopback_host("LOCALHOST", 18332).is_ok());
+        assert!(loopback_host("[::1]", 18332).is_ok());
+        assert!(loopback_host("::1", 18332).is_err());
+        assert!(loopback_host("::1:18332", 18332).is_err());
+        assert!(loopback_host("127.0.0.1:18332", 18332).is_ok());
+        assert!(loopback_host("[::1]:18332", 18332).is_ok());
+        assert!(loopback_host("localhost:18332", 18332).is_ok());
+        assert!(loopback_host("127.0.0.1:80", 18332).is_err());
+        assert!(loopback_host("rebinding.example", 18332).is_err());
+        assert!(loopback_host("127.0.0.1.rebinding.example", 18332).is_err());
+        assert!(loopback_host("0.0.0.0", 18332).is_err());
+        assert!(loopback_host("", 18332).is_err());
+    }
+
+    #[test]
+    fn a_rebinding_host_is_refused_without_hashing() {
+        use std::sync::atomic::AtomicUsize;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let chain = Chain::open(ChainParams::devnet_only(now().saturating_sub(30))).unwrap();
+        let server = DevnetServer::start("127.0.0.1:0".parse().unwrap(), chain, move || {
+            Ok(CountingHasher {
+                calls: seen,
+                hash: [0u8; 32],
+            })
+        })
+        .unwrap();
+        let addr = server.addr();
+        let template = exchange(
+            addr,
+            &format!("GET /template HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+        );
+        assert!(template.starts_with("HTTP/1.1 200"), "{template}");
+        let hex = blob_of(body_of(&template));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let rebinding = format!(
+            "POST /submit HTTP/1.1\r\nHost: rebinding.example\r\nContent-Length: {}\r\n\r\n{hex}",
+            hex.len()
+        );
+        let rejected = exchange(addr, &rebinding);
+        assert!(rejected.starts_with("HTTP/1.1 400"), "{rejected}");
+        assert!(body_of(&rejected).contains("loopback"), "{rejected}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let wrong_port = format!(
+            "POST /submit HTTP/1.1\r\nHost: 127.0.0.1:1\r\nContent-Length: {}\r\n\r\n{hex}",
+            hex.len()
+        );
+        let rejected = exchange(addr, &wrong_port);
+        assert!(rejected.starts_with("HTTP/1.1 400"), "{rejected}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let missing = format!(
+            "POST /submit HTTP/1.1\r\nContent-Length: {}\r\n\r\n{hex}",
+            hex.len()
+        );
+        let rejected = exchange(addr, &missing);
+        assert!(rejected.starts_with("HTTP/1.1 400"), "{rejected}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let tip = exchange(addr, &format!("GET /tip HTTP/1.1\r\nHost: {addr}\r\n\r\n"));
+        assert!(body_of(&tip).contains("height=0"), "{tip}");
+
+        let mut tampered = hex.clone().into_bytes();
+        tampered[0] = if tampered[0] == b'0' { b'1' } else { b'0' };
+        let tampered = String::from_utf8(tampered).unwrap();
+        let bad = format!(
+            "POST /submit HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\n\r\n{tampered}",
+            tampered.len()
+        );
+        let rejected = exchange(addr, &bad);
+        assert!(rejected.starts_with("HTTP/1.1 400"), "{rejected}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "cheap checks hashed");
+
+        let ok = format!(
+            "POST /submit HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\n\r\n{hex}",
+            hex.len()
+        );
+        let accepted = exchange(addr, &ok);
+        assert!(body_of(&accepted).contains("height=1"), "{accepted}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_past_deadline_does_not_hash() {
+        let mut inner = FixedHasher([0u8; 32]);
+        let mut gate = DeadlineHasher {
+            inner: &mut inner,
+            deadline: Instant::now() - Duration::from_secs(1),
+        };
+        let err = gate.hash_header(&[0u8; HEADER_LEN]).unwrap_err();
+        assert!(err.contains("deadline"), "{err}");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _client = TcpStream::connect(addr).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        let started = Instant::now();
+        let err = match read_request(
+            &mut server,
+            Instant::now() - Duration::from_secs(1),
+            addr.port(),
+        ) {
+            Err(err) => err,
+            Ok(_) => panic!("a past deadline was accepted"),
+        };
+        assert!(err.contains("deadline"), "{err}");
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    struct CountingHasher {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        hash: [u8; 32],
+    }
+
+    impl HeaderHasher for CountingHasher {
+        fn hash_header(&mut self, _header: &[u8]) -> Result<[u8; 32], String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.hash)
+        }
+    }
+}

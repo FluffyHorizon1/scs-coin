@@ -13,10 +13,11 @@
 //!
 //! # What this is not
 //!
-//! There is no SCS block header, block template, node RPC, or wallet
-//! address yet, so this program does not talk to a node and pays no one. It
-//! mines job files. How a RandomX hash is compared with a target is an open
-//! consensus decision, so a job has to name the rule; there is no default.
+//! This program does not open a network connection and pays no one. It mines
+//! job files. The devnet node serves those files on localhost; fetching one
+//! is a separate step (`docs/mining.md`). How a RandomX hash is compared
+//! with a target is an open consensus decision, so a job has to name the
+//! rule; there is no default.
 //! `docs/mining.md` lists every open decision this program touches.
 //!
 //! Private testnet and local development only. There is no mainnet network,
