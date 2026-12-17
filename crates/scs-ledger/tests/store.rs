@@ -120,6 +120,65 @@ fn coupled_store_rollback_moves_the_journal_with_the_chain() {
 }
 
 #[test]
+fn a_three_block_reorg_is_one_journal_record_and_a_torn_tail_drops_it() {
+    let dir = TempDir::new("batch");
+    let path = dir.file("ledger.journal");
+    let (pre_height, pre_digest, before, after, bytes) = {
+        let (mut store, _) = open(&path);
+        build(&mut store, 4);
+        let pre_height = store.state().next_height();
+        let pre_digest = store.state().state_digest();
+        let before = file_len(&path);
+        let mut chain = Tip {
+            limit: 8,
+            height: pre_height,
+            fail: false,
+        };
+        rollback_together_with_store(&mut chain, &mut store, 3).expect("batch");
+        assert_eq!(store.state().next_height(), pre_height - 3);
+        let after = file_len(&path);
+        // One undo record is 85 bytes. Three of them are 255. One batch of
+        // three steps is 169: the journal head, the u32 count, three
+        // height/digest pairs, and the record link.
+        assert_eq!(after - before, 169, "one batch record, not three undos");
+        let digest = store.state().state_digest();
+        drop(store);
+        let (store, report) = open(&path);
+        assert_eq!(report.tail, Tail::Clean);
+        assert_eq!(report.undos, 3);
+        assert_eq!(store.state().next_height(), pre_height - 3);
+        assert_eq!(store.state().state_digest(), digest);
+        let bytes = std::fs::read(&path).expect("read");
+        (pre_height, pre_digest, before, after, bytes)
+    };
+
+    let start = usize::try_from(before).unwrap();
+    let end = usize::try_from(after).unwrap();
+    for cut in start..end {
+        let cut_path = dir.file(&format!("cut-{cut}"));
+        std::fs::write(&cut_path, &bytes[..cut]).expect("cut");
+        let (store, report) = open(&cut_path);
+        assert_eq!(
+            store.state().next_height(),
+            pre_height,
+            "cut {cut} applied part of the batch"
+        );
+        assert_eq!(store.state().state_digest(), pre_digest);
+        if cut == start {
+            assert_eq!(report.tail, Tail::Clean);
+            assert_eq!(report.undos, 0);
+        } else {
+            assert!(
+                matches!(report.tail, Tail::Torn { .. }),
+                "{:?}",
+                report.tail
+            );
+            assert_eq!(report.undos, 0);
+        }
+    }
+}
+
+#[test]
 fn reopen_replays_to_the_same_state() {
     let dir = TempDir::new("reopen");
     let path = dir.file("ledger.journal");

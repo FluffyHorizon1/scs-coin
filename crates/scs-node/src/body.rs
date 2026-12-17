@@ -21,7 +21,7 @@ use core::fmt;
 use scs_ledger::{BlockDelta, NoteCommitment, Nullifier, Root, Spend};
 
 use crate::header::{BlockHeader, HeaderError, DEVNET_HEADER_VERSION, HEADER_LEN};
-use crate::tx::{txid, CoinbaseTx, TxError};
+use crate::tx::{shielded_txid, CoinbaseTx, TxError};
 
 /// Most shielded transactions in one block.
 ///
@@ -95,7 +95,7 @@ impl ShieldedTx {
     /// Transaction id of the canonical encoding.
     #[must_use]
     pub fn txid(&self) -> [u8; 32] {
-        txid(&self.encode())
+        shielded_txid(&self.encode())
     }
 
     /// Canonical bytes.
