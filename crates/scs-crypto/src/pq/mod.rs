@@ -20,8 +20,8 @@
 //! 206 is not published.
 //!
 //! The note-encryption AEAD, the KDF from the ML-KEM shared secret, and the
-//! note format are not specified (ADR 0010). This module stops at the shared
-//! secret.
+//! note format are not specified (ADR 0010). [`note`] is a provisional
+//! testnet format pending Finnian's decision. It is not that specification.
 //!
 //! # Algorithm identifiers
 //!
@@ -50,6 +50,7 @@ use zeroize::Zeroizing;
 
 pub mod ml_dsa;
 pub mod ml_kem;
+pub mod note;
 pub mod slh_dsa;
 
 /// The longest context string FIPS 204 and FIPS 205 accept, in bytes.

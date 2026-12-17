@@ -27,7 +27,9 @@
 //! SLH-DSA-SHA2-128s (FIPS 205), the algorithms ADR 0010 names for note
 //! encryption, out-of-pool signing, and the treasury. Each is checked against
 //! NIST ACVP vectors. None of them is a claim of security against quantum
-//! adversaries: the design is unbuilt and unaudited.
+//! adversaries: the design is unbuilt and unaudited. The KDF, AEAD and note
+//! wire format in [`pq::note`] are provisional testnet code, pending
+//! Finnian's decision. ADR 0010 does not specify them.
 //!
 //! # Range proofs and CLSAG
 //!

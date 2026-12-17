@@ -81,3 +81,15 @@ None of these has a default in code beyond what is listed above.
 4. **Split backup.** Dividing the seed across holders (for example for the treasury) is not built. The treasury uses SLH-DSA-SHA2-128s keys per ADR 0010, and its key holders and threshold are open.
 5. **Key rotation.** Receive and approval keys take an index. How long a key lives is open (PQ threat model §8.4).
 6. **Spend key mapping.** The map from the 32-byte spend seed to the circuit's `sk` waits on the circuit spec.
+
+## 7. Provisional note encryption
+
+**PROVISIONAL, pending Finnian's decision.** ADR 0010 names ML-KEM-768 for the per-output shared secret and does not specify the KDF, the AEAD, or the note format. `scs_crypto::pq::note` is a testnet stand-in, not a consensus rule.
+
+- KDF: `shake256_derive`. Domain `scs-coin/testnet/note-enc/v1`. Info `xchacha20-poly1305-key`.
+- AEAD: RustCrypto XChaCha20-Poly1305. A fresh 24-byte nonce. A 16-byte tag.
+- Plaintext version 1, 81 bytes: version, `u128` value, `rho`, `rcm`. The buffer stays in `Zeroizing`.
+- Wire version 1, 122 bytes: version, nonce, ciphertext, tag.
+- Wallet scanning uses the ML-KEM ciphertext as associated data.
+
+This branch does not add `docs/follow-ups.md`. That file is created by #35.
