@@ -141,16 +141,6 @@ impl<H: TreeHasher + Clone> LedgerStore<H> {
         &self.state
     }
 
-    /// The state, so [`crate::rollback_together`] can move it with a chain.
-    ///
-    /// A caller that rolls the state back must already have appended the
-    /// matching undo with [`Self::record_undo`]. Otherwise the journal and
-    /// the state diverge, and the next open reports it.
-    #[must_use]
-    pub fn state_mut(&mut self) -> &mut LedgerState<H> {
-        &mut self.state
-    }
-
     /// The journal head, which commits to every record. Record it outside
     /// the data directory to detect a rewritten journal.
     #[must_use]
@@ -173,24 +163,6 @@ impl<H: TreeHasher + Clone> LedgerStore<H> {
         let got = self.state.apply(delta)?;
         debug_assert_eq!(got, post);
         Ok(got)
-    }
-
-    /// Append an undo record and do not apply it.
-    ///
-    /// `height` and `post` are what [`LedgerState::preview_undo`] reported
-    /// before the rollback. The caller then rolls the state back through
-    /// [`crate::rollback_together`], which is the public reorg entry.
-    /// Writing the record first means a crash keeps the undo: the next open
-    /// replays it.
-    ///
-    /// # Errors
-    ///
-    /// A journal error. The state is unchanged.
-    pub fn record_undo(&mut self, height: u64, post: [u8; 32]) -> Result<(), StoreError> {
-        let mut payload = Vec::with_capacity(8 + 32);
-        payload.extend_from_slice(&height.to_le_bytes());
-        payload.extend_from_slice(&post);
-        self.journal.append(KIND_UNDO, &payload)
     }
 
     /// Roll back the tip block, durably. Returns the new state digest.

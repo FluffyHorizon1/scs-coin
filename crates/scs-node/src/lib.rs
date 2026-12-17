@@ -63,7 +63,10 @@ pub use header::{
     BlockHeader, HeaderError, DEVNET_HEADER_VERSION, HEADER_LEN, NONCE_OFFSET, TX_ROOT_V2_DOMAIN,
 };
 pub use rpc::{DevnetServer, HeaderHasher};
-pub use shielded::{rollback_together, DevnetState, DevnetStateError, ProvisionalDevnetTree};
+pub use shielded::{
+    rollback_together, rollback_together_with_store, DevnetState, DevnetStateError,
+    ProvisionalDevnetTree,
+};
 pub use store::{ChainStoreError, DevnetDisk};
 
 pub use asert::{Anchor, Asert, AsertError, AsertParams};

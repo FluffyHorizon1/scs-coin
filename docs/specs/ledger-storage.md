@@ -93,7 +93,7 @@ Kind `1` is a block: the encoded block body, the ledger state digest after it, a
 
 Cumulative work adds `2^(256 - bit_length(target))` per block, and at least 1. **That sum is PROVISIONAL.** It is not a consensus work formula.
 
-A block is durable only when both files have it. The chain record is written first, then the journal. Disconnect writes the journal undo first, then the chain undo, then moves memory through `rollback_together` and through no other reorg path. Replaying a file applies the chain records to the header chain. The journal replays itself. The two tips must agree.
+A block is durable only when both files have it. The chain record is written first, then the journal. Disconnect moves the chain, the in-memory ledger, and the journal through `rollback_together_with_store`, then records the same undos in the chain file. Replaying a file applies the chain records to the header chain. The journal replays itself. The two tips must agree.
 
 | Situation | Result |
 | --- | --- |

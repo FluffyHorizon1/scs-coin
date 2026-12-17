@@ -22,9 +22,9 @@ use crate::body::BlockBody;
 use crate::chain::{devnet_coinbase, Chain, ChainError, ChainParams};
 use crate::header::tx_root_v2;
 use crate::pow::HeaderHasher;
-use crate::rollback_together;
 use crate::shielded::DevnetStateError;
 use crate::uint256::U256;
+use crate::{rollback_together, rollback_together_with_store};
 
 const MAGIC: [u8; 8] = *b"SCSCHN\0\0";
 const VERSION: u16 = 1;
@@ -236,8 +236,10 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
 
     /// Roll back `depth` blocks in both files, or change neither.
     ///
-    /// The journal undo is written first, then the chain undo. Memory moves
-    /// only through [`rollback_together`].
+    /// The chain, the in-memory ledger, and the journal move through
+    /// [`rollback_together_with_store`]. The chain file records the same
+    /// undos after that call returns. A crash before those records are
+    /// durable reopens at the journal tip.
     ///
     /// # Errors
     ///
@@ -247,13 +249,10 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
             return Ok(());
         }
         let plan = self.plan_undo(depth)?;
-        for step in &plan {
-            self.ledger.record_undo(step.height, step.post)?;
-        }
+        rollback_together_with_store(&mut self.chain, &mut self.ledger, depth)?;
         for step in &plan {
             self.files.append_undo(step.height, step.post, step.work)?;
         }
-        rollback_together(&mut self.chain, self.ledger.state_mut(), depth)?;
         self.work = plan[plan.len() - 1].work;
         Ok(())
     }
