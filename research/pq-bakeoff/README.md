@@ -146,9 +146,9 @@ The AIR proves:
 
 A 2-in/2-out transfer is about 241 KB, inside ADR 0010's 185–330 KB planning range. The Orchard-style rows and columns add about 10 KB over the earlier placeholder design.
 
-Depth and the tree hash are parameters. [`CircuitConfig::provisional`](transfer-air/src/lib.rs) keeps depth 32 and Poseidon2-over-KoalaBear. **Both are PROVISIONAL, pending Finnian's decision on B-N6.** A shorter depth is for tests. The canonical digest encoding rejects a limb at or above the KoalaBear modulus, so a nullifier alias (`limb + p`) is not a second nullifier. `values_conserve` rejects a sum that overflows or underflows `u128`.
+Depth and the tree hash are parameters. [`CircuitConfig::provisional`](transfer-air/src/lib.rs) keeps depth 32 and Poseidon2-over-KoalaBear. **Both are PROVISIONAL, pending Finnian's decision on B-N6.** A shorter depth is for tests. The canonical digest encoding rejects a limb at or above the KoalaBear modulus, so a nullifier alias (`limb + p`) is not a second nullifier. `values_conserve` is a native helper with the same overflow rule. The AIR enforces that rule on the value-limb carry chain. The helper is not a constraint and the verifier does not call it.
 
-One release run of `transfer-air/tests/measure.rs` (ignored by default) on 17 Dec 2026, single-threaded, 1-in/1-out, provisional depth 32, ADR 0011 parameters: trace width 243 columns, 256 rows, proof 240,424 bytes, prove 89.3 ms, verify 13.23 ms. Not audited. Testnet only. That is one machine, not a median.
+One release run of `transfer-air/tests/measure.rs` (ignored by default) on 17 Dec 2026, single-threaded, 1-in/1-out, provisional depth 32, ADR 0011 parameters: trace width 243 columns, 256 rows, prove 89.3 ms, verify 13.23 ms. The proof was 240,424 bytes on that run. Hiding FRI draws fresh randomness, so the byte count is one sample, not a fixed size. Not audited. Testnet only. That is one machine, not a median. The table above is an earlier `bench` run of a smaller circuit: its verify column is about 10–12 ms, and it is not this depth-32 measurement.
 
 **Still open for Finnian:**
 
@@ -162,7 +162,7 @@ One release run of `transfer-air/tests/measure.rs` (ignored by default) on 17 De
 - **Field.** A degree-4 KoalaBear extension caps the estimate at about 102 proven / 111 conjectured bits, whatever the query count. Reaching 128 needs degree 5 or more.
 - **Trace height.** The hiding PCS needs at least `2 × (queries + 2 × extension degree)` trace rows, which means 256 rows, even though one spend fills only 34. A one-spend proof therefore costs about the same as a four-spend proof. Batching spends amortises well: 16 spends take 276 KB, about 17 KB each.
 - **ADR planning range.** The single-spend size of about 218 KB at 128 proven bits sits inside the ADR's 185–330 KB planning range. That holds for the reduced circuit only. Balance, range and authority constraints will add columns and opened values.
-- **Verify time.** About 10–11 ms single-threaded, close to flat across batch size. This is the input the block-fee budget's proof-verify cost component was waiting on.
+- **Verify time.** The earlier `bench` table above is about 10–12 ms single-threaded, close to flat across batch size. The later depth-32 `measure.rs` sample verified in 13.23 ms. Those are different shapes. The block-fee budget's proof-verify cost still needs a figure for the shape that ships.
 
 ## Not settled here
 
