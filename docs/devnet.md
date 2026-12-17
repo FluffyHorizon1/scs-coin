@@ -44,9 +44,11 @@ Flags (`scs-devnet --help`):
 | `--listen ADDR` | Loopback only. Defaults to `127.0.0.1:18332`. |
 | `--genesis-timestamp SECONDS` | Unix time of the genesis header. Omitted, the process clock is used. Two starts at different times do not share a chain. |
 
-Routes, one request per connection: `GET /template`, `POST /submit`, `GET /tip`. `/submit` has five seconds and does not hash after that deadline.
+Routes: `GET /template`, `POST /submit`, `POST /spend`, `GET /tip`. The listener is one thread and takes one connection at a time. A client that connects and stalls holds that thread until the request budget ends, so every other request waits. The budget is 5 seconds, the same deadline `/submit` uses before it refuses to hash.
 
-The process also keeps a shielded ledger. Each accepted header applies an empty ledger block at that height, so the header tip and the ledger stay together. The devnet coinbase is still a placeholder and is not inserted as a note. Rollback is not on the socket. In-process callers use `DevnetState::rollback`, which uses one depth for the chain and the ledger.
+`POST /spend` takes `nullifier = "<64 hex>"` and `anchor = "<64 hex>"`. A non-canonical nullifier is HTTP 400 and the body contains `non-canonical`. The shielded listener also checks the anchor, and a coinbase root that does not exist until maturity, through the wired ledger. That check does not apply the spend, so the chain tip and the ledger height stay where they were.
+
+The process also keeps a shielded ledger. Each accepted header applies an empty ledger block at that height, so the header tip and the ledger stay together. The devnet coinbase is still a placeholder and is not inserted as a note. Rollback is not on the socket. In-process callers use `DevnetState::rollback`, which uses one depth for the chain and the ledger. A chain and a ledger opened with two different depths are refused and neither moves. **That shared depth is PROVISIONAL, pending Finnian's decision on B-N6.**
 
 ## Fast tests
 
