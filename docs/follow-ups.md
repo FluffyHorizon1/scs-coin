@@ -36,7 +36,7 @@ These are local values so one node can run. They are not consensus parameters an
 
 5. **Listen address.** `127.0.0.1:18332` when the config omits `listen`. Any address that is not loopback is refused. Each request's `Host` must be `127.0.0.1`, `localhost`, or `::1`. A port on that header, when present, must be the bound port. A public name is refused, including one that rebinds to loopback.
 
-6. **Genesis timestamp.** The process clock when the config omits `genesis_timestamp`. Two processes started at different times do not share a chain. Nothing is stored yet.
+6. **Genesis timestamp.** A multi-node config must set `genesis_timestamp`. The process clock is used only when `single_node = true`, and when `scs-devnet` is started with no config file (that binary is the single-node runner). `genesis_id` is the genesis block id. Two processes with the same timestamp derive the same id. A different timestamp derives a different id. PQC M2-0b.
 
 7. **Transaction root.** Header v1 still stores one 32-byte `tx_root`. PQC M2 writes **tx_root v2**: a domain-separated SHA3-256 Merkle root over the coinbase txid and the ordered shielded-transaction txids (`scs-coin/testnet/devnet-tx-root/v2`). **PROVISIONAL, pending Finnian's decision on B-N19.** The v1 tag (`scs-coin/testnet/devnet-tx-root/v1`) is the earlier flat hash of the coinbase leaf. New blocks do not write it.
 

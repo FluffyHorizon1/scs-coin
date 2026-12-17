@@ -7,3 +7,7 @@
 network = "scs-testnet-1"
 hash_compare = "le-at-most"
 listen = "127.0.0.1:18332"
+# Single-node runner. The process clock fills genesis_timestamp when it is
+# omitted. A multi-node devnet must set genesis_timestamp and must not set
+# single_node (PQC M2-0b).
+single_node = true
