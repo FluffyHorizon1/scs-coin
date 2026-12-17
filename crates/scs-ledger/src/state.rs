@@ -54,7 +54,7 @@ const PENDING_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/coinbase-queue/v1";
 /// Default value for [`LedgerParams::coinbase_maturity`]. This is
 /// [`scs_emission::network::COINBASE_MATURITY_BLOCKS`] (60), the window
 /// `docs/specs/consensus-parameters.md` states. `docs/specs/tx-format.md`
-/// still treats that window as unaccepted. See `docs/follow-ups.md`.
+/// still treats that window as unaccepted. See `docs/specs/consensus-parameters.md`.
 pub const PROVISIONAL_COINBASE_MATURITY_BLOCKS: u64 =
     scs_emission::network::COINBASE_MATURITY_BLOCKS;
 

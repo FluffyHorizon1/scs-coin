@@ -42,7 +42,7 @@ pub const TESTNET_ADDRESS_INTEGRATED: u16 = 0x5313;
 /// the figure in `docs/specs/consensus-parameters.md`.
 /// `docs/specs/tx-format.md` still treats the window as unaccepted. The
 /// ledger's `LedgerParams::coinbase_maturity` defaults to this constant.
-/// See `docs/follow-ups.md`.
+/// See `docs/specs/consensus-parameters.md`.
 pub const COINBASE_MATURITY_BLOCKS: u64 = 60;
 
 /// ASERT half-life in seconds. This is the aserti3-2d value (two days of wall time).

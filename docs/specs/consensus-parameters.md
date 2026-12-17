@@ -135,7 +135,7 @@ Trivial difficulty (the easiest target above) is acceptable on the private testn
 
 - The coinbase amount is public cleartext, so issuance is auditable from the chain.
 - A non-genesis coinbase output pays a one-time stealth key.
-- Spend maturity defaults to **60 blocks** (`network::COINBASE_MATURITY_BLOCKS`). **60 is PROVISIONAL, pending Finnian's decision** ([follow-ups](../follow-ups.md)). A coinbase mined at height `h` is not spendable at `h+59` and is first spendable at `h+60`. The ledger enforces that as `LedgerParams::coinbase_maturity`: the note enters the tree one block earlier, because a spend's anchor has to be an earlier root.
+- Spend maturity defaults to **60 blocks** (`network::COINBASE_MATURITY_BLOCKS`). **60 is PROVISIONAL, pending Finnian's decision.** A coinbase mined at height `h` enters the tree in block `h + maturity - 1` and is first spendable at `h + maturity` (not at `h+59` when maturity is 60). The ledger enforces that as `LedgerParams::coinbase_maturity`. The node must put those notes in `BlockDelta.coinbase`. `tx-format.md` still says the window is pending. The code follows this 60 until Finnian decides. The journal header records the parameter.
 - The amount equals `scheduled_issuance(height) + fees`, with fees in atomic units.
 
 Genesis is the exception: one public 1,600,000 output and no PoW subsidy. Details are in [genesis-premine.md](genesis-premine.md).

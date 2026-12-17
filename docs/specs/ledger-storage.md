@@ -28,7 +28,7 @@ Coinbase and genesis notes are not spendable in the block that creates them. The
 
 They are queued and appended when block `height + coinbase_maturity - 1` is applied, before that block's ordinary commitments. Anchors are earlier roots, so that block cannot spend them. The next block, `height + coinbase_maturity`, is the first that can. With the default of 60, a note mined at `h` is not spendable at `h+59` and is first spendable at `h+60`. Rollback restores the queue.
 
-`coinbase_maturity` defaults to **60** (`PROVISIONAL_COINBASE_MATURITY_BLOCKS`). **That 60 is PROVISIONAL, pending Finnian's decision.** See [follow-ups](../follow-ups.md).
+`coinbase_maturity` defaults to **60** (`PROVISIONAL_COINBASE_MATURITY_BLOCKS`). **That 60 is PROVISIONAL, pending Finnian's decision.** See [consensus parameters](consensus-parameters.md).
 
 A rejected block leaves the state unchanged. `undo_tip` rolls back the tip exactly, which frees its nullifiers and removes its root from the anchors.
 
@@ -75,4 +75,4 @@ These are constructor parameters with no default.
 4. **Reorg depth.** How many blocks can be rolled back.
 5. **Header commitment.** Whether block headers commit to the tree root, nullifier set or state digest, which would let nodes check each other's state and anchor the journal head.
 6. **Head anchoring.** Whether the node signs its journal head with its ML-DSA-65 identity key.
-7. **Coinbase maturity.** The constructor field defaults to 60. **That default is PROVISIONAL, pending Finnian's decision** ([follow-ups](../follow-ups.md)).
+7. **Coinbase maturity.** The constructor field defaults to 60. **That default is PROVISIONAL, pending Finnian's decision.** See [consensus parameters](consensus-parameters.md).
