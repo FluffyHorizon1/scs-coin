@@ -25,6 +25,21 @@ pub trait TreeHasher {
     /// The parent of `left` and `right`, where `level` 0 combines two
     /// leaves. A hasher that does not separate levels ignores it.
     fn combine(&self, level: u8, left: &[u8; 32], right: &[u8; 32]) -> [u8; 32];
+
+    /// The one encoding of `bytes` this hash accepts, or `None` when
+    /// `bytes` is not an encoding of a digest at all.
+    ///
+    /// A hash whose digest is the raw 32 bytes returns `Some(*bytes)` for
+    /// every input: there is only one encoding. A hash whose digest is
+    /// field elements returns the canonical limb encoding, which may be a
+    /// different byte string. The ledger stores and looks up that form, and
+    /// rejects a block that carries any other encoding.
+    fn canonicalize(&self, bytes: &[u8; 32]) -> Option<[u8; 32]>;
+
+    /// Whether `bytes` is already the canonical encoding.
+    fn is_canonical(&self, bytes: &[u8; 32]) -> bool {
+        matches!(self.canonicalize(bytes), Some(canon) if canon == *bytes)
+    }
 }
 
 /// The deepest tree supported: the leaf count must fit a `u64`.
@@ -111,6 +126,12 @@ impl<H: TreeHasher> CommitmentTree<H> {
     #[must_use]
     pub fn capacity(&self) -> u64 {
         1u64 << self.depth
+    }
+
+    /// [`TreeHasher::canonicalize`] for this tree's hash.
+    #[must_use]
+    pub fn canonicalize(&self, bytes: &[u8; 32]) -> Option<[u8; 32]> {
+        self.hasher.canonicalize(bytes)
     }
 
     /// Append `leaf` and return its position.
@@ -206,6 +227,9 @@ mod tests {
             m[33..].copy_from_slice(r);
             scs_crypto::domain_separated_sha3_256(b"test/tree", &m)
         }
+        fn canonicalize(&self, bytes: &[u8; 32]) -> Option<[u8; 32]> {
+            Some(*bytes)
+        }
     }
 
     /// Zero empty leaf and no level separation, the prototype AIR's shape.
@@ -222,6 +246,9 @@ mod tests {
             m[..32].copy_from_slice(l);
             m[32..].copy_from_slice(r);
             scs_crypto::sha3_256(&m)
+        }
+        fn canonicalize(&self, bytes: &[u8; 32]) -> Option<[u8; 32]> {
+            Some(*bytes)
         }
     }
 
