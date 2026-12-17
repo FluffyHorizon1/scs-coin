@@ -20,15 +20,27 @@
 //! the block's transactions, and proving the hidden amounts balance, is
 //! transaction validation and is not in this module.
 //!
-//! The coinbase rule follows `emission.md`, which the consensus parameters
-//! repeat. `tx-format.md` and ADR 0005 say a coinbase's public amount is the
-//! subsidy alone and that how fees reach the miner is open (#4). The
-//! consensus parameters list this as an open decision. Until it is made,
-//! this module enforces the `emission.md` reading.
+//! The coinbase rule is [`CoinbaseFeeRule`]. `emission.md` and the consensus
+//! parameters say the public amount is the subsidy plus fees.
+//! `tx-format.md` and ADR 0005 say it is the subsidy alone. **Both readings
+//! are PROVISIONAL, pending Finnian's decision.** [`SupplyLedger::new`] uses
+//! the subsidy-plus-fees reading so existing checks keep their meaning.
+//! See `docs/follow-ups.md`.
 
 use core::fmt;
 
 use scs_emission::{Atomic, EmissionError, Schedule};
+
+/// How a block's public coinbase relates to fees.
+///
+/// The two specifications disagree. **PROVISIONAL, pending Finnian's decision.**
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoinbaseFeeRule {
+    /// `emission.md`: `coinbase = scheduled issuance + fees`.
+    SubsidyPlusFees,
+    /// `tx-format.md` and ADR 0005: the public coinbase is the subsidy alone.
+    SubsidyOnly,
+}
 
 /// The public amounts one block adds to, moves within, and removes from the supply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,16 +65,26 @@ pub struct SupplyLedger {
     tip_height: Option<u64>,
     issued: Atomic,
     burned: Atomic,
+    fee_rule: CoinbaseFeeRule,
 }
 
 impl SupplyLedger {
     /// A ledger with no blocks. The first block it accepts is height 0.
     #[must_use]
     pub const fn new() -> Self {
+        Self::with_fee_rule(CoinbaseFeeRule::SubsidyPlusFees)
+    }
+
+    /// [`Self::new`] with an explicit coinbase/fee reading.
+    ///
+    /// **PROVISIONAL, pending Finnian's decision.** See [`CoinbaseFeeRule`].
+    #[must_use]
+    pub const fn with_fee_rule(fee_rule: CoinbaseFeeRule) -> Self {
         Self {
             tip_height: None,
             issued: Atomic::ZERO,
             burned: Atomic::ZERO,
+            fee_rule,
         }
     }
 
@@ -91,7 +113,14 @@ impl SupplyLedger {
             tip_height: Some(tip_height),
             issued,
             burned,
+            fee_rule: CoinbaseFeeRule::SubsidyPlusFees,
         })
+    }
+
+    /// The coinbase/fee reading this ledger enforces.
+    #[must_use]
+    pub const fn fee_rule(&self) -> CoinbaseFeeRule {
+        self.fee_rule
     }
 
     /// Height of the next block the ledger accepts, or `None` once it has
@@ -138,7 +167,7 @@ impl SupplyLedger {
     /// The checks, in order:
     ///
     /// 1. the height is the next one;
-    /// 2. the coinbase equals the height's scheduled issuance plus the fees;
+    /// 2. the coinbase matches [`Self::fee_rule`];
     /// 3. issuance so far, with this block's, equals the schedule's closed form;
     /// 4. fees and burns together do not exceed the supply before this block.
     ///
@@ -152,13 +181,31 @@ impl SupplyLedger {
             });
         }
         let schedule = schedule();
-        schedule.check_coinbase(block.height, block.coinbase, block.fees)?;
-
-        // What this block's coinbase created, as opposed to collected.
-        let minted = block
-            .coinbase
-            .checked_sub(block.fees)
-            .ok_or(SupplyError::Overflow)?;
+        let minted = match self.fee_rule {
+            CoinbaseFeeRule::SubsidyPlusFees => {
+                schedule.check_coinbase(block.height, block.coinbase, block.fees)?;
+                block
+                    .coinbase
+                    .checked_sub(block.fees)
+                    .ok_or(SupplyError::Overflow)?
+            }
+            CoinbaseFeeRule::SubsidyOnly => {
+                if block.height == 0 && block.fees.get() != 0 {
+                    return Err(SupplyError::Emission(EmissionError::GenesisFees));
+                }
+                let subsidy = schedule
+                    .scheduled_issuance(block.height)
+                    .map_err(SupplyError::Emission)?;
+                if block.coinbase.get() != subsidy.get() {
+                    return Err(SupplyError::Emission(EmissionError::CoinbaseMismatch {
+                        height: block.height,
+                        expected: subsidy,
+                        actual: block.coinbase,
+                    }));
+                }
+                subsidy
+            }
+        };
         let issued = self
             .issued
             .checked_add(minted)
@@ -259,7 +306,7 @@ impl std::error::Error for SupplyError {
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockSupply, SupplyError, SupplyLedger};
+    use super::{BlockSupply, CoinbaseFeeRule, SupplyError, SupplyLedger};
     use scs_emission::params::{
         ATOMIC_PER_COIN, HALVING_INTERVAL, PREMINE, PREMINE_ATOMIC, R0_ATOMIC, TAIL_EMISSION_ATOMIC,
     };
@@ -427,6 +474,23 @@ mod tests {
             );
             assert_eq!(ledger, before);
         }
+    }
+
+    #[test]
+    fn subsidy_only_keeps_fees_out_of_the_public_coinbase() {
+        let mut ledger = SupplyLedger::with_fee_rule(CoinbaseFeeRule::SubsidyOnly);
+        ledger.apply(genesis()).expect("genesis");
+        let fees = 7 * ATOMIC_PER_COIN;
+        let plus_fees = block(1, fees, 0);
+        assert!(ledger.apply(plus_fees).is_err(), "fees must not be in the coinbase");
+        let mut subsidy = block(1, 0, 0);
+        subsidy.fees = atomic(fees);
+        ledger.apply(subsidy).expect("subsidy alone, fees declared beside it");
+        assert_eq!(
+            ledger.issued().get(),
+            PREMINE_ATOMIC + R0_ATOMIC,
+            "fees are not issuance"
+        );
     }
 
     #[test]

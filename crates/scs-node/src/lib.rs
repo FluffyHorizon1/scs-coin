@@ -31,7 +31,7 @@ pub mod uint256;
 
 pub use asert::{Anchor, Asert, AsertError, AsertParams};
 pub use context::{BlockTime, ChainContext, ContextError};
-pub use supply::{BlockSupply, SupplyError, SupplyLedger};
+pub use supply::{BlockSupply, CoinbaseFeeRule, SupplyError, SupplyLedger};
 pub use timestamp::TimestampError;
 pub use tx::{CoinbaseOutput, CoinbaseTx, Extra, TxError, TxType};
 pub use uint256::U256;
