@@ -13,6 +13,7 @@
 
 use core::fmt;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use scs_emission::network::TESTNET_NETWORK_ID;
@@ -38,6 +39,8 @@ pub struct DevnetConfig {
     p2p_peers: Vec<SocketAddr>,
     /// RFC 1918 and IPv6 ULA. **PROVISIONAL B-N16.**
     allow_private_lan: bool,
+    /// Chain file and ledger journal. Absent keeps the chain in memory.
+    data_dir: Option<PathBuf>,
 }
 
 /// Why a configuration could not be used.
@@ -117,6 +120,7 @@ impl DevnetConfig {
         let mut p2p_listen = None;
         let mut p2p_peers = Vec::new();
         let mut allow_private_lan = None;
+        let mut data_dir = None;
         for raw in text.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -150,6 +154,9 @@ impl DevnetConfig {
                     assign(&mut p2p_listen, "p2p_listen", parse_p2p(value)?)?;
                 }
                 "p2p_peer" => p2p_peers.push(parse_p2p(value)?),
+                "data_dir" => {
+                    assign(&mut data_dir, "data_dir", PathBuf::from(unquote(value)?))?;
+                }
                 _ => return Err(ConfigError::UnknownKey),
             }
         }
@@ -186,6 +193,7 @@ impl DevnetConfig {
             p2p_listen,
             p2p_peers,
             allow_private_lan,
+            data_dir,
         })
     }
 
@@ -248,6 +256,12 @@ impl DevnetConfig {
     #[must_use]
     pub fn allow_private_lan(&self) -> bool {
         self.allow_private_lan
+    }
+
+    /// Directory for the chain file and the ledger journal, if configured.
+    #[must_use]
+    pub fn data_dir(&self) -> Option<&std::path::Path> {
+        self.data_dir.as_deref()
     }
 
     pub fn genesis_id(&self) -> Result<Option<[u8; 32]>, crate::ChainError> {

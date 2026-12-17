@@ -62,14 +62,15 @@ pub mod uint256;
 
 pub use body::{BlockBody, BodyError, ShieldedTx, BLOCK_SIZE_CAP, MAX_TXS_PER_BLOCK};
 pub use chain::{
-    devnet_params_digest, genesis_block_id, BlockTemplate, Chain, ChainError, ChainParams,
-    DevnetParamsId,
+    devnet_coinbase, devnet_params_digest, genesis_block_id, BlockTemplate, Chain, ChainError,
+    ChainParams, DevnetParamsId,
 };
 pub use config::{ConfigError, DevnetConfig};
 pub use header::{
-    BlockHeader, HeaderError, DEVNET_HEADER_VERSION, HEADER_LEN, NONCE_OFFSET, TX_ROOT_V2_DOMAIN,
+    block_id, tx_root_v2, BlockHeader, HeaderError, DEVNET_HEADER_VERSION, HEADER_LEN,
+    NONCE_OFFSET, TX_ROOT_V2_DOMAIN,
 };
-pub use rpc::{DevnetServer, HeaderHasher};
+pub use rpc::{parse_solved_submission, spend_reply, DevnetChain, DevnetServer, HeaderHasher};
 pub use scs_ledger::{Nullifier, TreeHasher};
 pub use shielded::{
     rollback_together, rollback_together_with_store, DevnetState, DevnetStateError,

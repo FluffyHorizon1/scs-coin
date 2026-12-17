@@ -45,6 +45,7 @@ use crate::body::{BlockBody, BodyError};
 use crate::chain::{devnet_coinbase, Chain, ChainError, ChainParams};
 use crate::header::tx_root_v2;
 use crate::pow::HeaderHasher;
+use crate::uint256::U256;
 
 /// A devnet header chain and the shielded ledger it must stay with.
 #[derive(Clone, Debug)]
@@ -75,6 +76,32 @@ impl<H: TreeHasher + Clone> DevnetState<H> {
         ledger_params.max_reorg_depth = reorg_depth;
         let chain =
             Chain::open(ChainParams::devnet_only(genesis_timestamp).with_reorg_depth(reorg_depth))?;
+        let ledger = LedgerState::new(hasher, ledger_params)?;
+        Ok(Self {
+            chain,
+            ledger,
+            reorg_depth,
+        })
+    }
+
+    /// [`Self::open`] with a genesis target other than [`U256::MAX`].
+    ///
+    /// # Errors
+    ///
+    /// The chain or the ledger rejects the parameters.
+    pub fn open_with_target(
+        genesis_timestamp: u64,
+        hasher: H,
+        mut ledger_params: LedgerParams,
+        reorg_depth: u64,
+        genesis_target: U256,
+    ) -> Result<Self, DevnetStateError> {
+        ledger_params.max_reorg_depth = reorg_depth;
+        let chain = Chain::open(
+            ChainParams::devnet_only(genesis_timestamp)
+                .with_reorg_depth(reorg_depth)
+                .with_genesis_target(genesis_target),
+        )?;
         let ledger = LedgerState::new(hasher, ledger_params)?;
         Ok(Self {
             chain,
@@ -203,13 +230,63 @@ impl<H: TreeHasher + Clone> DevnetState<H> {
         self.ledger.check(&delta)?;
         let bytes = body.header().encode();
         let saved = self.chain.clone();
-        self.chain.accept_with_root(&bytes, hasher, now, root)?;
+        let pow_hash = hasher.hash_header(&bytes).map_err(ChainError::Hash)?;
+        self.chain.accept_prehashed(&bytes, pow_hash, now, root)?;
         match self.ledger.apply(delta) {
             Ok(_) => Ok(self.chain.tip_id()),
             Err(err) => {
                 // The ledger did not take the block, so this is not a reorg.
                 // [`Self::disconnect`] is the only path that rolls a committed
                 // block back, and it calls [`rollback_together`].
+                self.chain = saved;
+                Err(DevnetStateError::Ledger(err))
+            }
+        }
+    }
+
+    /// [`Self::connect_block`] when `pow_hash` is already the header's hash.
+    ///
+    /// Does not call [`HeaderHasher`]. The body must still match the header's
+    /// transaction root and the devnet coinbase. A ledger refusal leaves both
+    /// sides as they were.
+    ///
+    /// # Errors
+    ///
+    /// A header, coinbase, proof-of-work, or ledger failure.
+    pub fn connect_prehashed(
+        &mut self,
+        body: &BlockBody,
+        pow_hash: [u8; 32],
+        now: u64,
+    ) -> Result<[u8; 32], DevnetStateError> {
+        body.check_for_connect().map_err(DevnetStateError::Body)?;
+        let expected = self
+            .chain
+            .tip_height()
+            .checked_add(1)
+            .ok_or(DevnetStateError::Chain(ChainError::TimestampOverflow))?;
+        if body.header().height != expected || self.ledger.next_height() != expected {
+            return Err(DevnetStateError::Ledger(LedgerError::HeightMismatch {
+                expected,
+                got: body.header().height,
+            }));
+        }
+        let coinbase = devnet_coinbase(body.header().height)?;
+        if body.coinbase().encode() != coinbase.encode() {
+            return Err(DevnetStateError::Chain(ChainError::CoinbaseMismatch));
+        }
+        let root = tx_root_v2(&body.tx_ids());
+        if body.header().tx_root != root {
+            return Err(DevnetStateError::Chain(ChainError::TxRootMismatch));
+        }
+        let delta = body.ledger_delta();
+        self.ledger.check(&delta)?;
+        let bytes = body.header().encode();
+        let saved = self.chain.clone();
+        self.chain.accept_prehashed(&bytes, pow_hash, now, root)?;
+        match self.ledger.apply(delta) {
+            Ok(_) => Ok(self.chain.tip_id()),
+            Err(err) => {
                 self.chain = saved;
                 Err(DevnetStateError::Ledger(err))
             }

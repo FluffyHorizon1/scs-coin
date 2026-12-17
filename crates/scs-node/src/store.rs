@@ -275,6 +275,40 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
         Ok(id)
     }
 
+    /// [`Self::connect_block`] when `pow_hash` was already checked.
+    ///
+    /// Does not call [`HeaderHasher`]. The chain record and the ledger
+    /// journal still commit together: a journal failure truncates the chain
+    /// record. **The body must match the header.**
+    ///
+    /// # Errors
+    ///
+    /// A header, coinbase, proof-of-work, or ledger failure. Nothing stays
+    /// half-written.
+    pub fn connect_prehashed(
+        &mut self,
+        body: &BlockBody,
+        pow_hash: [u8; 32],
+        now: u64,
+    ) -> Result<[u8; 32], ChainStoreError> {
+        self.ensure_open()?;
+        let (digest, work, id, trial) = self.prepare_prehashed(body, pow_hash, now)?;
+        let mark = self.files.len;
+        if let Err(err) = self.files.append_block(&body.encode(), digest, work) {
+            self.poisoned = true;
+            return Err(err);
+        }
+        if let Err(err) = self.ledger.commit_block(body.ledger_delta()) {
+            if self.files.truncate(mark).is_err() {
+                self.poisoned = true;
+            }
+            return Err(err.into());
+        }
+        self.chain = trial;
+        self.work = work;
+        Ok(id)
+    }
+
     /// Roll back `depth` blocks in both files, or change neither.
     ///
     /// The chain, the in-memory ledger, and the journal move through
@@ -359,6 +393,39 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
             .ok_or(ChainStoreError::Work)?;
         let mut trial = self.chain.clone();
         let id = trial.accept_with_root(&body.header().encode(), pow, now, root)?;
+        Ok((digest, work, id, trial))
+    }
+
+    fn prepare_prehashed(
+        &self,
+        body: &BlockBody,
+        pow_hash: [u8; 32],
+        now: u64,
+    ) -> Result<([u8; 32], U256, [u8; 32], Chain), ChainStoreError> {
+        body.check_for_connect().map_err(ChainStoreError::Body)?;
+        let expected = self
+            .chain
+            .tip_height()
+            .checked_add(1)
+            .ok_or(ChainError::TimestampOverflow)?;
+        if body.header().height != expected || self.ledger.state().next_height() != expected {
+            return Err(ChainStoreError::Mismatch("height"));
+        }
+        let coinbase = devnet_coinbase(body.header().height)?;
+        if body.coinbase().encode() != coinbase.encode() {
+            return Err(ChainError::CoinbaseMismatch.into());
+        }
+        let root = tx_root_v2(&body.tx_ids());
+        if body.header().tx_root != root {
+            return Err(ChainError::TxRootMismatch.into());
+        }
+        let digest = self.ledger.state().preview(&body.ledger_delta())?;
+        let work = self
+            .work
+            .checked_add(block_work(U256::from_be_bytes(body.header().target)))
+            .ok_or(ChainStoreError::Work)?;
+        let mut trial = self.chain.clone();
+        let id = trial.accept_prehashed(&body.header().encode(), pow_hash, now, root)?;
         Ok((digest, work, id, trial))
     }
 

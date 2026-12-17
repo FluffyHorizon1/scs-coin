@@ -1288,6 +1288,25 @@ impl SyncEngine {
             .collect()
     }
 
+    /// The connected tip is `tip`. Fork choice will not chase a side branch
+    /// past it.
+    pub fn note_connected_tip(&mut self, tip: [u8; 32]) {
+        if self.tree.contains(&tip) {
+            self.active = tip;
+            self.prune();
+            let missing = !self.missing_bodies(&tip).is_empty();
+            self.refresh(missing);
+        }
+    }
+
+    /// The header's own commitments failed a consensus check.
+    ///
+    /// Descendants are invalidated with it. A body that does not match
+    /// `tx_root` must not call this.
+    pub fn condemn(&mut self, id: [u8; 32]) {
+        self.tree.mark_invalid(id);
+    }
+
     /// Connect a heavier header chain, or refuse one that forks too deep.
     ///
     /// Bodies connect in height order. When a body on the new branch fails,

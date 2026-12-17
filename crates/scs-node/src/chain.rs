@@ -311,6 +311,32 @@ impl Chain {
     ) -> Result<[u8; 32], ChainError> {
         let (header, totals) = self.screen(bytes, now, expected_root)?;
         let pow_hash = hasher.hash_header(bytes).map_err(ChainError::Hash)?;
+        self.install(header, totals, bytes, pow_hash, now)
+    }
+
+    /// [`Self::accept_with_root`] when the caller already hashed the header.
+    ///
+    /// Cheap checks still run first. Does not call [`HeaderHasher`]. The hash
+    /// must meet the target. A mismatch leaves the chain as it was.
+    pub(crate) fn accept_prehashed(
+        &mut self,
+        bytes: &[u8],
+        pow_hash: [u8; 32],
+        now: u64,
+        expected_root: [u8; 32],
+    ) -> Result<[u8; 32], ChainError> {
+        let (header, totals) = self.screen(bytes, now, expected_root)?;
+        self.install(header, totals, bytes, pow_hash, now)
+    }
+
+    fn install(
+        &mut self,
+        header: BlockHeader,
+        totals: crate::supply::BlockSupply,
+        bytes: &[u8],
+        pow_hash: [u8; 32],
+        now: u64,
+    ) -> Result<[u8; 32], ChainError> {
         if !meets_target(&pow_hash, U256::from_be_bytes(header.target)) {
             return Err(ChainError::PowMiss);
         }
