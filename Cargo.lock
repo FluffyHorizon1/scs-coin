@@ -1119,6 +1119,7 @@ version = "0.0.0"
 dependencies = [
  "randomx-rs",
  "scs-emission",
+ "scs-ledger",
  "scs-node",
  "serde",
  "toml",

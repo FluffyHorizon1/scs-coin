@@ -23,10 +23,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use scs_emission::network::TESTNET_NETWORK_ID;
+use scs_ledger::{BlockDelta, TreeHasher};
 
 use crate::chain::Chain;
 use crate::header::{HEADER_LEN, NONCE_OFFSET};
 use crate::pow::HASH_ORDER;
+use crate::shielded::DevnetState;
 
 pub use crate::pow::HeaderHasher;
 
@@ -140,6 +142,188 @@ impl DevnetServer {
 impl Drop for DevnetServer {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+impl DevnetServer {
+    /// Bind `addr` and serve a chain that carries its shielded ledger.
+    ///
+    /// Each accepted header applies an empty ledger block at that height, so
+    /// the two stay at the same height. The devnet coinbase is still a
+    /// placeholder and is not inserted as a note. Rollback is not on this
+    /// socket; in-process callers use [`DevnetState::rollback`], which uses
+    /// one depth for both sides. **That depth is PROVISIONAL, pending
+    /// Finnian's decision on B-N6.**
+    ///
+    /// `state` must already have genesis applied on the ledger.
+    pub fn start_with_ledger<F, H, T>(
+        addr: SocketAddr,
+        state: DevnetState<T>,
+        build: F,
+    ) -> std::io::Result<Self>
+    where
+        F: FnOnce() -> Result<H, String> + Send + 'static,
+        H: HeaderHasher + 'static,
+        T: TreeHasher + Clone + Send + 'static,
+    {
+        if !addr.ip().is_loopback() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "listen address is not a loopback address",
+            ));
+        }
+        let listener = TcpListener::bind(addr)?;
+        listener.set_nonblocking(true)?;
+        let bound = listener.local_addr()?;
+        if !bound.ip().is_loopback() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "listen address is not a loopback address",
+            ));
+        }
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&shutdown);
+        let listen_port = bound.port();
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+        let thread = thread::Builder::new()
+            .name("scs-node".to_string())
+            .spawn(move || {
+                let mut hasher = match build() {
+                    Ok(hasher) => hasher,
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err));
+                        return;
+                    }
+                };
+                if ready_tx.send(Ok(())).is_err() {
+                    return;
+                }
+                let mut state = state;
+                while !flag.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            handle_shielded(stream, &mut state, &mut hasher, listen_port);
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(20));
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(err) => {
+                            eprintln!("error: accept: {err}");
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                addr: bound,
+                shutdown,
+                thread: Some(thread),
+            }),
+            Ok(Err(err)) => {
+                let _ = thread.join();
+                Err(std::io::Error::other(err))
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err(std::io::Error::other(
+                    "server thread stopped before it was ready",
+                ))
+            }
+        }
+    }
+}
+
+fn handle_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
+    mut stream: TcpStream,
+    state: &mut DevnetState<T>,
+    hasher: &mut H,
+    listen_port: u16,
+) {
+    let deadline = Instant::now() + REQUEST_BUDGET;
+    let _ = stream.set_write_timeout(Some(REQUEST_BUDGET));
+    let request = match read_request(&mut stream, deadline, listen_port) {
+        Ok(request) => request,
+        Err(err) => {
+            let _ = write_response(&mut stream, 400, "Bad Request", &err);
+            return;
+        }
+    };
+    let (status, reason, body) = respond_shielded(state, hasher, &request, deadline);
+    let _ = write_response(&mut stream, status, reason, &body);
+}
+
+fn respond_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
+    state: &mut DevnetState<T>,
+    hasher: &mut H,
+    request: &Request,
+    deadline: Instant,
+) -> (u16, &'static str, String) {
+    match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/template") => match template(state.chain()) {
+            Ok(body) => (200, "OK", body),
+            Err(err) => rejected(err),
+        },
+        ("POST", "/submit") => match submit_shielded(state, hasher, &request.body, deadline) {
+            Ok(body) => (200, "OK", body),
+            Err(err) => rejected(err),
+        },
+        ("GET", "/tip") => (
+            200,
+            "OK",
+            format!(
+                "height={}\nid={}\nhash_compare={HASH_ORDER}\nledger_next={}\n",
+                state.chain().tip_height(),
+                hex_encode(&state.chain().tip_id()),
+                state.ledger().next_height(),
+            ),
+        ),
+        (_, "/template" | "/submit" | "/tip") => (
+            405,
+            "Method Not Allowed",
+            "method not allowed\n".to_string(),
+        ),
+        _ => (404, "Not Found", "not found\n".to_string()),
+    }
+}
+
+fn submit_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
+    state: &mut DevnetState<T>,
+    hasher: &mut H,
+    body: &[u8],
+    deadline: Instant,
+) -> Result<String, String> {
+    let text = std::str::from_utf8(body).map_err(|_| "body is not utf-8".to_string())?;
+    let bytes = parse_submission(text)?;
+    let now = unix_now()?;
+    let height = state
+        .chain()
+        .tip_height()
+        .checked_add(1)
+        .ok_or_else(|| "height overflow".to_string())?;
+    let delta = BlockDelta {
+        height,
+        spends: Vec::new(),
+        commitments: Vec::new(),
+        coinbase: Vec::new(),
+    };
+    let mut hasher = DeadlineHasher {
+        inner: hasher,
+        deadline,
+    };
+    match state.accept_solved(&bytes, &mut hasher, now, delta) {
+        Ok(id) => {
+            let height = state.chain().tip_height();
+            eprintln!("accepted height {height}");
+            Ok(format!(
+                "accepted\nheight={height}\nid={}\nledger_next={}\n",
+                hex_encode(&id),
+                state.ledger().next_height(),
+            ))
+        }
+        Err(err) => Err(err.to_string()),
     }
 }
 

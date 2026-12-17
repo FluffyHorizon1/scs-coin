@@ -16,7 +16,7 @@ These are local values so one node can run. They are not consensus parameters an
 
 | | Topic | What the devnet does meanwhile |
 | --- | --- | --- |
-| B-N6 | Note-tree hash, tree depth, anchor age, and reorg depth | The devnet chain rolls back only when the caller passes `ChainParams::with_reorg_depth`. `devnet_only` sets no depth, and [`devnet/scs-devnet.toml`](../devnet/scs-devnet.toml) sets none. **PROVISIONAL, pending Finnian's decision on B-N6.** The note-tree hash, tree depth, and anchor age stay parameters of `scs-ledger` and still have no `Default`. |
+| B-N6 | Note-tree hash, tree depth, anchor age, and reorg depth | Header-chain rollback and shielded-ledger rollback share one depth (`rollback_together` / `DevnetState::rollback`). A failure restores both, so they cannot drift. `devnet_only` and [`devnet/scs-devnet.toml`](../devnet/scs-devnet.toml) still set no depth. The `scs-devnet` process uses tree depth 32, the prototype circuit's depth, and a SHA3 stand-in (`ProvisionalDevnetTree`), not the circuit hash. **PROVISIONAL, pending Finnian's decision on B-N6.** Anchor age still has no `Default`. |
 | | Naming | No default added. |
 | | Keystore policy | No default added. The wallet keystore is unchanged. |
 | | Treasury ceremony | No default added. Genesis still uses the existing testnet placeholder treasury record. |

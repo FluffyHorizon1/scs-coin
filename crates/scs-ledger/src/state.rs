@@ -254,6 +254,14 @@ impl<H: TreeHasher + Clone> LedgerState<H> {
         self.undo.len() as u64
     }
 
+    /// The reorg limit these parameters were opened with.
+    ///
+    /// **PROVISIONAL, pending Finnian's decision on B-N6.**
+    #[must_use]
+    pub fn max_reorg_depth(&self) -> u64 {
+        self.params.max_reorg_depth
+    }
+
     /// A running digest of every block applied, in order, from the chain
     /// start (which binds the parameters and the tree hash).
     #[must_use]

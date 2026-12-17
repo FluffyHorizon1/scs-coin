@@ -1,0 +1,275 @@
+//! Header chain and shielded ledger, rolled back together.
+//!
+//! One reorg depth covers both. **That depth is PROVISIONAL, pending
+//! Finnian's decision on B-N6.** [`ChainParams::devnet_only`] still names no
+//! depth. A rollback that either side cannot finish changes neither, so the
+//! header tip, the supply reading, and the ledger cannot drift apart.
+
+use core::fmt;
+
+use scs_ledger::{BlockDelta, LedgerError, LedgerParams, LedgerState, TreeHasher};
+
+/// SHA3 stand-in for the devnet process.
+///
+/// **PROVISIONAL, pending Finnian's decision on B-N6.** This is not the
+/// prototype circuit's Poseidon2 tree hash. Every 32-byte string is canonical,
+/// so the process can keep a ledger without choosing that hash. The devnet
+/// coinbase placeholder is still not inserted as a note.
+#[derive(Clone, Copy, Debug)]
+pub struct ProvisionalDevnetTree;
+
+impl TreeHasher for ProvisionalDevnetTree {
+    const ID: &'static [u8] = b"scs-coin/testnet/devnet-tree/sha3-stand-in/v1";
+
+    fn empty_leaf(&self) -> [u8; 32] {
+        [0u8; 32]
+    }
+
+    fn combine(&self, level: u8, left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+        let mut message = [0u8; 65];
+        message[0] = level;
+        message[1..33].copy_from_slice(left);
+        message[33..].copy_from_slice(right);
+        scs_crypto::domain_separated_sha3_256(Self::ID, &message)
+    }
+
+    fn canonicalize(&self, bytes: &[u8; 32]) -> Option<[u8; 32]> {
+        Some(*bytes)
+    }
+}
+
+use crate::chain::{Chain, ChainError, ChainParams};
+use crate::pow::HeaderHasher;
+
+/// A devnet header chain and the shielded ledger it must stay with.
+#[derive(Clone, Debug)]
+pub struct DevnetState<H> {
+    chain: Chain,
+    ledger: LedgerState<H>,
+    /// The only reorg limit. **PROVISIONAL, pending Finnian's decision on B-N6.**
+    reorg_depth: u64,
+}
+
+impl<H: TreeHasher + Clone> DevnetState<H> {
+    /// Open a chain at `genesis_timestamp` and an empty ledger.
+    ///
+    /// `reorg_depth` is written into both sides. Any depth already stored in
+    /// `ledger_params` is replaced, so the pair cannot be opened with two
+    /// limits. The ledger has not yet applied genesis: call
+    /// [`Self::apply_genesis`] before the next block.
+    ///
+    /// # Errors
+    ///
+    /// The chain or the ledger rejects the parameters.
+    pub fn open(
+        genesis_timestamp: u64,
+        hasher: H,
+        mut ledger_params: LedgerParams,
+        reorg_depth: u64,
+    ) -> Result<Self, DevnetStateError> {
+        ledger_params.max_reorg_depth = reorg_depth;
+        let chain =
+            Chain::open(ChainParams::devnet_only(genesis_timestamp).with_reorg_depth(reorg_depth))?;
+        let ledger = LedgerState::new(hasher, ledger_params)?;
+        Ok(Self {
+            chain,
+            ledger,
+            reorg_depth,
+        })
+    }
+
+    /// The shared reorg limit. **PROVISIONAL, pending Finnian's decision on B-N6.**
+    #[must_use]
+    pub fn reorg_depth(&self) -> u64 {
+        self.reorg_depth
+    }
+
+    /// The header chain.
+    #[must_use]
+    pub fn chain(&self) -> &Chain {
+        &self.chain
+    }
+
+    /// The shielded ledger.
+    #[must_use]
+    pub fn ledger(&self) -> &LedgerState<H> {
+        &self.ledger
+    }
+
+    /// Apply the height-0 ledger block. The header chain already holds genesis.
+    ///
+    /// # Errors
+    ///
+    /// The ledger refuses `delta`, or `delta` is not height 0 while the
+    /// ledger is still empty and the chain is still at genesis.
+    pub fn apply_genesis(&mut self, delta: BlockDelta) -> Result<(), DevnetStateError> {
+        if self.chain.tip_height() != 0 || self.ledger.next_height() != 0 || delta.height != 0 {
+            return Err(DevnetStateError::Ledger(LedgerError::HeightMismatch {
+                expected: 0,
+                got: delta.height,
+            }));
+        }
+        self.ledger.check(&delta)?;
+        self.ledger.apply(delta)?;
+        Ok(())
+    }
+
+    /// Append a solved header and apply `delta`, or leave both as they were.
+    ///
+    /// `delta.height` must be the block the header is extending to. The
+    /// ledger is checked before the chain moves. If the ledger then refuses
+    /// the block, the chain tip is restored.
+    ///
+    /// # Errors
+    ///
+    /// A header, supply, or ledger failure. Neither side keeps a partial block.
+    pub fn accept_solved<R: HeaderHasher>(
+        &mut self,
+        bytes: &[u8],
+        hasher: &mut R,
+        now: u64,
+        delta: BlockDelta,
+    ) -> Result<[u8; 32], DevnetStateError> {
+        let expected = self
+            .chain
+            .tip_height()
+            .checked_add(1)
+            .ok_or(DevnetStateError::Chain(ChainError::TimestampOverflow))?;
+        if delta.height != expected || self.ledger.next_height() != expected {
+            return Err(DevnetStateError::Ledger(LedgerError::HeightMismatch {
+                expected,
+                got: delta.height,
+            }));
+        }
+        self.ledger.check(&delta)?;
+        let saved = self.chain.clone();
+        self.chain.accept_solved(bytes, hasher, now)?;
+        match self.ledger.apply(delta) {
+            Ok(_) => Ok(self.chain.tip_id()),
+            Err(err) => {
+                self.chain = saved;
+                Err(DevnetStateError::Ledger(err))
+            }
+        }
+    }
+
+    /// Roll the chain and the ledger back by `depth` blocks, or change neither.
+    ///
+    /// **PROVISIONAL, pending Finnian's decision on B-N6.** The limit is the
+    /// one this state was opened with.
+    ///
+    /// # Errors
+    ///
+    /// [`DevnetStateError::TooDeep`] when `depth` is above that limit, and
+    /// the chain or ledger error when there is nothing that far back. A
+    /// failure restores both sides.
+    pub fn rollback(&mut self, depth: u64) -> Result<(), DevnetStateError> {
+        rollback_together(&mut self.chain, &mut self.ledger, depth)
+    }
+}
+
+/// Roll `chain` and `ledger` back together.
+///
+/// The depth limit is the chain's. It must equal the ledger's. **That limit
+/// is PROVISIONAL, pending Finnian's decision on B-N6.** When the two limits
+/// differ, or either side cannot move `depth` blocks, both are left as they
+/// were.
+///
+/// # Errors
+///
+/// [`DevnetStateError::SplitLimit`] when the two limits differ.
+/// [`DevnetStateError::TooDeep`] when `depth` is above the shared limit.
+pub fn rollback_together<H: TreeHasher + Clone>(
+    chain: &mut Chain,
+    ledger: &mut LedgerState<H>,
+    depth: u64,
+) -> Result<(), DevnetStateError> {
+    if chain.reorg_depth() != ledger.max_reorg_depth() {
+        return Err(DevnetStateError::SplitLimit {
+            chain: chain.reorg_depth(),
+            ledger: ledger.max_reorg_depth(),
+        });
+    }
+    if depth == 0 {
+        return Ok(());
+    }
+    let max = chain.reorg_depth();
+    if depth > max {
+        return Err(DevnetStateError::TooDeep { depth, max });
+    }
+    if depth > ledger.undo_depth() {
+        return Err(DevnetStateError::Ledger(LedgerError::NothingToUndo));
+    }
+    let saved_chain = chain.clone();
+    let saved_ledger = ledger.clone();
+    if let Err(err) = chain.rollback(depth) {
+        *chain = saved_chain;
+        return Err(DevnetStateError::Chain(err));
+    }
+    for _ in 0..depth {
+        if let Err(err) = ledger.undo_tip() {
+            *chain = saved_chain;
+            *ledger = saved_ledger;
+            return Err(DevnetStateError::Ledger(err));
+        }
+    }
+    Ok(())
+}
+
+/// Why a shielded devnet step did not finish.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DevnetStateError {
+    /// The header chain refused the block or the rollback.
+    Chain(ChainError),
+    /// The shielded ledger refused the block or the rollback.
+    Ledger(LedgerError),
+    /// `depth` is above the one shared limit.
+    ///
+    /// **PROVISIONAL, pending Finnian's decision on B-N6.**
+    TooDeep {
+        /// Blocks the caller asked to remove.
+        depth: u64,
+        /// The shared limit.
+        max: u64,
+    },
+    /// The chain and the ledger were given different reorg limits.
+    SplitLimit {
+        /// The chain's limit.
+        chain: u64,
+        /// The ledger's limit.
+        ledger: u64,
+    },
+}
+
+impl fmt::Display for DevnetStateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Chain(err) => write!(f, "{err}"),
+            Self::Ledger(err) => write!(f, "{err}"),
+            Self::TooDeep { depth, max } => {
+                write!(
+                    f,
+                    "rollback of {depth} blocks is past the shared reorg depth {max}"
+                )
+            }
+            Self::SplitLimit { chain, ledger } => write!(
+                f,
+                "chain reorg depth {chain} and ledger reorg depth {ledger} are not the same limit"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DevnetStateError {}
+
+impl From<ChainError> for DevnetStateError {
+    fn from(err: ChainError) -> Self {
+        Self::Chain(err)
+    }
+}
+
+impl From<LedgerError> for DevnetStateError {
+    fn from(err: LedgerError) -> Self {
+        Self::Ledger(err)
+    }
+}

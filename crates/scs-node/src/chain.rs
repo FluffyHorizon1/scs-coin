@@ -129,7 +129,7 @@ impl BlockTemplate {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct StoredBlock {
     header: BlockHeader,
     id: [u8; 32],
@@ -140,7 +140,7 @@ struct StoredBlock {
 }
 
 /// One node's view of the devnet chain, in memory.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Chain {
     params: ChainParams,
     context: ChainContext,
@@ -329,6 +329,10 @@ impl Chain {
     /// [`ChainParams::reorg_depth`]. [`ChainParams::devnet_only`] sets that
     /// to 0, so a chain that was not given a depth does not move. Genesis
     /// stays. A refused rollback leaves the chain as it was.
+    ///
+    /// A chain that has a shielded ledger must not call this on its own.
+    /// [`crate::shielded::rollback_together`] moves both under one depth, and
+    /// restores both if either side cannot finish.
     ///
     /// # Errors
     ///
