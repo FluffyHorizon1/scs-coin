@@ -24,7 +24,10 @@
 //!
 //! The node is responsible for checking each spend's proof against the
 //! nullifier and anchor it publishes. This crate checks the ledger side:
-//! no double spend, known anchors, room in the tree, consecutive heights.
+//! canonical encodings for the tree hash, no double spend, each spend's
+//! own anchor, room in the tree, consecutive heights, and the provisional
+//! coinbase-maturity delay. The node fills `BlockDelta::coinbase`; this
+//! crate cannot tell a coinbase note from an ordinary commitment.
 
 #![forbid(unsafe_code)]
 
@@ -39,7 +42,9 @@ mod types;
 use core::fmt;
 
 pub use anchors::AnchorRule;
-pub use state::{BlockDelta, LedgerParams, LedgerState};
+pub use state::{
+    BlockDelta, LedgerParams, LedgerState, Spend, PROVISIONAL_COINBASE_MATURITY_BLOCKS,
+};
 pub use store::{LedgerStore, OpenReport};
 pub use tree::{CommitmentTree, TreeHasher};
 pub use types::{NoteCommitment, Nullifier, Root};
@@ -83,6 +88,9 @@ pub enum LedgerError {
     },
     /// No block to roll back, or the tip is past the reorg depth.
     NothingToUndo,
+    /// A nullifier, commitment, or anchor is not the canonical encoding for
+    /// this tree hash. The text is `nullifier`, `commitment`, or `anchor`.
+    NonCanonical(&'static str),
 }
 
 impl fmt::Display for LedgerError {
@@ -108,6 +116,9 @@ impl fmt::Display for LedgerError {
                 capacity,
             } => write!(f, "tree holds {size} of {capacity}, block adds {adding}"),
             Self::NothingToUndo => f.write_str("no block can be rolled back"),
+            Self::NonCanonical(kind) => {
+                write!(f, "{kind} is not the canonical encoding for this tree hash")
+            }
         }
     }
 }

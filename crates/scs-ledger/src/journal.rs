@@ -5,7 +5,8 @@
 //! - **Crashes.** Each record is written and flushed (`fsync`) before the
 //!   caller is told it is stored. A crash part-way through an append leaves
 //!   an incomplete final record, which [`Journal::open`] detects, reports
-//!   and cuts off. Nothing that was acknowledged is lost.
+//!   and cuts off. A full-length record that fails its link is corruption
+//!   and is not cut off. Nothing that was acknowledged is lost.
 //! - **Silent corruption.** Every record carries a SHA3-256 link over the
 //!   previous link and its own bytes, and its header carries a short tag
 //!   over its length. A flipped bit anywhere before the final record is a
@@ -31,10 +32,13 @@
 //!
 //! ```text
 //! file   = header record*
-//! header = "SCSLDGR\0" | u16 version | u32 body_len | body | [32] header_link
+//! header = "SCSLDGR\0" | u16 version=2 | u32 body_len | body | [32] header_link
 //! record = u32 len | u8 kind | [8] head_tag | payload(len) | [32] link
 //!
-//! header_link = SHA3-ds("…/journal/header/v1", magic..body)
+//! header_link = SHA3-ds("…/journal/header/v2", magic..body)
+//! A version-1 file uses the v1 header domain. On open it is copied to
+//! `<name>.v1.bak`, and a version-2 file is fsynced beside it and renamed
+//! over the original. A failure before that rename leaves version 1 in place.
 //! head_tag    = SHA3-ds("…/journal/head/v1", prev_link | len | kind)[..8]
 //! link        = SHA3-ds("…/journal/record/v1", prev_link | len | kind | payload)
 //! ```
@@ -44,13 +48,21 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static INTERRUPT_MIGRATION_BEFORE_RENAME: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
 
 use crate::StoreError;
 
 const MAGIC: [u8; 8] = *b"SCSLDGR\0";
-const VERSION: u16 = 1;
-const HEADER_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/journal/header/v1";
+const VERSION: u16 = 2;
+const HEADER_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/journal/header/v2";
+const HEADER_DOMAIN_V1: &[u8] = b"scs-coin/testnet/ledger/journal/header/v1";
+const VERSION_V1: u16 = 1;
 const HEAD_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/journal/head/v1";
 const RECORD_DOMAIN: &[u8] = b"scs-coin/testnet/ledger/journal/record/v1";
 
@@ -61,6 +73,10 @@ const MAX_BODY: u32 = 64 * 1024;
 
 const RECORD_HEAD_LEN: usize = 4 + 1 + 8;
 const LINK_LEN: usize = 32;
+
+/// An opened journal: the handle, its records, how the file ended, and the
+/// version-1 header body when that file still has to be rewritten.
+type Opened = (Journal, Vec<Record>, Tail, Option<Vec<u8>>);
 
 /// One journal record.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +105,7 @@ pub enum Tail {
 #[derive(Debug)]
 pub struct Journal {
     file: File,
+    path: PathBuf,
     len: u64,
     head: [u8; 32],
     poisoned: bool,
@@ -104,7 +121,7 @@ impl Journal {
     /// [`StoreError::HeaderMismatch`] if `body` differs from the file's,
     /// [`StoreError::Corrupt`] for damage before the final record, and
     /// [`StoreError::Io`] for filesystem errors.
-    pub fn open(path: &Path, body: &[u8]) -> Result<(Self, Vec<Record>, Tail), StoreError> {
+    pub fn open(path: &Path, body: &[u8]) -> Result<Opened, StoreError> {
         let body_len = u32::try_from(body.len())
             .ok()
             .filter(|&l| l <= MAX_BODY)
@@ -134,12 +151,14 @@ impl Journal {
             return Ok((
                 Self {
                     file,
+                    path: path.to_path_buf(),
                     len,
                     head: header_link,
                     poisoned: false,
                 },
                 Vec::new(),
                 Tail::Clean,
+                None,
             ));
         }
 
@@ -148,7 +167,18 @@ impl Journal {
         file.read_to_end(&mut bytes)?;
 
         let hl = header.len() + LINK_LEN;
-        if bytes.len() < hl || bytes[..8] != MAGIC {
+        if bytes.len() < 8 + 2 + 4 || bytes[..8] != MAGIC {
+            return Err(StoreError::Corrupt {
+                offset: 0,
+                reason: "file header",
+            });
+        }
+        let mut version_bytes = [0u8; 2];
+        version_bytes.copy_from_slice(&bytes[8..10]);
+        if u16::from_le_bytes(version_bytes) == VERSION_V1 {
+            return open_v1(path, file, &bytes);
+        }
+        if bytes.len() < hl {
             return Err(StoreError::Corrupt {
                 offset: 0,
                 reason: "file header",
@@ -173,13 +203,53 @@ impl Journal {
         Ok((
             Self {
                 file,
+                path: path.to_path_buf(),
                 len: end as u64,
                 head,
                 poisoned: false,
             },
             records,
             tail,
+            None,
         ))
+    }
+
+    /// Replace this version-1 file with a version-2 journal of `records`.
+    ///
+    /// `body` is the version-2 header body. Each record is `(kind, payload)`.
+    ///
+    /// The version-2 image is written to a temporary file in the same
+    /// directory and fsynced. The version-1 bytes are copied to
+    /// `<name>.v1.bak` and fsynced. The temporary file is then renamed over
+    /// the original, and the directory is fsynced. A failure before that
+    /// rename leaves the version-1 file unchanged.
+    pub fn rewrite_v2(&mut self, body: &[u8], records: &[(u8, Vec<u8>)]) -> Result<(), StoreError> {
+        let (image, head) = encode_v2_image(body, records)?;
+        let tmp = side_path(&self.path, ".v2.tmp")?;
+        let bak_tmp = side_path(&self.path, ".v1.bak.tmp")?;
+        let bak = side_path(&self.path, ".v1.bak")?;
+        write_synced(&tmp, &image)?;
+
+        self.file.seek(SeekFrom::Start(0))?;
+        let mut v1 = Vec::new();
+        self.file.read_to_end(&mut v1)?;
+        write_synced(&bak_tmp, &v1)?;
+        std::fs::rename(&bak_tmp, &bak)?;
+        sync_parent(&self.path)?;
+
+        #[cfg(test)]
+        if INTERRUPT_MIGRATION_BEFORE_RENAME.with(std::cell::Cell::get) {
+            return Err(StoreError::Io(std::io::ErrorKind::Interrupted));
+        }
+
+        let new_file = open_locked(&tmp)?;
+        std::fs::rename(&tmp, &self.path)?;
+        sync_parent(&self.path)?;
+        self.file = new_file;
+        self.len = image.len() as u64;
+        self.head = head;
+        self.poisoned = false;
+        Ok(())
     }
 
     /// Append one record and flush it to disk. When this returns `Ok`, the
@@ -241,6 +311,127 @@ fn tail_len(tail: Tail, file_len: u64) -> u64 {
     }
 }
 
+fn open_v1(path: &Path, file: File, bytes: &[u8]) -> Result<Opened, StoreError> {
+    let body_len = u32::from_le_bytes(bytes[10..14].try_into().unwrap()) as usize;
+    let header_len = 8 + 2 + 4 + body_len;
+    let link_at = header_len + LINK_LEN;
+    if bytes.len() < link_at {
+        return Err(StoreError::Corrupt {
+            offset: 0,
+            reason: "file header",
+        });
+    }
+    let header = &bytes[..header_len];
+    let mut link = [0u8; LINK_LEN];
+    link.copy_from_slice(&bytes[header_len..link_at]);
+    let expect = scs_crypto::domain_separated_sha3_256(HEADER_DOMAIN_V1, header);
+    if link != expect {
+        return Err(StoreError::Corrupt {
+            offset: header_len as u64,
+            reason: "header link",
+        });
+    }
+    let (records, end, head, tail) = scan(bytes, link_at, link)?;
+    let file = match tail {
+        Tail::Torn { at, .. } => {
+            file.set_len(at)?;
+            file.sync_all()?;
+            file
+        }
+        Tail::Clean => file,
+    };
+    Ok((
+        Journal {
+            file,
+            path: path.to_path_buf(),
+            len: end as u64,
+            head,
+            poisoned: false,
+        },
+        records,
+        tail,
+        Some(bytes[14..header_len].to_vec()),
+    ))
+}
+
+/// A version-1 journal file, for the migration test.
+#[cfg(test)]
+pub(crate) fn encode_v1_file(body: &[u8], records: &[(u8, &[u8])]) -> Vec<u8> {
+    let body_len = u32::try_from(body.len()).expect("header body fits");
+    let mut header = Vec::new();
+    header.extend_from_slice(&MAGIC);
+    header.extend_from_slice(&VERSION_V1.to_le_bytes());
+    header.extend_from_slice(&body_len.to_le_bytes());
+    header.extend_from_slice(body);
+    let mut prev = scs_crypto::domain_separated_sha3_256(HEADER_DOMAIN_V1, &header);
+    let mut out = header;
+    out.extend_from_slice(&prev);
+    for (kind, payload) in records {
+        let len = u32::try_from(payload.len()).expect("record fits");
+        let (rec, next) = encode_record(&prev, *kind, len, payload);
+        out.extend_from_slice(&rec);
+        prev = next;
+    }
+    out
+}
+
+fn encode_v2_image(
+    body: &[u8],
+    records: &[(u8, Vec<u8>)],
+) -> Result<(Vec<u8>, [u8; 32]), StoreError> {
+    let body_len = u32::try_from(body.len())
+        .ok()
+        .filter(|&l| l <= MAX_BODY)
+        .ok_or(StoreError::HeaderMismatch)?;
+    let header = encode_header(body, body_len);
+    let mut prev = scs_crypto::domain_separated_sha3_256(HEADER_DOMAIN, &header);
+    let mut out = header;
+    out.extend_from_slice(&prev);
+    for (kind, payload) in records {
+        let len = u32::try_from(payload.len())
+            .ok()
+            .filter(|&l| l <= MAX_PAYLOAD)
+            .ok_or(StoreError::RecordTooLarge)?;
+        let (rec, next) = encode_record(&prev, *kind, len, payload);
+        out.extend_from_slice(&rec);
+        prev = next;
+    }
+    Ok((out, prev))
+}
+
+fn side_path(path: &Path, suffix: &str) -> Result<PathBuf, StoreError> {
+    let name = path
+        .file_name()
+        .ok_or(StoreError::Io(std::io::ErrorKind::InvalidInput))?;
+    let mut owned = name.to_os_string();
+    owned.push(suffix);
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    Ok(dir.join(owned))
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn open_locked(path: &Path) -> Result<File, StoreError> {
+    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(StoreError::Locked),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
 fn encode_header(body: &[u8], body_len: u32) -> Vec<u8> {
     let mut h = Vec::with_capacity(8 + 2 + 4 + body.len());
     h.extend_from_slice(&MAGIC);
@@ -283,8 +474,9 @@ fn encode_record(prev: &[u8; 32], kind: u8, len: u32, payload: &[u8]) -> (Vec<u8
 
 type Scan = (Vec<Record>, usize, [u8; 32], Tail);
 
-/// Walk the records from `start`. Anything wrong with the final record is a
-/// torn tail; anything wrong earlier is corruption.
+/// Walk the records from `start`. A short or zero-filled final record is a
+/// torn tail. A full-length record that fails its link is corruption, as is
+/// damage before the final record.
 fn scan(bytes: &[u8], start: usize, mut prev: [u8; 32]) -> Result<Scan, StoreError> {
     let mut records = Vec::new();
     let mut at = start;
@@ -325,7 +517,11 @@ fn scan(bytes: &[u8], start: usize, mut prev: [u8; 32]) -> Result<Scan, StoreErr
         let payload = &rest[RECORD_HEAD_LEN..RECORD_HEAD_LEN + len as usize];
         let l = link(&prev, len, kind, payload);
         if rest[end - LINK_LEN..end] != l {
-            if rest.len() == end {
+            // A short final record is a crash. A full-length record whose
+            // link fails is an acknowledged block with a flipped bit, unless
+            // the bytes after a valid header are all zero (a zero-filled tail).
+            let body = &rest[RECORD_HEAD_LEN..end];
+            if rest.len() == end && body.iter().all(|&b| b == 0) {
                 return Ok((records, at, prev, torn(at)));
             }
             return Err(StoreError::Corrupt {
