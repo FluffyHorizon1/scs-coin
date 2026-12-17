@@ -100,6 +100,18 @@ impl SupplyLedger {
     /// [`SupplyError::BurnedTotalTooLarge`]: no chain that [`Self::apply`]
     /// accepts reaches it.
     pub fn resume(tip_height: u64, burned: Atomic) -> Result<Self, SupplyError> {
+        Self::resume_with_fee_rule(tip_height, burned, CoinbaseFeeRule::SubsidyPlusFees)
+    }
+
+    /// [`Self::resume`] that keeps the coinbase/fee reading.
+    ///
+    /// A restart must pass the same rule the node was using. Otherwise it
+    /// silently accepts a different coinbase on the next block.
+    pub fn resume_with_fee_rule(
+        tip_height: u64,
+        burned: Atomic,
+        fee_rule: CoinbaseFeeRule,
+    ) -> Result<Self, SupplyError> {
         let schedule = schedule();
         let issued = schedule.cumulative_issued(tip_height)?;
         let burnable = match tip_height.checked_sub(1) {
@@ -113,7 +125,7 @@ impl SupplyLedger {
             tip_height: Some(tip_height),
             issued,
             burned,
-            fee_rule: CoinbaseFeeRule::SubsidyPlusFees,
+            fee_rule,
         })
     }
 
@@ -496,6 +508,13 @@ mod tests {
             PREMINE_ATOMIC + R0_ATOMIC,
             "fees are not issuance"
         );
+        let mut resumed =
+            SupplyLedger::resume_with_fee_rule(1, Atomic::ZERO, CoinbaseFeeRule::SubsidyOnly)
+                .expect("resume");
+        assert_eq!(resumed.fee_rule(), CoinbaseFeeRule::SubsidyOnly);
+        assert!(resumed.apply(block(2, fees, 0)).is_err());
+        let plain = SupplyLedger::resume(1, Atomic::ZERO).expect("default resume");
+        assert_eq!(plain.fee_rule(), CoinbaseFeeRule::SubsidyPlusFees);
     }
 
     #[test]
