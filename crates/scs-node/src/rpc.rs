@@ -23,11 +23,14 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use scs_crypto::pq::spend::decode_canonical;
 use scs_emission::network::TESTNET_NETWORK_ID;
+use scs_ledger::{BlockDelta, LedgerError, Nullifier, Root, Spend, TreeHasher};
 
 use crate::chain::Chain;
 use crate::header::{HEADER_LEN, NONCE_OFFSET};
 use crate::pow::HASH_ORDER;
+use crate::shielded::DevnetState;
 
 pub use crate::pow::HeaderHasher;
 
@@ -144,6 +147,192 @@ impl Drop for DevnetServer {
     }
 }
 
+impl DevnetServer {
+    /// Bind `addr` and serve a chain that carries its shielded ledger.
+    ///
+    /// Each accepted header applies an empty ledger block at that height, so
+    /// the two stay at the same height. The devnet coinbase is still a
+    /// placeholder and is not inserted as a note. Rollback is not on this
+    /// socket; in-process callers use [`DevnetState::rollback`], which uses
+    /// one depth for both sides. **That depth is PROVISIONAL, pending
+    /// Finnian's decision on B-N6.**
+    ///
+    /// `state` must already have genesis applied on the ledger.
+    pub fn start_with_ledger<F, H, T>(
+        addr: SocketAddr,
+        state: DevnetState<T>,
+        build: F,
+    ) -> std::io::Result<Self>
+    where
+        F: FnOnce() -> Result<H, String> + Send + 'static,
+        H: HeaderHasher + 'static,
+        T: TreeHasher + Clone + Send + 'static,
+    {
+        if !addr.ip().is_loopback() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "listen address is not a loopback address",
+            ));
+        }
+        let listener = TcpListener::bind(addr)?;
+        listener.set_nonblocking(true)?;
+        let bound = listener.local_addr()?;
+        if !bound.ip().is_loopback() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "listen address is not a loopback address",
+            ));
+        }
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&shutdown);
+        let listen_port = bound.port();
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+        let thread = thread::Builder::new()
+            .name("scs-node".to_string())
+            .spawn(move || {
+                let mut hasher = match build() {
+                    Ok(hasher) => hasher,
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err));
+                        return;
+                    }
+                };
+                if ready_tx.send(Ok(())).is_err() {
+                    return;
+                }
+                let mut state = state;
+                while !flag.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            handle_shielded(stream, &mut state, &mut hasher, listen_port);
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(20));
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(err) => {
+                            eprintln!("error: accept: {err}");
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                addr: bound,
+                shutdown,
+                thread: Some(thread),
+            }),
+            Ok(Err(err)) => {
+                let _ = thread.join();
+                Err(std::io::Error::other(err))
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err(std::io::Error::other(
+                    "server thread stopped before it was ready",
+                ))
+            }
+        }
+    }
+}
+
+fn handle_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
+    mut stream: TcpStream,
+    state: &mut DevnetState<T>,
+    hasher: &mut H,
+    listen_port: u16,
+) {
+    let deadline = Instant::now() + REQUEST_BUDGET;
+    let _ = stream.set_write_timeout(Some(REQUEST_BUDGET));
+    let request = match read_request(&mut stream, deadline, listen_port) {
+        Ok(request) => request,
+        Err(err) => {
+            let _ = write_response(&mut stream, 400, "Bad Request", &err);
+            return;
+        }
+    };
+    let (status, reason, body) = respond_shielded(state, hasher, &request, deadline);
+    let _ = write_response(&mut stream, status, reason, &body);
+}
+
+fn respond_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
+    state: &mut DevnetState<T>,
+    hasher: &mut H,
+    request: &Request,
+    deadline: Instant,
+) -> (u16, &'static str, String) {
+    match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/template") => match template(state.chain()) {
+            Ok(body) => (200, "OK", body),
+            Err(err) => rejected(err),
+        },
+        ("POST", "/submit") => match submit_shielded(state, hasher, &request.body, deadline) {
+            Ok(body) => (200, "OK", body),
+            Err(err) => rejected(err),
+        },
+        ("POST", "/spend") => match spend_shielded(state, &request.body) {
+            Ok(body) => (200, "OK", body),
+            Err(err) => rejected(err),
+        },
+        ("GET", "/tip") => (
+            200,
+            "OK",
+            format!(
+                "height={}\nid={}\nhash_compare={HASH_ORDER}\nledger_next={}\n",
+                state.chain().tip_height(),
+                hex_encode(&state.chain().tip_id()),
+                state.ledger().next_height(),
+            ),
+        ),
+        (_, "/template" | "/submit" | "/tip" | "/spend") => (
+            405,
+            "Method Not Allowed",
+            "method not allowed\n".to_string(),
+        ),
+        _ => (404, "Not Found", "not found\n".to_string()),
+    }
+}
+
+fn submit_shielded<H: HeaderHasher, T: TreeHasher + Clone>(
+    state: &mut DevnetState<T>,
+    hasher: &mut H,
+    body: &[u8],
+    deadline: Instant,
+) -> Result<String, String> {
+    let text = std::str::from_utf8(body).map_err(|_| "body is not utf-8".to_string())?;
+    let bytes = parse_submission(text)?;
+    let now = unix_now()?;
+    let height = state
+        .chain()
+        .tip_height()
+        .checked_add(1)
+        .ok_or_else(|| "height overflow".to_string())?;
+    let delta = BlockDelta {
+        height,
+        spends: Vec::new(),
+        commitments: Vec::new(),
+        coinbase: Vec::new(),
+    };
+    let mut hasher = DeadlineHasher {
+        inner: hasher,
+        deadline,
+    };
+    match state.accept_solved(&bytes, &mut hasher, now, delta) {
+        Ok(id) => {
+            let height = state.chain().tip_height();
+            eprintln!("accepted height {height}");
+            Ok(format!(
+                "accepted\nheight={height}\nid={}\nledger_next={}\n",
+                hex_encode(&id),
+                state.ledger().next_height(),
+            ))
+        }
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 fn handle<H: HeaderHasher>(
     mut stream: TcpStream,
     chain: &mut Chain,
@@ -182,6 +371,10 @@ fn respond<H: HeaderHasher>(
             Ok(body) => (200, "OK", body),
             Err(err) => rejected(err),
         },
+        ("POST", "/spend") => match spend_without_ledger(&request.body) {
+            Ok(body) => (200, "OK", body),
+            Err(err) => rejected(err),
+        },
         ("GET", "/tip") => (
             200,
             "OK",
@@ -191,12 +384,78 @@ fn respond<H: HeaderHasher>(
                 hex_encode(&chain.tip_id()),
             ),
         ),
-        (_, "/template" | "/submit" | "/tip") => (
+        (_, "/template" | "/submit" | "/tip" | "/spend") => (
             405,
             "Method Not Allowed",
             "method not allowed\n".to_string(),
         ),
         _ => (404, "Not Found", "not found\n".to_string()),
+    }
+}
+
+/// `POST /spend` body: `nullifier = "<64 hex>"` and `anchor = "<64 hex>"`.
+///
+/// A non-canonical nullifier is refused before any ledger lookup. The chain
+/// tip does not move. This listener has no shielded ledger, so a canonical
+/// spend is also refused rather than applied.
+fn spend_without_ledger(body: &[u8]) -> Result<String, String> {
+    let (_nullifier, _anchor) = spend_fields(body)?;
+    Err("this listener has no shielded ledger".to_string())
+}
+
+/// Validate a spend against the wired ledger. Nothing is applied: a devnet
+/// block still carries only the coinbase, so accepting the spend here would
+/// move the ledger without the chain.
+fn spend_shielded<T: TreeHasher + Clone>(
+    state: &DevnetState<T>,
+    body: &[u8],
+) -> Result<String, String> {
+    let (nullifier, anchor) = spend_fields(body)?;
+    let delta = BlockDelta {
+        height: state.ledger().next_height(),
+        spends: vec![Spend {
+            nullifier: Nullifier::from_bytes(nullifier),
+            anchor: Root::from_bytes(anchor),
+        }],
+        commitments: Vec::new(),
+        coinbase: Vec::new(),
+    };
+    // `check` does not apply. A refused or accepted validation leaves the
+    // chain tip and the ledger digest where they were.
+    state.ledger().check(&delta).map_err(spend_ledger_error)?;
+    // Maturity is the ledger rule: a coinbase note is not in the tree, and
+    // so has no anchor, until `h + maturity - 1`. `check` refuses that spend.
+    Ok("validated\nnot-appended\n".to_string())
+}
+
+fn spend_fields(body: &[u8]) -> Result<([u8; 32], [u8; 32]), String> {
+    let text = std::str::from_utf8(body).map_err(|_| "body is not utf-8".to_string())?;
+    let nullifier = quoted_field(text, "nullifier")?;
+    let anchor = quoted_field(text, "anchor")?;
+    if decode_canonical(&nullifier).is_none() {
+        return Err("nullifier is non-canonical".to_string());
+    }
+    Ok((nullifier, anchor))
+}
+
+fn quoted_field(body: &str, key: &str) -> Result<[u8; 32], String> {
+    let marker = format!("{key} = \"");
+    let Some((_, rest)) = body.split_once(&marker) else {
+        return Err(format!("missing {key}"));
+    };
+    let Some(hex) = rest.split('"').next() else {
+        return Err(format!("missing {key}"));
+    };
+    let bytes = hex_decode(hex)?;
+    bytes
+        .try_into()
+        .map_err(|_| format!("{key} is not 32 bytes"))
+}
+
+fn spend_ledger_error(err: LedgerError) -> String {
+    match err {
+        LedgerError::NonCanonical(kind) => format!("{kind} is non-canonical"),
+        other => other.to_string(),
     }
 }
 
@@ -570,6 +829,119 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs()
+    }
+
+    #[test]
+    fn a_noncanonical_nullifier_spend_is_refused_and_the_tip_stays() {
+        let chain = Chain::open(ChainParams::devnet_only(now().saturating_sub(120))).unwrap();
+        let server = DevnetServer::start("127.0.0.1:0".parse().unwrap(), chain, || {
+            Ok(FixedHasher([0u8; 32]))
+        })
+        .unwrap();
+        let mut alias = [0u8; 32];
+        alias[..4].copy_from_slice(&1u32.to_le_bytes());
+        let alias = scs_crypto::pq::spend::noncanonical_alias(&alias).unwrap();
+        let body = format!(
+            "nullifier = \"{}\"\nanchor = \"{}\"\n",
+            hex_encode(&alias),
+            hex_encode(&[0u8; 32])
+        );
+        let request = format!(
+            "POST /spend HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let response = exchange(server.addr(), &request);
+        assert!(
+            response.starts_with("HTTP/1.1 400") && response.contains("non-canonical"),
+            "{response}"
+        );
+        let tip = exchange(
+            server.addr(),
+            "GET /tip HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(body_of(&tip).contains("height=0"), "{tip}");
+    }
+
+    #[test]
+    fn a_wired_spend_checks_canonical_anchor_and_maturity_without_moving() {
+        use crate::{DevnetState, ProvisionalDevnetTree};
+        use scs_ledger::{AnchorRule, BlockDelta, LedgerParams, NoteCommitment};
+
+        let mut state = DevnetState::open(
+            now().saturating_sub(120),
+            ProvisionalDevnetTree,
+            LedgerParams {
+                tree_depth: 8,
+                anchors: AnchorRule { max_age: None },
+                max_reorg_depth: 4,
+                coinbase_maturity: 2,
+            },
+            4,
+        )
+        .unwrap();
+        state
+            .apply_genesis(BlockDelta {
+                height: 0,
+                spends: Vec::new(),
+                commitments: Vec::new(),
+                coinbase: vec![NoteCommitment::from_bytes([7u8; 32])],
+            })
+            .unwrap();
+        let live = *state.ledger().root().as_bytes();
+        let mut probe = state.ledger().clone();
+        probe
+            .apply(BlockDelta {
+                height: 1,
+                spends: Vec::new(),
+                commitments: Vec::new(),
+                coinbase: Vec::new(),
+            })
+            .unwrap();
+        let immature = *probe.root().as_bytes();
+        assert_ne!(live, immature);
+        let server = DevnetServer::start_with_ledger("127.0.0.1:0".parse().unwrap(), state, || {
+            Ok(FixedHasher([0u8; 32]))
+        })
+        .unwrap();
+        let nullifier = {
+            let mut bytes = [0u8; 32];
+            bytes[..4].copy_from_slice(&1u32.to_le_bytes());
+            bytes
+        };
+
+        let unknown = post_spend(server.addr(), &nullifier, &[0u8; 32]);
+        assert!(unknown.starts_with("HTTP/1.1 400"), "{unknown}");
+        assert!(!unknown.contains("non-canonical"), "{unknown}");
+
+        // The root that contains the coinbase does not exist until
+        // `h + maturity - 1`. Naming it is refused, and nothing is applied.
+        let early = post_spend(server.addr(), &nullifier, &immature);
+        assert!(early.starts_with("HTTP/1.1 400"), "{early}");
+        assert!(!early.contains("non-canonical"), "{early}");
+
+        let ok = post_spend(server.addr(), &nullifier, &live);
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+        assert!(body_of(&ok).contains("not-appended"), "{ok}");
+
+        let tip = exchange(
+            server.addr(),
+            "GET /tip HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(body_of(&tip).contains("height=0"), "{tip}");
+        assert!(body_of(&tip).contains("ledger_next=1"), "{tip}");
+    }
+
+    fn post_spend(addr: SocketAddr, nullifier: &[u8; 32], anchor: &[u8; 32]) -> String {
+        let body = format!(
+            "nullifier = \"{}\"\nanchor = \"{}\"\n",
+            hex_encode(nullifier),
+            hex_encode(anchor)
+        );
+        let request = format!(
+            "POST /spend HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        exchange(addr, &request)
     }
 
     #[test]

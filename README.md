@@ -10,11 +10,12 @@ The code is a Cargo workspace on the stable toolchain pinned in `rust-toolchain.
 | --- | --- |
 | `crates/scs-crypto` | Wrappers over dalek, RustCrypto, Cryspen `libcrux`, `subtle`, `zeroize`, and the OS CSPRNG. No cryptographic primitives are implemented here. `scs_crypto::pq` wraps the post-quantum algorithms ADR 0010 names (ML-KEM-768, ML-DSA-65, SLH-DSA-SHA2-128s), checked against NIST ACVP vectors. |
 | `crates/scs-emission` | Integer emission schedule and the testnet genesis record. No floating point. |
-| `crates/scs-ledger` | Shielded-pool ledger state for ADR 0010: nullifier set, append-only note-commitment tree (hash is a parameter, since the in-circuit hash is open), anchors, exact rollback, and a hash-chained crash-safe journal. |
+| `crates/scs-ledger` | Shielded-pool ledger state for ADR 0010: nullifier set, append-only note-commitment tree (hash is a parameter, since the in-circuit hash is open), one anchor per spend, canonical digest encodings, coinbase notes entering the tree after a provisional 60-block delay, exact rollback, and a hash-chained crash-safe journal. |
 | `crates/scs-miner` | `scs-miner`, the testnet mining setup program: hardware check, configuration, RandomX self-test, benchmark, and a job miner. See [docs/mining.md](docs/mining.md). |
-| `crates/scs-node` | Consensus rules that need no private-transaction cryptography: ASERT difficulty, timestamp rules, the running supply check, and the version-1 coinbase transaction (bytes and ids). Also a single-node devnet: a devnet-only header, an in-memory chain, and a loopback job-file RPC. No shielded transfers, no persistence, and no standard or burn transactions. |
-| `crates/scs-wallet` | Wallet key handling: one 32-byte seed, ML-KEM-768 receive and ML-DSA-65 approval keys derived from it, a passphrase-encrypted keystore (Argon2id at 256 MiB, XChaCha20-Poly1305), owner-only atomic files, and verified backups. No addresses, scanning or transactions yet. |
+| `crates/scs-node` | Consensus rules that need no private-transaction cryptography: ASERT difficulty, timestamp rules, the running supply check, and the version-1 coinbase transaction (bytes and ids). Also a single-node devnet: a devnet-only header, an in-memory chain, a loopback job-file RPC, and rollback up to a caller-supplied depth (**PROVISIONAL, pending B-N6**). No persistence, and no standard or burn transactions. This crate does not link RandomX. |
+| `crates/scs-wallet` | Wallet key handling: one 32-byte seed, ML-KEM-768 receive and ML-DSA-65 approval keys derived from it, a passphrase-encrypted keystore (Argon2id at 256 MiB, XChaCha20-Poly1305), owner-only atomic files, verified backups, provisional note scanning, and a provisional spend-seed expansion. No addresses or transaction builder yet. |
 | `scripts/setup-miner.sh` | One-step miner setup for Linux and macOS: checks build tools, builds `scs-miner`, writes its configuration, runs the self-test and a benchmark. |
+| `scripts/devnet.sh` | Loopback smoke test: start `scs-devnet`, fetch a template, submit it, and check the tip. |
 | `deny.toml` | Licence allow-list, RustSec advisories, bans, and source policy. The advisory ignore list is empty. |
 | `.gitleaks.toml` | Secret scan. Default rules, plus an allowlist for the testnet placeholder treasury fixture and one for dependency names in `Cargo.lock` that the generic-key rule misreads. |
 | `THIRD_PARTY_LICENSES.md` | Dependency licences and the monero-oxide evaluation. |
@@ -57,7 +58,8 @@ cargo test --workspace
 The hash-compare rule has no default (open decision B-N5). [`devnet/scs-devnet.toml`](devnet/scs-devnet.toml) sets one devnet-only value and says so. Every such value is listed in [docs/follow-ups.md](docs/follow-ups.md).
 
 ```bash
-cargo run -p scs-node -- --config devnet/scs-devnet.toml
+scripts/devnet.sh
+cargo run -p scs-miner --bin scs-devnet -- --config devnet/scs-devnet.toml
 ```
 
 In another shell, with the miner already built:

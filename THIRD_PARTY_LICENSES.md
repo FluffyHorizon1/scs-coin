@@ -27,6 +27,10 @@ Versions below are the ones resolved in `Cargo.lock`. Each crate's own
 | `libcrux-ml-kem` | 0.0.13 | Apache-2.0 | ML-KEM-768 (FIPS 203) for ADR 0010 note encryption. Cryspen states that the portable and AVX2 code is formally verified with hax and F* (panic freedom, functional correctness, secret independence). SCS has not reviewed that proof. Checked against NIST ACVP vectors. No SCS-commissioned audit. |
 | `libcrux-ml-dsa` | 0.0.13 | Apache-2.0 | ML-DSA-65 (FIPS 204) for ADR 0010 node identity, release signing, and cold-device approval. Cryspen states that field arithmetic, NTT, and serialisation are formally verified; the rest is tested. The crate does not zeroize its signing key, so `scs-crypto` clears it on drop. Checked against NIST ACVP vectors. No SCS-commissioned audit. |
 | `slh-dsa` | 0.2.0 | MIT OR Apache-2.0 | RustCrypto SLH-DSA-SHA2-128s (FIPS 205) for ADR 0010 treasury and recovery keys. The crate's README says it has never been independently audited. Checked against NIST ACVP vectors. No SCS-commissioned audit. |
+| `p3-koala-bear` | 0.8.0 | MIT OR Apache-2.0 | Plonky3's published width-16 KoalaBear Poseidon2, used for the provisional `nk` and note commitment. No SCS-commissioned audit. |
+| `p3-field` | 0.8.0 | MIT OR Apache-2.0 | Plonky3 field traits used by that permutation. No SCS-commissioned audit. |
+| `p3-symmetric` | 0.8.0 | MIT OR Apache-2.0 | Plonky3 permutation trait used to call that Poseidon2. No SCS-commissioned audit. |
+| `chacha20poly1305` | 0.11.0 | Apache-2.0 OR MIT | RustCrypto XChaCha20-Poly1305 for the provisional note AEAD. Same crate and review note as the wallet keystore below. No SCS-commissioned audit. |
 
 `fiat-crypto` 0.3.0 (MIT OR Apache-2.0 OR BSD-1-Clause) is a transitive dependency of `curve25519-dalek` 5. The expression is satisfied by MIT or Apache-2.0. It is the formally verified field-arithmetic backend option; this repository does not modify it.
 

@@ -9,12 +9,16 @@ rust-version.workspace = true
 
 [dependencies]
 blake2 = { version = "0.11", default-features = false }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["zeroize"] }
 curve25519-dalek = { version = "5.1", default-features = false, features = ["alloc", "digest", "precomputed-tables", "zeroize"] }
 digest = { version = "0.11", default-features = false }
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast", "rand_core", "zeroize"] }
 getrandom = { version = "0.4", default-features = false, features = ["sys_rng"] }
 libcrux-ml-dsa = { version = "0.0.13", default-features = false, features = ["mldsa65"] }
 libcrux-ml-kem = { version = "0.0.13", default-features = false, features = ["mlkem768"] }
+p3-field = "=0.8.0"
+p3-koala-bear = "=0.8.0"
+p3-symmetric = "=0.8.0"
 rand_core = "0.10"
 sha2 = { version = "0.11", default-features = false }
 sha3 = { version = "0.11", default-features = false }

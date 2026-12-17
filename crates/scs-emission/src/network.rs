@@ -36,7 +36,13 @@ pub const TESTNET_ADDRESS_STANDARD: u16 = 0x5311;
 pub const TESTNET_ADDRESS_SUBADDRESS: u16 = 0x5312;
 pub const TESTNET_ADDRESS_INTEGRATED: u16 = 0x5313;
 
-/// Blocks before a coinbase output can be spent. Same window Monero uses; fixed here for the testnet spec.
+/// Blocks before a coinbase output can be spent. It enters the tree one block earlier.
+///
+/// **PROVISIONAL, pending Finnian's decision.** 60 is Monero's window and
+/// the figure in `docs/specs/consensus-parameters.md`.
+/// `docs/specs/tx-format.md` still treats the window as unaccepted. The
+/// ledger's `LedgerParams::coinbase_maturity` defaults to this constant.
+/// See `docs/specs/consensus-parameters.md`.
 pub const COINBASE_MATURITY_BLOCKS: u64 = 60;
 
 /// ASERT half-life in seconds. This is the aserti3-2d value (two days of wall time).
@@ -62,6 +68,7 @@ pub const TESTNET_TRIVIAL_TARGET_HEX: &str =
 
 pub use crate::params::BLOCK_TIME_SECONDS;
 
+const _: () = assert!(COINBASE_MATURITY_BLOCKS == 60);
 const _: () = assert!(ASERT_HALF_LIFE_SECONDS == 2 * 24 * 60 * 60);
 const _: () = assert!(FUTURE_TIME_LIMIT_SECONDS == 2 * 60 * 60);
 const _: () = assert!(TESTNET_ADDRESS_STANDARD != TESTNET_ADDRESS_SUBADDRESS);

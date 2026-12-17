@@ -16,7 +16,11 @@
 //! consensus (`docs/follow-ups.md`):
 //!
 //! - [`header`]: a version-1 header and the hashing blob a miner grinds.
-//! - [`chain`]: an in-memory chain of those headers.
+//! - [`chain`]: an in-memory chain of those headers. Rollback goes only as
+//!   far as a caller-supplied depth. **That depth is PROVISIONAL, pending
+//!   Finnian's decision on B-N6.**
+//! - [`shielded`]: that chain and the shielded ledger, rolled back under
+//!   the same depth. A failure restores both.
 //! - [`config`]: devnet configuration. The proof-of-work compare is
 //!   [`pow::meets_target`] (`le-at-most`). **PROVISIONAL, pending Finnian's
 //!   decision on B-N5.** There is no big-endian alternative.
@@ -41,6 +45,7 @@ pub mod context;
 pub mod header;
 pub mod pow;
 pub mod rpc;
+pub mod shielded;
 pub mod supply;
 pub mod timestamp;
 pub mod tx;
@@ -50,11 +55,12 @@ pub use chain::{BlockTemplate, Chain, ChainError, ChainParams};
 pub use config::{ConfigError, DevnetConfig};
 pub use header::{BlockHeader, HeaderError, DEVNET_HEADER_VERSION, HEADER_LEN, NONCE_OFFSET};
 pub use rpc::{DevnetServer, HeaderHasher};
+pub use shielded::{rollback_together, DevnetState, DevnetStateError, ProvisionalDevnetTree};
 
 pub use asert::{Anchor, Asert, AsertError, AsertParams};
 pub use context::{BlockTime, ChainContext, ContextError};
 pub use pow::{meets_target, HASH_ORDER};
-pub use supply::{BlockSupply, SupplyError, SupplyLedger};
+pub use supply::{BlockSupply, CoinbaseFeeRule, SupplyError, SupplyLedger};
 pub use timestamp::TimestampError;
 pub use tx::{CoinbaseOutput, CoinbaseTx, Extra, TxError, TxType};
 pub use uint256::U256;

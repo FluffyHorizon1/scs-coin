@@ -12,18 +12,25 @@
 | Chain digest | `SHA3-ds(chain, previous ‖ SHA3-ds(block-delta, encoding))`, starting from a digest of the parameters and the tree-hash id. |
 | Undo records | The last `max_reorg_depth` blocks' nullifiers, tree frontier and prior digests. |
 
-The **state digest** hashes the next height, tree size, root, nullifier count and chain digest. Two nodes that applied the same blocks under the same parameters have the same state digest.
+The **state digest** hashes the next height, tree size, root, nullifier count, chain digest, and the coinbase queue. Two nodes that applied the same blocks under the same parameters have the same state digest.
 
 ## 2. Block rules
 
-A block's ledger effect is a `BlockDelta`: height, nullifiers, new commitments (coinbase and genesis included), and the anchor of each spend. `LedgerState::apply` checks all of it before changing anything:
+A block's ledger effect is a `BlockDelta`: height, spends, ordinary commitments, and coinbase commitments. A spend is a pair, nullifier and anchor. `LedgerState::apply` checks all of it before changing anything:
 
 1. The height is the next height.
-2. Every anchor is a root the tree had after an earlier block, and within the anchor rule. A block cannot anchor to its own new root.
-3. No nullifier appears twice in the block, and none is already spent.
-4. The tree has room for every commitment.
+2. Every nullifier, commitment, coinbase note and anchor is the canonical encoding for the tree hash. Lookup of a nullifier uses that encoding, so a second encoding of a spent nullifier is not a new spend. The block that carries the second encoding is rejected.
+3. Every spend names an anchor, and that anchor is a root the tree had after an earlier block, within the anchor rule. A block cannot anchor to its own new root. An anchor cannot appear without the spend that names it.
+4. No nullifier appears twice in the block, and none is already spent.
+5. The tree has room for the ordinary commitments and for any coinbase notes that mature in this block. Notes that mature in this block count even when the block itself creates none, so an otherwise empty block at the maturity height can be `TreeFull`. At the prototype depth of 32 that only happens after the tree is already full. Room is not reserved when the coinbase is first queued.
 
-A rejected block leaves the state unchanged. `undo_tip` rolls back the tip exactly, which frees its nullifiers and removes its root from the anchors.
+Coinbase and genesis notes are not spendable in the block that creates them. The node puts them in `BlockDelta.coinbase`. This crate cannot tell them from an ordinary commitment: a coinbase left in `commitments` is appended immediately and skips the delay.
+
+They are queued and appended when block `height + coinbase_maturity - 1` is applied, before that block's ordinary commitments. Anchors are earlier roots, so that block cannot spend them. The next block, `height + coinbase_maturity`, is the first that can. With the default of 60, a note mined at `h` is not spendable at `h+59` and is first spendable at `h+60`. Rollback restores the queue.
+
+`coinbase_maturity` defaults to **60** (`PROVISIONAL_COINBASE_MATURITY_BLOCKS`). **That 60 is PROVISIONAL, pending Finnian's decision.** See [consensus parameters](consensus-parameters.md).
+
+A rejected block leaves the state unchanged. Inside this crate, `undo_tip` rolls the tip back exactly, which frees its nullifiers and removes its root from the anchors. Outside the crate a header chain and this ledger move together through `rollback_together`. A journal-backed caller uses `rollback_together_with_store`, which moves the chain, the in-memory ledger, and the journal together, or none of them.
 
 The node must still verify each spend's proof against the nullifier and anchor it publishes. That is not built.
 
@@ -33,23 +40,27 @@ Every change is checked in memory, written to the journal and flushed, then appl
 
 ```text
 file   = header record*
-header = "SCSLDGR\0" | u16 version=1 | u32 body_len | body | [32] header_link
+header = "SCSLDGR\0" | u16 version=2 | u32 body_len | body | [32] header_link
 body   = network magic | u16 id_len | tree-hash id | u8 depth
          | u8 has_max_age | u64 max_age | u64 max_reorg_depth
+         | u64 coinbase_maturity
 record = u32 len | u8 kind | [8] head_tag | payload | [32] link
 
-header_link = SHA3-ds(".../journal/header/v1", header bytes)
+header_link = SHA3-ds(".../journal/header/v2", header bytes)
 head_tag    = SHA3-ds(".../journal/head/v1",   prev_link | len | kind)[..8]
 link        = SHA3-ds(".../journal/record/v1", prev_link | len | kind | payload)
 ```
 
-Kind `1` is a block (delta encoding, then the 32-byte state digest after it). Kind `2` is an undo (height, then the state digest after it). On open the journal is replayed through the same rules, and each stored digest must equal the recomputed one.
+Kind `1` is a block (delta encoding, then the 32-byte state digest after it). Kind `2` is one undo (a little-endian height, then the 32-byte state digest after it). Kind `3` is a multi-block reorg, flushed once: a little-endian `u32` step count of at least 2, then that many steps of a little-endian `u64` height and a 32-byte digest. Reopen replays every step, or, when the record is torn, none of them. On open the journal is replayed through the same rules, and each stored digest must equal the recomputed one. The journal version stays 2. A binary from before kind `3` refuses a file that contains one with `BadRecord("kind")`.
 
 | Situation | Result |
 | --- | --- |
-| File ends mid-record, or the final record fails its link, or the tail is all zeros | Torn write from a crash. Cut off, flushed, and reported in `OpenReport::tail`. |
+| File ends mid-record, or the tail is all zeros | Torn write from a crash. Cut off, flushed, and reported in `OpenReport::tail`. |
+| A full-length record fails its link, and the bytes after its header are not all zero | `Corrupt { offset }`. The file is not truncated. A bit flip in the last acknowledged block is not dropped. |
 | A record before the final one fails its tag or link | `Corrupt { offset }`. The file is not truncated. |
-| Header from another network, tree hash or parameter set | `HeaderMismatch`. |
+| A partly written final record header contains bytes other than zero | `Corrupt { offset }`. The file is not truncated. Repair is manual: truncate the file to that offset only after checking it against a journal head kept outside the data directory. |
+| Header from another network, tree hash or parameter set, including a different `coinbase_maturity` | `HeaderMismatch`. |
+| Version-1 file (header domain `.../journal/header/v1`, no maturity field) | The hash chain is checked and the records are replayed under the current rules, including the maturity delay. A version-1 record has no coinbase field, so that replay has an empty coinbase queue and does not compare the stored version-1 state digest. The version-2 image is fsynced to a temporary file, the version-1 bytes are fsynced to `<name>.v1.bak`, and only then is the temporary file renamed over the original and the directory fsynced. A failure before that rename leaves the version-1 file unchanged. A record whose nullifier list and anchor list differ in length is refused. A tampered version-1 header is refused and not rewritten. |
 | Replay gives a different state digest | `DigestMismatch { height }`. |
 | Another process has the file open | `Locked` (exclusive OS file lock). |
 | A write fails part-way | The partial record is cut off. If that fails too, the journal refuses further writes until reopened. |
@@ -66,3 +77,4 @@ These are constructor parameters with no default.
 4. **Reorg depth.** How many blocks can be rolled back.
 5. **Header commitment.** Whether block headers commit to the tree root, nullifier set or state digest, which would let nodes check each other's state and anchor the journal head.
 6. **Head anchoring.** Whether the node signs its journal head with its ML-DSA-65 identity key.
+7. **Coinbase maturity.** The constructor field defaults to 60. **That default is PROVISIONAL, pending Finnian's decision.** See [consensus parameters](consensus-parameters.md).

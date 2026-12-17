@@ -1,7 +1,7 @@
 //! Post-quantum primitives named by ADR 0010.
 //!
-//! ADR 0010 (`docs/adr/0010-pq-transaction-model.md`) is on draft pull
-//! request #23 and is not merged. This module follows that draft.
+//! ADR 0010 (`docs/adr/0010-pq-transaction-model.md`) is the accepted
+//! testnet design. This module follows it.
 //!
 //! **Testnet only. Not audited by SCS.** We make no claim of security
 //! against quantum adversaries. These are typed wrappers. Every
@@ -20,8 +20,11 @@
 //! 206 is not published.
 //!
 //! The note-encryption AEAD, the KDF from the ML-KEM shared secret, and the
-//! note format are not specified (ADR 0010). This module stops at the shared
-//! secret.
+//! note format are not specified (ADR 0010). [`note`] is a provisional
+//! testnet format pending Finnian's decision. It is not that specification.
+//! [`spend`] expands a wallet spend seed. [`circuit_hash`] is the prototype
+//! AIR's Poseidon2 layout for `pk`, `nk` and note commitments. Those are
+//! provisional, pending Finnian's decision on B-N7 and B-N6.
 //!
 //! # Algorithm identifiers
 //!
@@ -48,9 +51,12 @@ use getrandom::SysRng;
 use rand_core::{Rng, UnwrapErr};
 use zeroize::Zeroizing;
 
+pub mod circuit_hash;
 pub mod ml_dsa;
 pub mod ml_kem;
+pub mod note;
 pub mod slh_dsa;
+pub mod spend;
 
 /// The longest context string FIPS 204 and FIPS 205 accept, in bytes.
 pub const MAX_CONTEXT_LEN: usize = 255;
@@ -99,6 +105,12 @@ pub enum PqError {
     InvalidDecapsulationKey,
     /// An SLH-DSA secret key's stored public root does not match its seeds.
     InvalidSecretKey,
+    /// ML-DSA was asked to sign or verify with an empty context.
+    ///
+    /// FIPS 204 allows an empty context. This wrapper does not: an empty
+    /// context would drop the domain separation the cold-approval, node, and
+    /// release strings exist to provide.
+    ContextEmpty,
     /// The context string is longer than [`MAX_CONTEXT_LEN`].
     ContextTooLong,
     /// The backend failed to produce a signature.
@@ -116,6 +128,7 @@ impl core::fmt::Display for PqError {
             Self::InvalidEncapsulationKey => f.write_str("ML-KEM encapsulation key check failed"),
             Self::InvalidDecapsulationKey => f.write_str("ML-KEM decapsulation key check failed"),
             Self::InvalidSecretKey => f.write_str("SLH-DSA secret key is inconsistent"),
+            Self::ContextEmpty => f.write_str("context string is empty"),
             Self::ContextTooLong => f.write_str("context string is longer than 255 bytes"),
             Self::Signing => f.write_str("signing failed"),
             Self::Verification => f.write_str("signature does not verify"),

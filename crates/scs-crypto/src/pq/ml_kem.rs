@@ -3,8 +3,9 @@
 //! ADR 0010 uses ML-KEM-768 to set up one shared secret per output. A sender
 //! encapsulates to the recipient's [`EncapsulationKey`] and publishes the
 //! 1,088-byte [`Ciphertext`]. The recipient finds its notes by trial
-//! decapsulation with its [`DecapsulationKey`]. The KDF and AEAD that turn the
-//! [`SharedSecret`] into note-encryption keys are not specified yet.
+//! decapsulation with its [`DecapsulationKey`]. ADR 0010 does not specify the
+//! KDF or the AEAD. [`super::note`] is a provisional testnet format for that
+//! step, pending Finnian's decision.
 //!
 //! Decapsulation never fails. FIPS 203 uses implicit rejection: a ciphertext
 //! that was not made for this key gives a pseudorandom secret, not an error.
@@ -129,18 +130,22 @@ impl DecapsulationKey {
     #[must_use]
     pub fn generate() -> Self {
         let seed = random_bytes::<SEED_LEN>();
-        Self::from_seed(*seed)
+        Self::from_seed(&seed)
     }
 
     /// Derive a key pair from a 64-byte seed `d || z` (FIPS 203
     /// `ML-KEM.KeyGen_internal`). The same seed always gives the same keys.
     ///
-    /// The seed is zeroized before this function returns. Store the seed, not
-    /// the expanded key: it is 64 bytes instead of 2,400.
+    /// The seed is borrowed. This function keeps its copy in [`Zeroizing`]
+    /// and clears it before returning. `[u8; N]` is `Copy`, so the backend
+    /// holds another copy. This function does not clear that copy, and it
+    /// does not claim that the backend does. Store the seed, not the
+    /// expanded key: it is 64 bytes instead of 2,400.
     #[must_use]
-    pub fn from_seed(seed: [u8; SEED_LEN]) -> Self {
-        // `generate_key_pair` zeroizes its own copy of the seed.
-        let pair = mlkem768::generate_key_pair(seed);
+    pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
+        let mut owned = Zeroizing::new(*seed);
+        let pair = mlkem768::generate_key_pair(*owned);
+        owned.zeroize();
         let (dk, ek) = pair.into_parts();
         Self {
             dk,
@@ -240,7 +245,15 @@ impl fmt::Debug for Ciphertext {
 }
 
 impl SharedSecret {
-    /// The secret bytes.
+    /// Wrap an existing shared secret. Takes ownership of the zeroizing
+    /// buffer so this type does not start from a second plain copy.
+    #[must_use]
+    pub fn from_bytes(bytes: Zeroizing<[u8; SHARED_SECRET_LEN]>) -> Self {
+        Self(bytes)
+    }
+
+    /// The secret bytes. Borrowed from the zeroizing buffer. Do not copy
+    /// them into a value that is not zeroized on drop.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; SHARED_SECRET_LEN] {
         &self.0
@@ -301,8 +314,8 @@ mod tests {
 
     #[test]
     fn seed_is_deterministic_and_bytes_round_trip() {
-        let a = DecapsulationKey::from_seed([7; SEED_LEN]);
-        let b = DecapsulationKey::from_seed([7; SEED_LEN]);
+        let a = DecapsulationKey::from_seed(&[7; SEED_LEN]);
+        let b = DecapsulationKey::from_seed(&[7; SEED_LEN]);
         assert_eq!(a.encapsulation_key(), b.encapsulation_key());
         let c = DecapsulationKey::from_bytes(&*a.to_bytes()).unwrap();
         assert_eq!(c.encapsulation_key(), a.encapsulation_key());
@@ -339,7 +352,7 @@ mod tests {
             let mut seed = [0u8; SEED_LEN];
             seed[..32].copy_from_slice(&hex(t.get("d")));
             seed[32..].copy_from_slice(&hex(t.get("z")));
-            let dk = DecapsulationKey::from_seed(seed);
+            let dk = DecapsulationKey::from_seed(&seed);
             assert_eq!(
                 dk.encapsulation_key().as_bytes()[..],
                 hex(t.get("ek"))[..],
