@@ -41,7 +41,7 @@ impl TreeHasher for ProvisionalDevnetTree {
     }
 }
 
-use crate::body::BlockBody;
+use crate::body::{BlockBody, BodyError};
 use crate::chain::{devnet_coinbase, Chain, ChainError, ChainParams};
 use crate::header::tx_root_v2;
 use crate::pow::HeaderHasher;
@@ -179,6 +179,7 @@ impl<H: TreeHasher + Clone> DevnetState<H> {
         hasher: &mut R,
         now: u64,
     ) -> Result<[u8; 32], DevnetStateError> {
+        body.check_for_connect().map_err(DevnetStateError::Body)?;
         let expected = self
             .chain
             .tip_height()
@@ -320,6 +321,10 @@ pub fn rollback_together_with_store<H: TreeHasher + Clone>(
 pub enum DevnetStateError {
     /// The header chain refused the block or the rollback.
     Chain(ChainError),
+    /// The body is over the size cap, empty, or repeats a transaction id.
+    ///
+    /// **PROVISIONAL B-N19.** Nothing was connected.
+    Body(BodyError),
     /// The shielded ledger refused the block or the rollback.
     Ledger(LedgerError),
     /// The on-disk journal refused the rollback. The chain and the ledger
@@ -347,6 +352,7 @@ impl fmt::Display for DevnetStateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Chain(err) => write!(f, "{err}"),
+            Self::Body(err) => write!(f, "{err}"),
             Self::Ledger(err) => write!(f, "{err}"),
             Self::Store(err) => write!(f, "{err}"),
             Self::TooDeep { depth, max } => {
