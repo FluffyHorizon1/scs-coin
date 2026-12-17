@@ -30,7 +30,7 @@ They are queued and appended when block `height + coinbase_maturity - 1` is appl
 
 `coinbase_maturity` defaults to **60** (`PROVISIONAL_COINBASE_MATURITY_BLOCKS`). **That 60 is PROVISIONAL, pending Finnian's decision.** See [consensus parameters](consensus-parameters.md).
 
-A rejected block leaves the state unchanged. Inside this crate, `undo_tip` rolls the tip back exactly, which frees its nullifiers and removes its root from the anchors. Outside the crate the public reorg entry is `rollback_together`, so a header chain and this ledger move together.
+A rejected block leaves the state unchanged. Inside this crate, `undo_tip` rolls the tip back exactly, which frees its nullifiers and removes its root from the anchors. Outside the crate a header chain and this ledger move together through `rollback_together`. A journal-backed caller uses `rollback_together_with_store`, which moves the chain, the in-memory ledger, and the journal together, or none of them.
 
 The node must still verify each spend's proof against the nullifier and anchor it publishes. That is not built.
 
@@ -51,7 +51,7 @@ head_tag    = SHA3-ds(".../journal/head/v1",   prev_link | len | kind)[..8]
 link        = SHA3-ds(".../journal/record/v1", prev_link | len | kind | payload)
 ```
 
-Kind `1` is a block (delta encoding, then the 32-byte state digest after it). Kind `2` is an undo (height, then the state digest after it). On open the journal is replayed through the same rules, and each stored digest must equal the recomputed one.
+Kind `1` is a block (delta encoding, then the 32-byte state digest after it). Kind `2` is one undo (a little-endian height, then the 32-byte state digest after it). Kind `3` is a multi-block reorg, flushed once: a little-endian `u32` step count of at least 2, then that many steps of a little-endian `u64` height and a 32-byte digest. Reopen replays every step, or, when the record is torn, none of them. On open the journal is replayed through the same rules, and each stored digest must equal the recomputed one. The journal version stays 2. A binary from before kind `3` refuses a file that contains one with `BadRecord("kind")`.
 
 | Situation | Result |
 | --- | --- |
