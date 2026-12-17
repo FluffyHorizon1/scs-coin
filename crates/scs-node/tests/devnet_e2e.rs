@@ -116,7 +116,7 @@ fn mined_coinbase_matures_and_the_wallet_scans_the_note() {
     )
     .expect("commitment");
     let aad = note::note_aad(
-        kem.as_bytes(),
+        &kem,
         &commitment,
         TESTNET_NETWORK_ID.as_bytes(),
         note::VERSION,
