@@ -99,6 +99,12 @@ pub enum PqError {
     InvalidDecapsulationKey,
     /// An SLH-DSA secret key's stored public root does not match its seeds.
     InvalidSecretKey,
+    /// ML-DSA was asked to sign or verify with an empty context.
+    ///
+    /// FIPS 204 allows an empty context. This wrapper does not: an empty
+    /// context would drop the domain separation the cold-approval, node, and
+    /// release strings exist to provide.
+    ContextEmpty,
     /// The context string is longer than [`MAX_CONTEXT_LEN`].
     ContextTooLong,
     /// The backend failed to produce a signature.
@@ -116,6 +122,7 @@ impl core::fmt::Display for PqError {
             Self::InvalidEncapsulationKey => f.write_str("ML-KEM encapsulation key check failed"),
             Self::InvalidDecapsulationKey => f.write_str("ML-KEM decapsulation key check failed"),
             Self::InvalidSecretKey => f.write_str("SLH-DSA secret key is inconsistent"),
+            Self::ContextEmpty => f.write_str("context string is empty"),
             Self::ContextTooLong => f.write_str("context string is longer than 255 bytes"),
             Self::Signing => f.write_str("signing failed"),
             Self::Verification => f.write_str("signature does not verify"),

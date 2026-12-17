@@ -80,6 +80,7 @@ impl PublicKey {
     ///
     /// # Errors
     ///
+    /// [`PqError::ContextEmpty`] for an empty context,
     /// [`PqError::ContextTooLong`] for a context over 255 bytes, and
     /// [`PqError::Verification`] for any signature that does not verify,
     /// including a malformed one.
@@ -89,7 +90,7 @@ impl PublicKey {
         context: &[u8],
         signature: &Signature,
     ) -> Result<(), PqError> {
-        check_context(context)?;
+        require_context(context)?;
         ml_dsa_65::verify(&self.0, message, context, &signature.0)
             .map_err(|_| PqError::Verification)
     }
@@ -186,26 +187,43 @@ impl SecretKey {
     ///
     /// # Errors
     ///
+    /// [`PqError::ContextEmpty`] for an empty context,
     /// [`PqError::ContextTooLong`] for a context over 255 bytes, and
     /// [`PqError::Signing`] if the backend's rejection-sampling loop gives up,
     /// which FIPS 204 makes vanishingly unlikely.
     pub fn sign(&self, message: &[u8], context: &[u8]) -> Result<Signature, PqError> {
+        // Reject the context before sampling, so a bad context does not
+        // leave signing randomness on the stack.
+        require_context(context)?;
         let rnd = random_bytes::<SIGNING_RANDOMNESS_SIZE>();
-        self.sign_with(message, context, *rnd)
+        self.sign_with(message, context, &rnd)
     }
 
     /// Signing with caller-supplied `rnd`. Test vectors only.
+    ///
+    /// `rnd` stays in [`Zeroizing`] for the whole call. The context is
+    /// checked before the backend is invoked. `libcrux-ml-dsa` takes the
+    /// 32 bytes by value, so that library holds its own copy; this wrapper
+    /// does not keep a second plain array.
     pub(crate) fn sign_with(
         &self,
         message: &[u8],
         context: &[u8],
-        mut rnd: [u8; SIGNING_RANDOMNESS_SIZE],
+        rnd: &Zeroizing<[u8; SIGNING_RANDOMNESS_SIZE]>,
     ) -> Result<Signature, PqError> {
-        check_context(context)?;
-        let sig = ml_dsa_65::sign(&self.sk, message, context, rnd).map_err(|_| PqError::Signing);
-        rnd.zeroize();
-        sig.map(Signature)
+        require_context(context)?;
+        ml_dsa_65::sign(&self.sk, message, context, *rnd.as_ref())
+            .map(Signature)
+            .map_err(|_| PqError::Signing)
     }
+}
+
+/// ML-DSA contexts in this crate are non-empty and at most 255 bytes.
+fn require_context(context: &[u8]) -> Result<(), PqError> {
+    if context.is_empty() {
+        return Err(PqError::ContextEmpty);
+    }
+    check_context(context)
 }
 
 impl Drop for SecretKey {
@@ -266,6 +284,7 @@ impl fmt::Debug for Signature {
 mod tests {
     use super::*;
     use crate::pq::acvp::{hex, Vectors};
+    use zeroize::Zeroizing;
 
     const CTX: &[u8] = b"scs-coin/test/v1";
 
@@ -344,12 +363,17 @@ mod tests {
     #[test]
     fn context_length_is_limited() {
         let sk = SecretKey::generate();
+        assert_eq!(sk.sign(b"m", b"").unwrap_err(), PqError::ContextEmpty);
         assert!(sk.sign(b"m", &[0; 255]).is_ok());
         assert_eq!(
             sk.sign(b"m", &[0; 256]).unwrap_err(),
             PqError::ContextTooLong
         );
         let sig = sk.sign(b"m", CTX).unwrap();
+        assert_eq!(
+            sk.public_key().verify(b"m", b"", &sig),
+            Err(PqError::ContextEmpty)
+        );
         assert_eq!(
             sk.public_key().verify(b"m", &[0; 256], &sig),
             Err(PqError::ContextTooLong)
@@ -415,9 +439,9 @@ mod tests {
                 sk: ml_dsa_65::MLDSA65SigningKey::new(hex(t.get("sk")).try_into().unwrap()),
                 pk: PublicKey::from_bytes(&[0; PUBLIC_KEY_LEN]).unwrap(),
             };
-            let rnd = hex(t.get("rnd")).try_into().unwrap();
+            let rnd = Zeroizing::new(hex(t.get("rnd")).try_into().unwrap());
             let sig = sk
-                .sign_with(&hex(t.get("message")), &hex(t.get("context")), rnd)
+                .sign_with(&hex(t.get("message")), &hex(t.get("context")), &rnd)
                 .unwrap();
             assert_eq!(
                 sig.as_bytes()[..],
