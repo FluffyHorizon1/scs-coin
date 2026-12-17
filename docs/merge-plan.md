@@ -73,9 +73,21 @@ After #49, and only once each branch has been refreshed onto that head:
 
 #53's workflow and #32's workflow both edit `.github/workflows/ci.yml`. After #32 is on `main`, merge `main` into #53 and keep #32's gitleaks and dependabot changes together with #53's `property tests` and `devnet smoke` jobs.
 
-## Do not merge #50 as it stands
+## PQC M2 drafts stacked on #53
 
-[#50](https://github.com/FluffyHorizon1/scs-coin/pull/50) (`qa/devnet-adversarial-and-vectors`, `e053c8c`) and [#54](https://github.com/FluffyHorizon1/scs-coin/pull/54) (`qa/fuzz-pqc-decoders`, `7c0119a`) are test-only drafts. Both already contain #49 `a951b79`. #50 rolls the chain and the ledger back through `rollback_together` and `rollback_together_with_store`. #54 adds `fuzz/deny.toml` and `.github/workflows/fuzz.yml`, separate from the pull-request `ci.yml` jobs. This plan does not modify those branches.
+These are drafts above this pull request. Merge them only after #53, bottom-up, and retarget each child to `main` once its parent has landed. #57 is not an open pull request.
+
+| Order | PR | Base now | Head | Subject |
+| --- | --- | --- | --- | --- |
+| 18 | [#55](https://github.com/FluffyHorizon1/scs-coin/pull/55) | #53 | `cursor/pqc-m2-0a-block-body-162a` | Block bodies carrying shielded transactions |
+| 19 | [#56](https://github.com/FluffyHorizon1/scs-coin/pull/56) | #55 | `cursor/pqc-m2-0b-genesis-id-162a` | Fixed shared devnet genesis |
+| 20 | [#58](https://github.com/FluffyHorizon1/scs-coin/pull/58) | #56 | `cursor/pqc-m2-0c-chain-store-162a` | Persistent devnet chain store |
+| 21 | [#59](https://github.com/FluffyHorizon1/scs-coin/pull/59) | #58 | `cursor/pqc-m2-1-p2p-162a` | Devnet peer transport, handshake, and peer table |
+| 22 | [#60](https://github.com/FluffyHorizon1/scs-coin/pull/60) | #59 | `cursor/pqc-m2-2-ibd-162a` | Headers-first IBD and chain sync |
+
+## Do not modify #50 or #54 from this plan
+
+[#50](https://github.com/FluffyHorizon1/scs-coin/pull/50) (`qa/devnet-adversarial-and-vectors`, `e053c8c`) and [#54](https://github.com/FluffyHorizon1/scs-coin/pull/54) (`qa/fuzz-pqc-decoders`, `7c0119a`) are test-only drafts. Both already contain #49 `a951b79`. #50 rolls the chain and the ledger back through the public `rollback_together` and `rollback_together_with_store`. It does not call crate-private rollback methods, and `qa_gap_reorg_proof_escapes_rollback_together` is not on that branch. #54 adds `fuzz/deny.toml` and `.github/workflows/fuzz.yml`, separate from the pull-request `ci.yml` jobs. This plan does not modify those branches.
 
 ## What is not redundant
 
