@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use scs_emission::network::TESTNET_NETWORK_ID;
 use scs_ledger::{BlockDelta, LedgerParams, LedgerState, LedgerStore, StoreError, TreeHasher};
 
-use crate::body::BlockBody;
+use crate::body::{BlockBody, BLOCK_SIZE_CAP};
 use crate::chain::{devnet_coinbase, Chain, ChainError, ChainParams};
 use crate::header::tx_root_v2;
 use crate::pow::HeaderHasher;
@@ -33,6 +33,10 @@ const HEAD_DOMAIN: &[u8] = b"scs-coin/testnet/chain-store/head/v1";
 const RECORD_DOMAIN: &[u8] = b"scs-coin/testnet/chain-store/record/v1";
 const KIND_BLOCK: u8 = 1;
 const KIND_UNDO: u8 = 2;
+/// Payload cap for a block record: length prefix, body, digest, and work.
+const BLOCK_RECORD_CAP: usize = 4 + BLOCK_SIZE_CAP + 64;
+/// Payload cap for an undo record: height, digest, and work.
+const UNDO_RECORD_CAP: usize = 72;
 const RECORD_HEAD: usize = 4 + 1 + 8;
 const LINK_LEN: usize = 32;
 const DIGEST_LEN: usize = 32;
@@ -195,24 +199,38 @@ impl<H: TreeHasher + Clone> DevnetDisk<H> {
     }
 
     /// The header chain.
-    #[must_use]
-    pub fn chain(&self) -> &Chain {
-        &self.chain
+    ///
+    /// # Errors
+    ///
+    /// [`ChainStoreError::Closed`] after the store was poisoned. The
+    /// in-memory chain may have moved without a matching file write, so it
+    /// is not returned.
+    pub fn chain(&self) -> Result<&Chain, ChainStoreError> {
+        self.ensure_open()?;
+        Ok(&self.chain)
     }
 
     /// The shielded ledger.
-    #[must_use]
-    pub fn ledger(&self) -> &LedgerState<H> {
-        self.ledger.state()
+    ///
+    /// # Errors
+    ///
+    /// [`ChainStoreError::Closed`] after the store was poisoned.
+    pub fn ledger(&self) -> Result<&LedgerState<H>, ChainStoreError> {
+        self.ensure_open()?;
+        Ok(self.ledger.state())
     }
 
     /// Cumulative work of the tip.
     ///
     /// **PROVISIONAL.** Each block adds `2^(256 - bit_length(target))`, and
     /// at least 1. This is not a consensus work formula.
-    #[must_use]
-    pub fn cumulative_work(&self) -> U256 {
-        self.work
+    ///
+    /// # Errors
+    ///
+    /// [`ChainStoreError::Closed`] after the store was poisoned.
+    pub fn cumulative_work(&self) -> Result<U256, ChainStoreError> {
+        self.ensure_open()?;
+        Ok(self.work)
     }
 
     /// Path of the chain file, for crash tests.
@@ -796,6 +814,22 @@ fn scan(
             });
         }
         let len_us = len as usize;
+        let cap = match kind {
+            KIND_BLOCK => BLOCK_RECORD_CAP,
+            KIND_UNDO => UNDO_RECORD_CAP,
+            _ => {
+                return Err(ChainStoreError::Corrupt {
+                    offset: at,
+                    reason: "record kind",
+                });
+            }
+        };
+        if len_us > cap {
+            return Err(ChainStoreError::Corrupt {
+                offset: at,
+                reason: "record length",
+            });
+        }
         let end = RECORD_HEAD + len_us + LINK_LEN;
         if at.saturating_add(end as u64) > file_len {
             return Ok((records, at, prev, Some(at)));
@@ -1083,12 +1117,12 @@ mod tests {
     }
 
     fn push(disk: &mut DevnetDisk<ProvisionalDevnetTree>, pow: &mut ZeroHash, shielded: bool) {
-        let now = GENESIS + 30 * (disk.chain().tip_height() + 1);
-        let template = disk.chain().template(now).expect("template");
+        let now = GENESIS + 30 * (disk.chain().expect("open").tip_height() + 1);
+        let template = disk.chain().expect("open").template(now).expect("template");
         let coinbase = template.coinbase().clone();
         let mut header = *template.header();
         let txs = if shielded {
-            let anchor = disk.ledger().root();
+            let anchor = disk.ledger().expect("open").root();
             let tx = ShieldedTx::new(
                 vec![Spend {
                     nullifier: Nullifier::from_bytes([9; 32]),
@@ -1120,13 +1154,13 @@ mod tests {
 
     fn tip(disk: &DevnetDisk<ProvisionalDevnetTree>) -> Tip {
         Tip {
-            id: disk.chain().tip_id(),
-            height: disk.chain().tip_height(),
-            work: disk.cumulative_work(),
-            root: *disk.ledger().root().as_bytes(),
-            digest: disk.ledger().state_digest(),
-            nullifiers: disk.ledger().spent_nullifiers(),
-            anchors: disk.ledger().anchor_roots(),
+            id: disk.chain().expect("open").tip_id(),
+            height: disk.chain().expect("open").tip_height(),
+            work: disk.cumulative_work().expect("open"),
+            root: *disk.ledger().expect("open").root().as_bytes(),
+            digest: disk.ledger().expect("open").state_digest(),
+            nullifiers: disk.ledger().expect("open").spent_nullifiers(),
+            anchors: disk.ledger().expect("open").anchor_roots(),
         }
     }
 
@@ -1135,18 +1169,18 @@ mod tests {
         let dir = Temp::new("hash-fail");
         let mut pow = ZeroHash;
         let mut disk = open_at(&dir.path, &mut pow);
-        let before = disk.chain().tip_id();
+        let before = disk.chain().expect("open").tip_id();
         let now = GENESIS + 30;
-        let template = disk.chain().template(now).expect("template");
+        let template = disk.chain().expect("open").template(now).expect("template");
         let body = BlockBody::new(*template.header(), template.coinbase().clone(), Vec::new());
         let err = disk
             .connect_block(&body, &mut FailHash, now)
             .expect_err("hash");
         assert!(matches!(err, ChainStoreError::Chain(ChainError::Hash(_))));
-        assert_eq!(disk.chain().tip_id(), before);
-        assert_eq!(disk.ledger().next_height(), 1);
+        assert_eq!(disk.chain().expect("open").tip_id(), before);
+        assert_eq!(disk.ledger().expect("open").next_height(), 1);
         push(&mut disk, &mut pow, false);
-        assert_ne!(disk.chain().tip_id(), before);
+        assert_ne!(disk.chain().expect("open").tip_id(), before);
     }
 
     #[test]
@@ -1155,23 +1189,26 @@ mod tests {
         let mut pow = ZeroHash;
         let mut disk = open_at(&dir.path, &mut pow);
         push(&mut disk, &mut pow, false);
-        let before = disk.chain().tip_height();
+        let before = disk.chain().expect("open").tip_height();
+        let stale = {
+            let now = GENESIS + 90;
+            let template = disk.chain().expect("open").template(now).expect("template");
+            BlockBody::new(*template.header(), template.coinbase().clone(), Vec::new())
+        };
         disk.testing_fail_next_append();
         let err = disk.disconnect(1).expect_err("undo write");
         assert!(matches!(err, ChainStoreError::Io(_)));
-        let again = disk.connect_block(
-            &{
-                let now = GENESIS + 90;
-                let template = disk.chain().template(now).expect("template");
-                BlockBody::new(*template.header(), template.coinbase().clone(), Vec::new())
-            },
-            &mut pow,
-            GENESIS + 90,
-        );
+        assert!(matches!(disk.chain(), Err(ChainStoreError::Closed)));
+        assert!(matches!(disk.ledger(), Err(ChainStoreError::Closed)));
+        assert!(matches!(
+            disk.cumulative_work(),
+            Err(ChainStoreError::Closed)
+        ));
+        let again = disk.connect_block(&stale, &mut pow, GENESIS + 90);
         assert!(matches!(again, Err(ChainStoreError::Closed)));
         drop(disk);
         let disk = open_at(&dir.path, &mut pow);
-        assert_eq!(disk.chain().tip_height(), before - 1);
+        assert_eq!(disk.chain().expect("open").tip_height(), before - 1);
     }
 
     #[test]
@@ -1185,15 +1222,15 @@ mod tests {
         let before_file = std::fs::read(&path).expect("read chain");
         disk.disconnect(1).expect("disconnect");
         std::fs::write(&path, &before_file).expect("restore chain file");
-        let journal_height = disk.chain().tip_height();
+        let journal_height = disk.chain().expect("open").tip_height();
         drop(disk);
         let mut disk = open_at(&dir.path, &mut pow);
-        assert_eq!(disk.chain().tip_height(), journal_height);
+        assert_eq!(disk.chain().expect("open").tip_height(), journal_height);
         push(&mut disk, &mut pow, false);
-        let height = disk.chain().tip_height();
+        let height = disk.chain().expect("open").tip_height();
         drop(disk);
         let disk = open_at(&dir.path, &mut pow);
-        assert_eq!(disk.chain().tip_height(), height);
+        assert_eq!(disk.chain().expect("open").tip_height(), height);
     }
 
     #[test]
@@ -1229,8 +1266,8 @@ mod tests {
         let disk = open_at(&dir.path, &mut pow);
         assert_eq!(tip(&disk), before);
 
-        let now = GENESIS + 30 * (disk.chain().tip_height() + 1);
-        let template = disk.chain().template(now).unwrap();
+        let now = GENESIS + 30 * (disk.chain().expect("open").tip_height() + 1);
+        let template = disk.chain().expect("open").template(now).unwrap();
         let mut header = *template.header();
         let coinbase = template.coinbase().clone();
         let provisional = BlockBody::new(header, coinbase.clone(), Vec::new());
@@ -1243,8 +1280,8 @@ mod tests {
         drop(disk);
         let disk = open_at(&dir.path, &mut pow);
         assert_eq!(tip(&disk), before);
-        assert_eq!(disk.chain().tip_height(), before.height);
-        assert_eq!(disk.ledger().state_digest(), before.digest);
+        assert_eq!(disk.chain().expect("open").tip_height(), before.height);
+        assert_eq!(disk.ledger().expect("open").state_digest(), before.digest);
     }
 
     #[test]
@@ -1283,5 +1320,55 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(std::fs::metadata(&path).unwrap().len(), len);
+    }
+
+    #[test]
+    fn a_huge_record_length_is_refused_before_allocation() {
+        let dir = Temp::new("huge-len");
+        let mut pow = ZeroHash;
+        let disk = open_at(&dir.path, &mut pow);
+        let path = disk.chain_file();
+        drop(disk);
+        let bytes = std::fs::read(&path).unwrap();
+        let prev: [u8; 32] = bytes[bytes.len() - 32..].try_into().unwrap();
+        let len = u32::MAX;
+        let mut extra = Vec::with_capacity(RECORD_HEAD);
+        extra.extend_from_slice(&len.to_le_bytes());
+        extra.push(KIND_BLOCK);
+        extra.extend_from_slice(&head_tag(&prev, len, KIND_BLOCK));
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, &extra).unwrap();
+        drop(file);
+        let err = DevnetDisk::open(
+            &dir.path,
+            ProvisionalDevnetTree,
+            LedgerParams {
+                tree_depth: 8,
+                anchors: AnchorRule { max_age: None },
+                max_reorg_depth: 8,
+                coinbase_maturity: 60,
+            },
+            ChainParams::devnet_only(GENESIS).with_reorg_depth(8),
+            BlockDelta {
+                height: 0,
+                spends: Vec::new(),
+                commitments: Vec::new(),
+                coinbase: Vec::new(),
+            },
+            &mut pow,
+        );
+        assert!(
+            matches!(
+                err,
+                Err(ChainStoreError::Corrupt {
+                    reason: "record length",
+                    ..
+                })
+            ),
+            "{err:?}"
+        );
     }
 }
