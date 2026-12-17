@@ -8,7 +8,10 @@ use std::path::Path;
 
 use common::{delta, nf, params, OtherHash, TempDir, TestHash};
 use scs_ledger::journal::Tail;
-use scs_ledger::{LedgerError, LedgerParams, LedgerStore, StoreError};
+use scs_ledger::{
+    rollback_together_with_store, ChainRollback, JointRollback, LedgerError, LedgerParams,
+    LedgerStore, ReorgProof, StoreError,
+};
 
 fn open(path: &Path) -> (LedgerStore<TestHash>, scs_ledger::OpenReport) {
     LedgerStore::open(path, TestHash, params(None, 8)).expect("open")
@@ -32,6 +35,88 @@ fn build(store: &mut LedgerStore<TestHash>, n: u64) -> Vec<[u8; 32]> {
 
 fn file_len(path: &Path) -> u64 {
     std::fs::metadata(path).expect("meta").len()
+}
+
+#[derive(Clone)]
+struct Tip {
+    limit: u64,
+    height: u64,
+    fail: bool,
+}
+
+impl ChainRollback for Tip {
+    type Error = &'static str;
+
+    fn reorg_depth(&self) -> u64 {
+        self.limit
+    }
+
+    fn rollback(&mut self, depth: u64, proof: ReorgProof) -> Result<(), Self::Error> {
+        let _consumed = proof;
+        if self.fail {
+            return Err("chain refused");
+        }
+        self.height -= depth;
+        Ok(())
+    }
+}
+
+#[test]
+fn coupled_store_rollback_moves_the_journal_with_the_chain() {
+    let dir = TempDir::new("coupled");
+    let path = dir.file("ledger.journal");
+    let digest = {
+        let (mut store, _) = open(&path);
+        build(&mut store, 4);
+        let before_len = file_len(&path);
+        let before_height = store.state().next_height();
+        assert_eq!(before_height, 5);
+
+        let mut split = Tip {
+            limit: 2,
+            height: before_height,
+            fail: false,
+        };
+        assert_eq!(
+            rollback_together_with_store(&mut split, &mut store, 1).unwrap_err(),
+            JointRollback::SplitLimit {
+                chain: 2,
+                ledger: 8
+            }
+        );
+        assert_eq!(store.state().next_height(), before_height);
+        assert_eq!(file_len(&path), before_len);
+        assert_eq!(split.height, before_height);
+
+        let mut refused = Tip {
+            limit: 8,
+            height: before_height,
+            fail: true,
+        };
+        assert_eq!(
+            rollback_together_with_store(&mut refused, &mut store, 2).unwrap_err(),
+            JointRollback::Chain("chain refused")
+        );
+        assert_eq!(store.state().next_height(), before_height);
+        assert_eq!(file_len(&path), before_len);
+        assert_eq!(refused.height, before_height);
+
+        let mut chain = Tip {
+            limit: 8,
+            height: before_height,
+            fail: false,
+        };
+        rollback_together_with_store(&mut chain, &mut store, 2).expect("coupled");
+        assert_eq!(chain.height, before_height - 2);
+        assert_eq!(store.state().next_height(), before_height - 2);
+        let digest = store.state().state_digest();
+        drop(store);
+        digest
+    };
+    let (store, report) = open(&path);
+    assert_eq!(report.undos, 2);
+    assert_eq!(store.state().next_height(), 3);
+    assert_eq!(store.state().state_digest(), digest);
 }
 
 #[test]

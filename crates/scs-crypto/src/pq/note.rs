@@ -158,6 +158,9 @@ pub enum NoteError {
     /// The AEAD tag did not verify. A wrong key and a modified ciphertext
     /// or associated-data string give the same error.
     Rejected,
+    /// The network id is longer than `u16::MAX` bytes, so the length prefix
+    /// cannot encode it.
+    NetworkId,
 }
 
 impl fmt::Display for NoteError {
@@ -165,6 +168,7 @@ impl fmt::Display for NoteError {
         match self {
             Self::Malformed => f.write_str("malformed note ciphertext"),
             Self::Rejected => f.write_str("note ciphertext did not open"),
+            Self::NetworkId => f.write_str("network id is longer than 65535 bytes"),
         }
     }
 }
@@ -186,14 +190,19 @@ pub fn note_aead_key(shared_secret: &SharedSecret) -> Zeroizing<[u8; 32]> {
 /// slide into the commitment. Then the wire version byte.
 /// **PROVISIONAL, pending Finnian's decision.** A ciphertext sealed under
 /// one of these does not open under another.
-#[must_use]
+///
+/// # Errors
+///
+/// [`NoteError::NetworkId`] when `network_id` is longer than [`u16::MAX`]
+/// bytes. A shorter id, including the testnet id `scs-testnet-1`, is
+/// length-prefixed and does not panic.
 pub fn note_aad(
     kem: &Ciphertext,
     commitment: &[u8; 32],
     network_id: &[u8],
     version: u8,
-) -> Vec<u8> {
-    let network_len = u16::try_from(network_id.len()).expect("network id fits in u16");
+) -> Result<Vec<u8>, NoteError> {
+    let network_len = u16::try_from(network_id.len()).map_err(|_| NoteError::NetworkId)?;
     let mut aad =
         Vec::with_capacity(kem.as_bytes().len() + commitment.len() + 2 + network_id.len() + 1);
     aad.extend_from_slice(kem.as_bytes());
@@ -201,7 +210,7 @@ pub fn note_aad(
     aad.extend_from_slice(&network_len.to_le_bytes());
     aad.extend_from_slice(network_id);
     aad.push(version);
-    aad
+    Ok(aad)
 }
 
 /// Encrypt `opening` under `shared_secret`.
@@ -465,6 +474,20 @@ mod tests {
             trial_open(&other, &kem, &ct, aad),
             Err(NoteError::Rejected)
         ));
+    }
+
+    #[test]
+    fn note_aad_rejects_a_network_id_longer_than_u16() {
+        let key = DecapsulationKey::generate();
+        let (kem, _) = key.encapsulation_key().encapsulate();
+        let commitment = [7u8; 32];
+        let too_long = vec![0u8; usize::from(u16::MAX) + 1];
+        assert_eq!(
+            note_aad(&kem, &commitment, &too_long, 1).unwrap_err(),
+            NoteError::NetworkId
+        );
+        let aad = note_aad(&kem, &commitment, b"scs-testnet-1", 1).expect("short id");
+        assert!(aad.starts_with(kem.as_bytes()));
     }
 
     #[test]
