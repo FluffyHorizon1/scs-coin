@@ -30,12 +30,9 @@
 //! What it leaves to other code:
 //!
 //! - Standard and burn transactions are refused with
-//!   [`TxError::Unsupported`]. A standard transaction needs CLSAG and
-//!   range-proof verification, and a burn needs CLSAG and the burn tag's
-//!   hash-to-point (§10). The CLSAG and Bulletproofs+ crates are not
-//!   dependencies while their releases pull RUSTSEC-2026-0387 and
-//!   RUSTSEC-2026-0620, so a node has to refuse both types for now in any
-//!   case.
+//!   [`TxError::Unsupported`]. Under ADR 0010 those kinds are not the
+//!   transaction model, so they stay reserved and rejected. The CLSAG and
+//!   Bulletproofs+ placeholders have been removed.
 //! - Points are kept as bytes and not decoded: §16 still lists the group
 //!   encoding as open. Checking that `commitment` is
 //!   `blinding·G + public_amount·H` needs the generator `H`, which this

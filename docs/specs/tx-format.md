@@ -3,8 +3,10 @@
 **Design only. Not legal advice.** Private testnet and local use only. No mainnet, no token issuance, no public release, no live funds, and no real banking integration.
 
 - Status: M1 specification. Version 1 of the format.
-- Sources: TECH-INPUT v4 §2.1 (transaction row) and §6 (swap-ready fields). Decisions: [ADR 0002](../adr/0002-fully-private.md), [ADR 0003](../adr/0003-no-hard-peg.md), [ADR 0004](../adr/0004-emission-target-and-premine.md), [ADR 0005](../adr/0005-tail-emission.md), [ADR 0006](../adr/0006-fifteen-decimals-u128.md), [ADR 0008](../adr/0008-two-limb-range-proofs.md) (provisional).
+- Sources: TECH-INPUT v4 §2.1 (transaction row) and §6 (swap-ready fields). Decisions: [ADR 0002](../adr/0002-fully-private.md), [ADR 0003](../adr/0003-no-hard-peg.md), [ADR 0004](../adr/0004-emission-target-and-premine.md), [ADR 0005](../adr/0005-tail-emission.md), [ADR 0006](../adr/0006-fifteen-decimals-u128.md), [ADR 0008](../adr/0008-two-limb-range-proofs.md) (provisional, superseded in part by [ADR 0010](../adr/0010-pq-transaction-model.md)).
 - Attribution: the prefix / witness split, key images, Pedersen commitments, stealth outputs, CLSAG, Bulletproofs+, and the `extra` concept follow published Monero designs. The BSD-3-Clause notice is [ATTRIBUTION.md](../ATTRIBUTION.md). The byte codec below is SCS's fixed-width layout, not Monero's portable-storage codec, and SCS transaction bytes are not Monero transaction bytes.
+
+> **ADR 0010 (5 Dec 2026).** The Bulletproofs+ range proof in this file, including kind 3 and the Pedersen limb commitments `C_lo` and `C_hi`, is not the transaction model. Those commitments are not fields, and a Pedersen `C` is not derived from them. The `u128` limb split remains integer plumbing in `scs-crypto`. Kinds 1 and 2 stay reserved and rejected. This file is the 29 Nov layout and is not rewritten as the shielded-pool format. The prover follow-up in [#15](https://github.com/FluffyHorizon1/scs-coin/issues/15) is moot for that reason.
 
 The proof-of-work subsidy, including the tail of 0.3 coins per block, is decided in [ADR 0005](../adr/0005-tail-emission.md). It is not pending. Coinbase maturity, the fee step, the minimum relay fee, ring size, and the block-version timeline remain open for [#5](https://github.com/FluffyHorizon1/scs-coin/issues/5). This spec does not restate superseded v3 figures (12 decimal places, `u64` amounts, a hard 18,000,000 cap, a zero terminal subsidy, or a 0.6-coin tail).
 
@@ -344,7 +346,7 @@ A version-1 standard transaction is valid only if all of the following hold.
 
 | Question | Why it is open | Where it closes |
 |---|---|---|
-| External audit of `range_proof_kind` 3, and the prover | Kind 3 is provisionally accepted ([ADR 0008](../adr/0008-two-limb-range-proofs.md)). The limb-combination argument is not audited. `monero-bulletproofs` 0.1.0 still pulls RUSTSEC-2026-0387 and RUSTSEC-2026-0620. | ADR 0008. #15 links a release that clears both advisories. Not an in-house prover. |
+| External audit of `range_proof_kind` 3, and the prover | Kind 3 was provisionally accepted ([ADR 0008](../adr/0008-two-limb-range-proofs.md)). [ADR 0010](../adr/0010-pq-transaction-model.md) retired that proof. The high limb of the integer split is still a full 64 bits. There is no narrower high-limb Bulletproofs+, because there is no Bulletproofs+. Kinds 1 and 2 stay reserved and rejected. | ADR 0010. Not an in-house prover. #15 does not link `monero-bulletproofs`. |
 | `RING_SIZE` | Fixed size is required; the integer is not decided. 16 is Monero's published size and is only a candidate. | #5, **pending TECH-INPUT v4** |
 | `FEE_STEP`, relay minimum, per-output weight, stable swap-fee floor | Policy numbers. A copied Monero fee would be wrong at 15 decimals. | #5 |
 | Coinbase maturity | Design input proposes Monero's published window and does not record an acceptance. | #5 |

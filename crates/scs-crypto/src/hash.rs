@@ -21,7 +21,7 @@ pub fn sha3_256(data: &[u8]) -> [u8; 32] {
 
 /// BLAKE2b with a 32-byte output (RFC 7693, via the `blake2` crate).
 ///
-/// Transaction ids and the CLSAG message use this width.
+/// Transaction ids use this width.
 #[must_use]
 pub fn blake2b_256(data: &[u8]) -> [u8; 32] {
     let mut hasher = Blake2b256::new();
